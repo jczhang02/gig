@@ -14,7 +14,7 @@
 
 ## CV / ML projects
 
-- Training and heavy computation run on the remote GPU server, with environments and caches on the data disk (see the shanhe-computing-server skill). Run training only when the current request explicitly includes experiments; editing a report does not authorise training.
+- This machine has no NVIDIA GPU: training and heavy computation (any GPU work, or a CPU run longer than about 10 minutes) run on the remote GPU server, with environments and caches on the data disk (see the shanhe-computing-server skill); tests, short CPU work and document builds may run locally. Run training only when the current request explicitly includes experiments; editing a report does not authorise training.
 - Keep raw runs, checkpoints, predictions and experiment summaries; derive reported numbers from saved results. Keep only thin copies locally.
 - Write the evaluation set and acceptance criteria (metrics, thresholds, sample counts) into JOB.md "Confirmed decisions" before experimenting. Results go under `results/evaluation/`, never under `.gig/`.
 - Subjective or image-based acceptance keeps manual samples, failure examples and known measurement gaps.

@@ -160,8 +160,8 @@ QUOTE.md: project, material id, acceptance date, currency and total, commercial 
 - Configuration: Hydra with YAML (research) or ini plus command line (tools for non-technical clients). Every configuration item can be overridden on the command line (JC's hard requirement).
 - Cross-platform: develop and verify on Linux; clients mostly use Windows. No Windows-only technology. Deliverable programs are PyInstaller onefile builds, by default on the local Windows VM (`build --via vm`); GitHub Actions in a private repository only when JC decides it (for example macOS); the commit and the build reference are recorded.
 - Documents: client documents in Chinese, Kami PDFs with screenshots; a separate developer README.
-- Projects without a local Python use Node/shell locally and run Python remotely.
-- Training and heavy computation on the remote GPU server, environments and caches on the data disk (shanhe-computing-server skill).
+- This machine has no NVIDIA GPU. Training and heavy computation (any GPU work, or a CPU run longer than about 10 minutes) go to the remote GPU server, environments and caches on the data disk (shanhe-computing-server skill).
+- Everything else runs locally, Python included: small orders that finish on this machine, tests, short data processing, document builds (Kami, LaTeX), one-off helper calls. A project's AGENTS.md may narrow this, with its reason.
 - Task tracking: JOB.md status for small projects; beads or the issue tracker configured by setup-matt-pocock-skills for large ones.
 
 [Decided] This is the skill's default tech stack, given per project type, overridable by JOB.md decisions. JC adds preferences with `/partjob rule`.
