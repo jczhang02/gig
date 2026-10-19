@@ -2,6 +2,8 @@
 
 One line per change made through `/partjob rule`: date (source), one sentence.
 
+- 2026-10-18 (bllc-reproduction): archive previews each deletion with `git clean -ndX`; a path inside an ignored directory is deleted with `rm -rf`, since `git clean -fdX` on it removes the whole outer directory (it removed the kept delivery zip, restored from a ZFS snapshot).
+
 - 2026-10-17 (chat): local work is limited by the missing GPU only: GPU work and CPU runs over about 10 minutes go to the server, everything else (Python, tests, Kami) may run locally; replaces "Node/shell locally, Python remotely".
 - 2026-10-17 (chat): deleted `~/dev/partjobs/AGENTS.md`; the AGENTS templates still point sessions started without `/partjob` to the skill.
 - 2026-10-13 (baidupcs-uploader): pan uploads use `--uploader baidupcs` (baidupcs-go) in place of bdpan, with the `! baidupcs-go login -bduss=<BDUSS> -stoken=<STOKEN>` hint; uploads print progress on stderr, and a package over 1 GB is uploaded in the background with its progress reported to JC.
