@@ -58,12 +58,15 @@ default_currency = "CNY"
 warranty_days = 15
 
 [delivery]
-uploader = "s3:main"          # or "baidupcs" (Baidu Netdisk), or "" for no upload
+uploader = "s3:main"          # or "baidupcs" (Baidu Netdisk), "folder:vm", or "" for no upload
 link_ttl_seconds = 604800
 
 [delivery.baidupcs]           # optional, for uploader = "baidupcs"
 bin = "baidupcs-go"
 remote_root = "/gig"
+
+[delivery.folder.vm]          # optional, for uploader = "folder:vm"
+path = "/mnt/virtiofs"
 
 [delivery.s3.main]
 bucket = "..."
@@ -94,6 +97,14 @@ baidupcs-go keeps its own login (`baidupcs-go login -bduss=<BDUSS>
 `gig doctor` reports when no account is logged in. A single upload can pick
 another uploader with `--uploader baidupcs` or `--uploader s3:<name>`. While an
 upload runs, its progress goes to stderr; stdout stays one JSON document.
+
+The `folder:<name>` uploader (a Folder Copy) copies the package or artifact into
+`<path>/<order slug>/` of `[delivery.folder.<name>]`, typically a VM shared
+folder, checks the copy by sha256 and never overwrites a file. A preview whose
+files are one PDF copies that PDF; anything else copies the zip. The `url` it
+returns is the copy's path (no expiry, no extraction code, no short link), and
+the package records channel `folder`. A `path` that is not mounted is a `config`
+error, also in a dry run.
 
 Every config value can be overridden with `GIG_GENERAL_<KEY>` / `GIG_DELIVERY_<KEY>`;
 `GIG_HOME` moves all state under one directory.

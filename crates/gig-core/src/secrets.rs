@@ -159,10 +159,15 @@ pub fn availability(config: &Config, paths: &Paths) -> Vec<String> {
             problems.push(e.to_string());
         }
     }
-    // Short links wrap S3 only; a Pan Share default never needs the token.
-    let pan = UploaderName::parse(&config.delivery.uploader)
-        .is_ok_and(|u| u.channel() == crate::models::Channel::Pan);
-    if !pan {
+    // Short links wrap S3 only; a Pan Share or Folder Copy default never
+    // needs the token.
+    let unwrapped = UploaderName::parse(&config.delivery.uploader).is_ok_and(|u| {
+        matches!(
+            u.channel(),
+            crate::models::Channel::Pan | crate::models::Channel::Folder
+        )
+    });
+    if !unwrapped {
         if let Err(e) = resolve_short_link_token(config, paths) {
             problems.push(e.to_string());
         }
@@ -234,6 +239,8 @@ mod tests {
         // Unchanged: no uploader set, short links on, no token -> reported.
         assert_eq!(availability(&cfg, &paths).len(), 1);
         cfg.delivery.uploader = "baidupcs".into();
+        assert!(availability(&cfg, &paths).is_empty());
+        cfg.delivery.uploader = "folder:vm".into();
         assert!(availability(&cfg, &paths).is_empty());
         // An S3 default still needs it.
         cfg.delivery.uploader = "s3:hk".into();

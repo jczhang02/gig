@@ -44,7 +44,7 @@ default_currency = "CNY"
 warranty_days = 15
 
 [delivery]
-uploader = "s3:aliyun-bj"        # "baidupcs", "s3:<name>", or "" (disables upload; package sent --channel phone still works)
+uploader = "s3:aliyun-bj"        # "baidupcs", "s3:<name>", "folder:<name>", or "" (disables upload; package sent --channel phone still works)
 link_ttl_seconds = 604800
 
 [delivery.baidupcs]              # optional; used when the uploader is "baidupcs"
@@ -59,6 +59,9 @@ download_endpoint = ""           # optional
 path_style = false
 allow_insecure_http = false
 
+[delivery.folder.vm]             # optional; a Folder Copy target for uploader "folder:vm"
+path = "/mnt/virtiofs"           # must exist (be mounted) when an upload or its dry run runs
+
 [delivery.short_link]
 enabled = true
 endpoint = "https://go.example/api/links"
@@ -66,7 +69,7 @@ endpoint = "https://go.example/api/links"
 
 Region and endpoint are JC's configuration; the tool ships no region default.
 
-`uploader = "baidupcs"` uploads through the `baidupcs-go` Baidu Netdisk CLI (see `docs/adr/0002-baidupcs-replaces-bdpan.md`). baidupcs-go owns its login (`baidupcs-go login -bduss=<BDUSS> -stoken=<STOKEN>`; uploads need both); gig stores no Baidu credential and needs no secret for it. One Baidu account only. Env overrides: `GIG_DELIVERY_BAIDUPCS_BIN`, `GIG_DELIVERY_BAIDUPCS_REMOTE_ROOT`. `delivery.short_link` applies to `s3:*` uploaders only; a Pan Share is never shortened. The earlier `bdpan` uploader is gone: a `[delivery.bdpan]` table is an unknown field (`config`), and database rows that say `uploader = "bdpan"` stay readable (the column is text; nothing migrates them).
+`uploader = "baidupcs"` uploads through the `baidupcs-go` Baidu Netdisk CLI (see `docs/adr/0002-baidupcs-replaces-bdpan.md`). baidupcs-go owns its login (`baidupcs-go login -bduss=<BDUSS> -stoken=<STOKEN>`; uploads need both); gig stores no Baidu credential and needs no secret for it. One Baidu account only. Env overrides: `GIG_DELIVERY_BAIDUPCS_BIN`, `GIG_DELIVERY_BAIDUPCS_REMOTE_ROOT`. `delivery.short_link` applies to `s3:*` uploaders only; a Pan Share and a Folder Copy are never shortened. `uploader = "folder:<name>"` is a Folder Copy into `[delivery.folder.<name>] path` (see `package upload`); a missing table or a `path` that is not an existing directory is `config`. The earlier `bdpan` uploader is gone: a `[delivery.bdpan]` table is an unknown field (`config`), and database rows that say `uploader = "bdpan"` stay readable (the column is text; nothing migrates them).
 
 ### secrets
 
@@ -161,7 +164,7 @@ CREATE TABLE packages (
   zip_sha256 TEXT, file_count INTEGER,
   status TEXT NOT NULL,            -- checked | sent | legacy
   checked_at TEXT, sent_at TEXT,
-  channel TEXT,                    -- oss | pan | phone | other
+  channel TEXT,                    -- oss | pan | folder | phone | other
   uploader TEXT, remote_url TEXT, short_url TEXT, expires_at TEXT,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
   UNIQUE(order_id, package_id)
@@ -264,10 +267,11 @@ Layout is fixed: `<dev_path>/delivery/<package-id>/`, `<dev_path>/delivery/<pack
   With `--write-manifest`: walks `delivery/<package-id>/`, refuses on the first unsafe entry, writes the manifest listing every regular file. Then writes the zip from the manifest (deterministic order, stored mtimes zeroed), then runs the same validation as `check`. Data: as `check`.
 - `gig package check [<slug>] <package-id>`
   Validates and records a package row (status checked, zip sha256). Data: `{ package, files: [...], zip_sha256, warnings }`. Warnings include: `.gitignore` does not ignore `delivery/`.
-- `gig package upload [<slug>] <package-id> [--uploader baidupcs|s3:<name>] [--yes]`
-  Re-validates; refuses if not previously checked or if the zip sha256 changed since the check (`needs_check`). Uploads via `--uploader`, or `delivery.uploader` when it is not given (an empty or unknown name, or `s3:<name>` without its `[delivery.s3.<name>]` table, is `config`; a dry run checks the name the same way, builds no uploader and runs nothing, and only an empty default passes it), to object key `<slug>/<package-id>/<sent_at compact UTC>/<package-id>.zip`, records status sent and the uploader name; kind=full moves the order to delivered (a prepaid order goes to paid). A dry run also resolves the `baidupcs-go` binary (`delivery.baidupcs.bin`) and fails with the same `config` error a real run gives when it is not found, without running it. The channel follows the uploader: `s3:<name>` records `oss`, `baidupcs` records `pan`.
+- `gig package upload [<slug>] <package-id> [--uploader baidupcs|s3:<name>|folder:<name>] [--yes]`
+  Re-validates; refuses if not previously checked or if the zip sha256 changed since the check (`needs_check`). Uploads via `--uploader`, or `delivery.uploader` when it is not given (an empty or unknown name, or `s3:<name>` without its `[delivery.s3.<name>]` table, is `config`; a dry run checks the name the same way, builds no uploader and runs nothing, and only an empty default passes it), to object key `<slug>/<package-id>/<sent_at compact UTC>/<package-id>.zip`, records status sent and the uploader name; kind=full moves the order to delivered (a prepaid order goes to paid). A dry run also resolves the `baidupcs-go` binary (`delivery.baidupcs.bin`) and fails with the same `config` error a real run gives when it is not found, without running it. The channel follows the uploader: `s3:<name>` records `oss`, `baidupcs` records `pan`, `folder:<name>` records `folder`.
   - `s3:<name>`: the presigned URL's basename is the package id; the port keeps the Content-Disposition attachment header. Shortens the link when `delivery.short_link` is enabled.
   - `baidupcs`: baidupcs-go's exit codes are not reliable, so each step is judged by its text output. The remote directory is `<remote_root>/<dir part of the object key>`; the file keeps its local basename (the key's last component). Steps: `who` must print `当前帐号 uid:` with a non-zero uid, else `secrets` with the hint `! baidupcs-go login -bduss=<BDUSS> -stoken=<STOKEN>`; `mkdir <dir>` (an existing directory, `已存在`/31061, is fine; another failure is `upload`); `upload <local> <dir>` with no timeout, its stdout read as it comes and split on `\r` and `\n`, each `↑ <sent>/<total> ...` line reported as progress (units B to TB, base 1024), success needing exit 0 and the line `上传文件成功, 保存到网盘路径: <path>` (output naming `STOKEN` is `secrets` with the login hint; any other failure, also the "已存在, 跳过" skip of an existing file, is `upload` naming the remote path and the last meaningful line); `meta <file>` whose `文件大小 <bytes>,` must equal the local size, else `upload`; `share set --period <days> -f <file>` with days = `ceil(link_ttl_seconds / 86400)`, at least 1 and never 0 (which baidupcs-go takes as permanent), whose reply `shareID: <id>, 链接: <url>` must carry a `https://pan.baidu.com/` url with `pwd=<code>`, else `upload` naming the remote path. `who`, `mkdir`, `meta` and `share` time out after 60 s. `url` is the full link with `?pwd=`, `pwd` the code on its own, `short_url` null, `expires_at` share time plus the days. A failure after the upload records nothing; the remote file stays and a retry uses a new directory. gig never deletes remote files.
+  - `folder:<name>` (Folder Copy): copies one file into `<path>/<order slug>/<file name>` (the first component of the object key is the slug directory; it is created). The source is the PDF in `delivery/<package-id>/` when the package is a preview whose files are exactly one `.pdf`, else `delivery/<package-id>.zip`; a dry run's `size` is that file's. The copy is written with create-new (an existing destination file is never overwritten: `upload` naming the path), read back and compared by sha256 (a mismatch removes the copy and is `upload`). A `path` that is not an existing directory (the share is not mounted) is `config`, also on a dry run. `url` is the copy's absolute path; `short_url`, `expires_at` and `pwd` are null or absent. Progress is reported while copying (every 8 MiB) and once at the end. Two packages of one order whose copies share a file name (two one-PDF previews both named `manual.pdf`) collide: the second is refused.
   Data: `{ package, order_status, url, short_url, expires_at, uploader, pwd, size, dry_run, warnings }`; `uploader` is also set on a dry run; `uploader` is left out when no uploader is known (a dry run with an empty default) and `pwd` when the uploader returned none.
   Progress: the upload prints `upload <sent> / <total> (<pct>%) <rate>/s ETA <eta>` on stderr (sizes in B/KiB/MiB/GiB, `--` for a rate or ETA not known yet), as often as the uploader reports. stderr a terminal: one line redrawn with `\r` at most 4 times a second, a newline at the end. Otherwise: a line each time another 10% is done or 60 s have passed since the last line, whichever comes first. No progress on a dry run or when the uploader never reports. `artifact upload --yes` does the same.
 - `gig package sent [<slug>] <package-id> --channel phone|other [--note TEXT] [--yes]`
@@ -292,7 +296,7 @@ Any failure is `unsafe_package` with the offending path in the message; a banned
 
 ### Artifacts
 
-- `gig artifact upload [<slug>] <FILE> [--uploader baidupcs|s3:<name>] [--yes]` Single file outside a package. The file must pass the path rule on its basename and must be a regular file. Uploads to object key `<slug>/artifacts/<UTC stamp>/<name>` through the same uploaders as `package upload` (for baidupcs under `<remote_root>/`) and records an artifact row; `--uploader` and the dry run are checked as for `package upload`. Data: `{ artifact, local_path, size, url, short_url, uploader, pwd, dry_run }`, with `uploader` and `pwd` left out as for `package upload`.
+- `gig artifact upload [<slug>] <FILE> [--uploader baidupcs|s3:<name>|folder:<name>] [--yes]` Single file outside a package. The file must pass the path rule on its basename and must be a regular file. Uploads to object key `<slug>/artifacts/<UTC stamp>/<name>` through the same uploaders as `package upload` (for baidupcs under `<remote_root>/`; for `folder:<name>` as `<path>/<slug>/<name>`) and records an artifact row; `--uploader` and the dry run are checked as for `package upload`. Data: `{ artifact, local_path, size, url, short_url, uploader, pwd, dry_run }`, with `uploader` and `pwd` left out as for `package upload`.
 - `gig artifact ls [<slug>]`
 
 ### Maintenance
@@ -301,7 +305,7 @@ Any failure is `unsafe_package` with the offending path in the message; a banned
   See section 6. Refuses to overwrite an existing `--to`.
 - `gig config split-secrets [--yes]`
   Reads a v1 `config.toml` that still contains `access_key`, `secret_key`, `short_link.token`, writes them to `secrets.toml` (0600) and rewrites `config.toml` without them (v2 layout, `delivery.uploader` from `default_uploader`, `link_ttl_seconds` hoisted). Prints only the field names moved, never the values. Without `--yes` it reports what it would move. This is the step that runs at handover before the first v2 command.
-- `gig doctor [--fix]` Checks: dev_path/archive_path exist; package zip files exist; `.gig/JOB.md` and `.gig/QUOTE.md` present for active orders (an active order migrated from v1 is not retrofitted, but one without `.gig/JOB.md` is a warning: it was never adopted into the workflow); `delivery/` gitignored; config has no secrets; secrets available for the configured uploader; templates_dir has every required template. When `delivery.uploader` is `baidupcs`: a missing or non-executable `delivery.baidupcs.bin` is a problem, and so is a `baidupcs-go who` that names no account (no `当前帐号 uid:`, or uid 0), with the hint `! baidupcs-go login -bduss=<BDUSS> -stoken=<STOKEN>`; a `who` that fails or times out is a problem with its message. The STOKEN cannot be checked without reading credentials, so doctor does not try. Doctor never prints credentials; `--fix` does not touch baidupcs-go. `--fix` only repairs paths that can be found by slug under dev_root/archive_root.
+- `gig doctor [--fix]` Checks: dev_path/archive_path exist; package zip files exist; `.gig/JOB.md` and `.gig/QUOTE.md` present for active orders (an active order migrated from v1 is not retrofitted, but one without `.gig/JOB.md` is a warning: it was never adopted into the workflow); `delivery/` gitignored; config has no secrets; secrets available for the configured uploader; templates_dir has every required template. When `delivery.uploader` is `baidupcs`: a missing or non-executable `delivery.baidupcs.bin` is a problem, and so is a `baidupcs-go who` that names no account (no `当前帐号 uid:`, or uid 0), with the hint `! baidupcs-go login -bduss=<BDUSS> -stoken=<STOKEN>`; a `who` that fails or times out is a problem with its message. The STOKEN cannot be checked without reading credentials, so doctor does not try. When `delivery.uploader` is `folder:<name>`: a missing `[delivery.folder.<name>]` table (`config`) or a `path` that is not an existing directory (`folder`) is a problem. Doctor never prints credentials; `--fix` does not touch baidupcs-go. `--fix` only repairs paths that can be found by slug under dev_root/archive_root.
 - `gig config get KEY | set KEY VALUE | path` `path` prints all resolved paths. `set` edits config.toml in place (comments, key order and formatting kept; atomic write) and validates the keys of the settings schema (`gig_core::config::schema`: ranges and types, error code `invalid_input`).
 - `gig backup` Copies the database to backups dir with a timestamp.
 - `gig completion SHELL`

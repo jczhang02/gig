@@ -160,12 +160,13 @@ impl General {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Delivery {
-    /// "s3:<name>", "baidupcs", or "" for no uploader.
+    /// "s3:<name>", "folder:<name>", "baidupcs", or "" for no uploader.
     pub uploader: String,
     pub link_ttl_seconds: u32,
     pub short_link: ShortLink,
     pub baidupcs: Baidupcs,
     pub s3: BTreeMap<String, S3>,
+    pub folder: BTreeMap<String, Folder>,
 }
 
 impl Default for Delivery {
@@ -176,6 +177,7 @@ impl Default for Delivery {
             short_link: ShortLink::default(),
             baidupcs: Baidupcs::default(),
             s3: BTreeMap::new(),
+            folder: BTreeMap::new(),
         }
     }
 }
@@ -205,6 +207,15 @@ impl Default for Baidupcs {
             remote_root: "/gig".into(),
         }
     }
+}
+
+/// `[delivery.folder.<name>]`: a directory the Folder Copy uploader copies
+/// into, typically a VM shared folder.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Folder {
+    /// The shared folder; it must exist (be mounted) when an upload runs.
+    pub path: PathBuf,
 }
 
 /// One S3-compatible target. Credentials are not here; see `secrets::resolve_s3`.
@@ -457,6 +468,15 @@ impl Config {
             .ok_or_else(|| Error::Config(format!("no [delivery.s3.{name}] section in config.toml")))
     }
 
+    /// The `[delivery.folder.<name>]` table; a missing one is a config error.
+    pub fn folder_table(&self, name: &str) -> Result<&Folder> {
+        self.delivery.folder.get(name).ok_or_else(|| {
+            Error::Config(format!(
+                "no [delivery.folder.{name}] section in config.toml"
+            ))
+        })
+    }
+
     /// The uploader name after "s3:", if any.
     pub fn s3_uploader_name(&self) -> Option<&str> {
         self.delivery
@@ -549,6 +569,18 @@ endpoint = "https://x"
         assert_eq!(cfg.general.warranty_days, 10);
         assert_eq!(cfg.s3_uploader_name(), Some("bj"));
         assert_eq!(cfg.general.drafts_dir(), PathBuf::from("/tmp/p/.drafts"));
+    }
+
+    #[test]
+    fn folder_tables_parse_and_refuse_unknown_fields() {
+        let text = "[delivery]\nuploader = \"folder:vm\"\n[delivery.folder.vm]\npath = \"/mnt/virtiofs\"\n";
+        let cfg = Config::parse(text).unwrap();
+        assert_eq!(
+            cfg.folder_table("vm").unwrap().path,
+            PathBuf::from("/mnt/virtiofs")
+        );
+        assert_eq!(cfg.folder_table("x").unwrap_err().code(), "config");
+        assert!(Config::parse("[delivery.folder.vm]\nhost = \"x\"\n").is_err());
     }
 
     #[test]

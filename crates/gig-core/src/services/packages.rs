@@ -325,6 +325,24 @@ pub fn object_key(order: &Order, package_id: &str, stamp: &str) -> String {
     format!("{}/{package_id}/{stamp}/{package_id}.zip", order.slug)
 }
 
+/// The file an upload through `uploader_name` sends. A Folder Copy of a
+/// preview whose files are exactly one `.pdf` copies that PDF from the
+/// package directory; every other upload sends the zip.
+fn upload_source(checked: &validate::Checked, uploader_name: &str) -> PathBuf {
+    let folder = matches!(
+        UploaderName::parse(uploader_name),
+        Ok(UploaderName::Folder(_))
+    );
+    if folder && checked.kind == PackageKind::Preview {
+        if let [only] = checked.files.as_slice() {
+            if only.to_ascii_lowercase().ends_with(".pdf") {
+                return checked.layout.package_dir.join(only);
+            }
+        }
+    }
+    checked.layout.zip_path.clone()
+}
+
 pub fn upload(
     ctx: &Ctx,
     key: Option<&str>,
@@ -334,7 +352,15 @@ pub fn upload(
 ) -> Result<SendResult> {
     let order = context::resolve_key_or_cwd(&ctx.conn, key)?;
     let (checked, previous) = ready_to_send(ctx, &order, package_id)?;
+    let source = upload_source(&checked, uploader.name());
     if !yes {
+        let size = if source == checked.layout.zip_path {
+            checked.zip_size
+        } else {
+            std::fs::metadata(&source)
+                .map_err(|e| Error::PathUnavailable(source.clone(), e))?
+                .len()
+        };
         return Ok(SendResult {
             package: previous,
             order_status: order.status,
@@ -343,7 +369,7 @@ pub fn upload(
             expires_at: None,
             uploader: delivery::output_name(uploader),
             pwd: None,
-            size: checked.zip_size,
+            size,
             dry_run: true,
             warnings: checked.warnings,
         });
@@ -352,7 +378,7 @@ pub fn upload(
     let channel = UploaderName::parse(uploader.name())?.channel();
     let now = clock::now();
     let result = uploader.upload(
-        &checked.layout.zip_path,
+        &source,
         &UploadOpts {
             object_key: Some(object_key(&order, package_id, &clock::now_compact())),
             progress: None,
@@ -403,7 +429,7 @@ pub fn sent(
     note: Option<&str>,
     yes: bool,
 ) -> Result<SendResult> {
-    if matches!(channel, Channel::Oss | Channel::Pan) {
+    if matches!(channel, Channel::Oss | Channel::Pan | Channel::Folder) {
         return Err(Error::InvalidInput(format!(
             "use gig package upload for the {channel} channel"
         )));
@@ -633,6 +659,15 @@ mod tests {
         );
         assert!(sent(&ctx, Some("pv"), "pv-preview-1", Channel::Oss, None, true).is_err());
         assert!(sent(&ctx, Some("pv"), "pv-preview-1", Channel::Pan, None, true).is_err());
+        assert!(sent(
+            &ctx,
+            Some("pv"),
+            "pv-preview-1",
+            Channel::Folder,
+            None,
+            true
+        )
+        .is_err());
     }
 
     struct PanUploader;
@@ -666,6 +701,115 @@ mod tests {
         assert_eq!(s.uploader.as_deref(), Some("baidupcs"));
         assert_eq!(s.pwd.as_deref(), Some("ab12"));
         assert_eq!(s.short_url, None);
+    }
+
+    fn folder_uploader(root: &Path) -> (delivery::FolderUploader, PathBuf) {
+        let share = root.join("share");
+        std::fs::create_dir_all(&share).unwrap();
+        let up = delivery::FolderUploader::new(
+            "vm",
+            &crate::config::Folder {
+                path: share.clone(),
+            },
+        )
+        .unwrap();
+        (up, share)
+    }
+
+    #[test]
+    fn folder_copy_of_a_one_pdf_preview_copies_the_pdf() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(root.path());
+        with_package(&ctx, "fp", "fp-preview-1");
+        build_package(
+            &ctx,
+            Some("fp"),
+            "fp-preview-1",
+            PackageKind::Preview,
+            true,
+            &[],
+        )
+        .unwrap();
+        let (up, share) = folder_uploader(root.path());
+        let dry = upload(&ctx, Some("fp"), "fp-preview-1", false, &up).unwrap();
+        assert!(dry.dry_run);
+        assert_eq!(dry.uploader.as_deref(), Some("folder:vm"));
+        assert_eq!(dry.size, 3, "the PDF's size, not the zip's");
+        assert!(!share.join("fp").exists());
+        let s = upload(&ctx, Some("fp"), "fp-preview-1", true, &up).unwrap();
+        let copy = std::fs::canonicalize(share.join("fp/manual.pdf")).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), b"pdf");
+        assert!(!share.join("fp/fp-preview-1.zip").exists());
+        assert_eq!(s.url.as_deref(), Some(&*copy.to_string_lossy()));
+        assert_eq!(s.package.status, PackageStatus::Sent);
+        assert_eq!(s.package.channel, Some(Channel::Folder));
+        assert_eq!(s.package.uploader.as_deref(), Some("folder:vm"));
+        assert_eq!(s.package.remote_url.as_deref(), s.url.as_deref());
+        assert_eq!((s.short_url, s.expires_at, s.pwd), (None, None, None));
+        assert_eq!(s.order_status, OrderStatus::InProgress);
+    }
+
+    #[test]
+    fn folder_copy_of_a_full_package_or_a_multi_file_preview_copies_the_zip() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(root.path());
+        let o = with_package(&ctx, "fz", "fz-v1");
+        build_package(&ctx, Some("fz"), "fz-v1", PackageKind::Full, true, &[]).unwrap();
+        let (up, share) = folder_uploader(root.path());
+        let s = upload(&ctx, Some("fz"), "fz-v1", true, &up).unwrap();
+        assert!(share.join("fz/fz-v1.zip").is_file());
+        assert!(!share.join("fz/manual.pdf").exists());
+        assert_eq!(s.package.channel, Some(Channel::Folder));
+        assert_eq!(s.order_status, OrderStatus::Delivered);
+        // A preview of two files is a zip too.
+        let dir = Path::new(o.dev_path.as_ref().unwrap()).join("delivery/fz-preview-1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.pdf"), "a").unwrap();
+        std::fs::write(dir.join("b.txt"), "b").unwrap();
+        build_package(
+            &ctx,
+            Some("fz"),
+            "fz-preview-1",
+            PackageKind::Preview,
+            true,
+            &[],
+        )
+        .unwrap();
+        upload(&ctx, Some("fz"), "fz-preview-1", true, &up).unwrap();
+        assert!(share.join("fz/fz-preview-1.zip").is_file());
+        assert!(!share.join("fz/a.pdf").exists());
+        // So is a preview of one file that is not a PDF.
+        let dir = Path::new(o.dev_path.as_ref().unwrap()).join("delivery/fz-preview-2");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        build_package(
+            &ctx,
+            Some("fz"),
+            "fz-preview-2",
+            PackageKind::Preview,
+            true,
+            &[],
+        )
+        .unwrap();
+        upload(&ctx, Some("fz"), "fz-preview-2", true, &up).unwrap();
+        assert!(share.join("fz/fz-preview-2.zip").is_file());
+    }
+
+    #[test]
+    fn folder_copy_never_overwrites_and_records_nothing_on_refusal() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(root.path());
+        with_package(&ctx, "fo", "fo-v1");
+        build_package(&ctx, Some("fo"), "fo-v1", PackageKind::Full, true, &[]).unwrap();
+        let (up, share) = folder_uploader(root.path());
+        std::fs::create_dir_all(share.join("fo")).unwrap();
+        std::fs::write(share.join("fo/fo-v1.zip"), "older").unwrap();
+        let e = upload(&ctx, Some("fo"), "fo-v1", true, &up).unwrap_err();
+        assert_eq!(e.code(), "upload");
+        assert!(e.to_string().contains("fo-v1.zip"), "{e}");
+        assert_eq!(std::fs::read(share.join("fo/fo-v1.zip")).unwrap(), b"older");
+        let row = list(&ctx, Some("fo")).unwrap().remove(0);
+        assert_eq!(row.status, PackageStatus::Checked);
     }
 
     #[test]
