@@ -610,6 +610,16 @@ fn bare_gig_without_a_terminal_still_requires_a_command() {
 }
 
 #[test]
+fn config_show_prints_the_whole_effective_config() {
+    let env = Env::new();
+    env.ok(&["config", "set", "delivery.folder.vm.path", "/tmp"]);
+    let d = env.ok(&["config", "show"]);
+    assert_eq!(d["delivery"]["folder"]["vm"]["path"], "/tmp", "{d}");
+    // Defaults show too, so the output is what gig actually uses.
+    assert!(d["general"]["default_cut_ratio"].is_number(), "{d}");
+}
+
+#[test]
 fn json_flag_is_accepted_after_the_command() {
     let env = Env::new();
     // Off a terminal the envelope is the default; `--json` keeps it.

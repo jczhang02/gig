@@ -47,6 +47,7 @@ gig delete <slug> --yes                      removes the row only, never files; 
 
 gig doctor [--fix]                           warnings name legacy orders whose directory has no .gig/JOB.md
 gig config get KEY
+gig config show                              the whole effective config, defaults included (no secrets)
 gig config set KEY VALUE                     edits config.toml in place; Settings keys are range-checked (tui.refresh_seconds 0..60, general.warranty_days 0..365, general.default_cut_ratio 0..1, general.default_currency a 3-letter code) and a refusal is invalid_input
 gig config path
 gig config split-secrets [--yes]

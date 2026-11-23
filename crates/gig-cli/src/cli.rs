@@ -536,6 +536,8 @@ pub struct DoctorArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ConfigCmd {
+    /// Print the whole effective config, defaults included (no secrets)
+    Show,
     /// Print one value (dot notation)
     Get { key: String },
     /// Set one value
@@ -552,6 +554,7 @@ pub enum ConfigCmd {
 impl ConfigCmd {
     fn name(&self) -> &'static str {
         match self {
+            ConfigCmd::Show => "show",
             ConfigCmd::Get { .. } => "get",
             ConfigCmd::Set { .. } => "set",
             ConfigCmd::Path => "path",

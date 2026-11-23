@@ -98,6 +98,8 @@ fn run_config(c: ConfigCmd) -> Result<Output> {
     }
     let (paths, config) = Ctx::without_db()?;
     match c {
+        // config.toml never holds secrets (Config::load refuses them), so all of it prints.
+        ConfigCmd::Show => out(&config),
         ConfigCmd::Get { key } => out(json!({ "key": key, "value": config.get(&key)? })),
         ConfigCmd::Set { key, value } => {
             let written = gig_core::config::Config::set_in_file(&paths.config_file, &key, &value)?;
