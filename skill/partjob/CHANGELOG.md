@@ -2,6 +2,8 @@
 
 One line per change made through `/partjob rule`: date (source), one sentence.
 
+- 2026-11-23 (chat): deleted `~/dev/partjobs/AGENTS.md` and `CLAUDE.md` again; JC starts order sessions with `/partjob` by hand.
+
 - 2026-11-23 (retro): grill keeps everything the requirement needs and asks only before adding unrequested work (ich-vte-revision dropped a needed 48 h analysis on "focus on the reviewers").
 - 2026-11-23 (retro): pack and send asked in one message are approved by one message with the list, warnings, rehearsal and channel.
 - 2026-11-23 (retro): client reports follow `~/.config/kami/brand.md` strictly, open with the conclusion and use numbered equations; client-facing terms come from the literature with sources in GLOSSARY.md (stomatal-optimization reworked brand and coined terms).
