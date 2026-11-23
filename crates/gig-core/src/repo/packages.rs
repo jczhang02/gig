@@ -124,3 +124,18 @@ pub fn delete(conn: &Connection, id: i64) -> Result<()> {
     conn.execute("DELETE FROM packages WHERE id = ?1", [id])?;
     Ok(())
 }
+
+/// Point a row at a moved project directory.
+pub fn set_paths(
+    conn: &Connection,
+    id: i64,
+    dir: &str,
+    manifest_path: &str,
+    zip_path: &str,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE packages SET dir = ?2, manifest_path = ?3, zip_path = ?4 WHERE id = ?1",
+        params![id, dir, manifest_path, zip_path],
+    )?;
+    Ok(())
+}
