@@ -174,6 +174,11 @@ pub fn run(ctx: &Ctx, fix: bool) -> Result<Report> {
                         continue;
                     }
                 }
+                // Archiving clears candidates that never went out; only the zips the
+                // client got must survive it.
+                if order.status == OrderStatus::Archived && pkg.status != PackageStatus::Sent {
+                    continue;
+                }
                 problem(
                     &mut problems,
                     &scope,
@@ -320,6 +325,44 @@ mod tests {
         assert_eq!(p.zip_path, dest.join("delivery/pk1.zip").to_string_lossy());
         assert_eq!(p.dir, dest.join("delivery/pk1").to_string_lossy());
         assert!(run(&ctx, false).unwrap().fixed.is_empty());
+    }
+
+    #[test]
+    fn an_archived_order_may_lose_unsent_zips_but_not_sent_ones() {
+        use crate::services::archive::tests::order_with_package;
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(root.path());
+        let o = order_with_package(&ctx, "gone");
+        let dest = root.path().join("archive/gone");
+        std::fs::create_dir_all(root.path().join("archive")).unwrap();
+        std::fs::rename(root.path().join("dev/gone"), &dest).unwrap();
+        repo_orders::set_text(&ctx.conn, o.id, "archive_path", Some(&dest.to_string_lossy()))
+            .unwrap();
+        repo_orders::set_status(&ctx.conn, o.id, OrderStatus::Archived).unwrap();
+        // The archive cleanup removed the candidate zip; the row still points at it.
+        std::fs::remove_file(dest.join("delivery/pk1.zip")).unwrap();
+        let zip_missing = |r: &Report| {
+            r.problems
+                .iter()
+                .filter(|p| p.message.contains("zip missing"))
+                .count()
+        };
+        assert_eq!(zip_missing(&run(&ctx, false).unwrap()), 0, "never sent: expected loss");
+        let pkg = packages::find(&ctx.conn, o.id, "pk1").unwrap().unwrap();
+        packages::mark_sent(
+            &ctx.conn,
+            pkg.id,
+            &packages::Sent {
+                sent_at: "2026-11-23T00:00:00Z",
+                channel: crate::models::Channel::Pan,
+                uploader: None,
+                remote_url: None,
+                short_url: None,
+                expires_at: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(zip_missing(&run(&ctx, false).unwrap()), 1, "what the client got must stay");
     }
 
     #[test]
