@@ -152,7 +152,7 @@ pub fn archive(ctx: &Ctx, key: Option<&str>, opts: &ArchiveOptions) -> Result<Ar
     } else {
         std::fs::create_dir_all(&ctx.config.general.archive_root)
             .map_err(|e| Error::PathUnavailable(ctx.config.general.archive_root.clone(), e))?;
-        move_dir(&src, &destination)?;
+        move_path(&src, &destination)?;
         repo_orders::set_text(
             &ctx.conn,
             order.id,
@@ -166,13 +166,20 @@ pub fn archive(ctx: &Ctx, key: Option<&str>, opts: &ArchiveOptions) -> Result<Ar
     Ok(report(order, false))
 }
 
-fn move_dir(src: &Path, dst: &Path) -> Result<()> {
+/// Move a file or directory; copy and remove when `src` and `dst` are on different devices.
+pub(super) fn move_path(src: &Path, dst: &Path) -> Result<()> {
     match std::fs::rename(src, dst) {
         Ok(()) => Ok(()),
         Err(e) if e.raw_os_error() == Some(18) => {
             // EXDEV: cross-device; copy then remove.
-            copy_dir(src, dst)?;
-            std::fs::remove_dir_all(src).map_err(|e| Error::PathUnavailable(src.to_path_buf(), e))
+            if src.is_dir() {
+                copy_dir(src, dst)?;
+                std::fs::remove_dir_all(src)
+            } else {
+                std::fs::copy(src, dst)?;
+                std::fs::remove_file(src)
+            }
+            .map_err(|e| Error::PathUnavailable(src.to_path_buf(), e))
         }
         Err(e) => Err(Error::PathUnavailable(dst.to_path_buf(), e)),
     }

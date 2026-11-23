@@ -35,6 +35,8 @@ pub struct NewOrderInput<'a> {
 pub struct OrderCreated {
     pub order: Order,
     pub created_files: Vec<PathBuf>,
+    /// Draft samples moved into `references/draft/` by `--from-draft`.
+    pub moved_files: Vec<PathBuf>,
     pub warnings: Vec<String>,
     pub next_action: String,
 }
@@ -76,6 +78,10 @@ pub fn new(ctx: &Ctx, input: &NewOrderInput<'_>) -> Result<OrderCreated> {
         None
     };
     let draft_notes = draft.as_ref().and_then(drafts::read_notes);
+    let promotion = draft
+        .as_ref()
+        .map(|d| drafts::plan_promotion(d, &dev_path))
+        .transpose()?;
 
     let now = clock::now();
     let status = input.adopt_status.unwrap_or(OrderStatus::Queued);
@@ -139,14 +145,24 @@ pub fn new(ctx: &Ctx, input: &NewOrderInput<'_>) -> Result<OrderCreated> {
             }
         }
     }
-    if let Some(d) = &draft {
-        drafts::promote(ctx, d, order.id)?;
+    let mut moved_files = Vec::new();
+    if let (Some(d), Some(plan)) = (&draft, &promotion) {
+        let (_, moved) = drafts::promote(ctx, d, order.id, plan)?;
+        if !moved.is_empty() {
+            warnings.push(format!(
+                "draft samples moved into {}: {} file(s); NOTES.md is embedded in .gig/JOB.md",
+                dev_path.join(drafts::SAMPLES_DIR).display(),
+                moved.len()
+            ));
+        }
+        moved_files = moved;
     }
     let order = repo_orders::find_by_id(&ctx.conn, order.id)?;
     let next_action = order.next_action(&clock::today());
     Ok(OrderCreated {
         order,
         created_files,
+        moved_files,
         warnings,
         next_action,
     })
@@ -722,6 +738,80 @@ pub(crate) mod tests {
         assert!(!d.notes_path.exists());
         let drafts = draft_repo::list(&ctx.conn, true).unwrap();
         assert_eq!(drafts[0].promoted_order_id, Some(created.order.id));
+    }
+
+    fn from_draft_input(slug: &str) -> NewOrderInput<'_> {
+        NewOrderInput {
+            slug,
+            title: "J",
+            price_minor: None,
+            currency: None,
+            cut_ratio: None,
+            project_type: ProjectType::Tool,
+            material_path: None,
+            platform: None,
+            external_id: None,
+            client_words: None,
+            from_draft: true,
+            adopt: false,
+            adopt_status: None,
+            no_scaffold: false,
+        }
+    }
+
+    #[test]
+    fn from_draft_keeps_the_samples() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(root.path());
+        let d = drafts::new(&ctx, "job2", None, None, None).unwrap();
+        let ddir = d.notes_path.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(ddir.join("author-code")).unwrap();
+        std::fs::write(ddir.join("author-code/a.py"), "print(1)").unwrap();
+        std::fs::write(ddir.join("sample.pdf"), "pdf").unwrap();
+        let created = new(&ctx, &from_draft_input("job2")).unwrap();
+        let refs = root.path().join("dev/job2/references/draft");
+        assert_eq!(
+            std::fs::read_to_string(refs.join("author-code/a.py")).unwrap(),
+            "print(1)"
+        );
+        assert!(refs.join("sample.pdf").is_file());
+        assert!(!refs.join("NOTES.md").exists());
+        assert!(!ddir.exists());
+        let mut moved = created.moved_files.clone();
+        moved.sort();
+        assert_eq!(
+            moved,
+            vec![refs.join("author-code/a.py"), refs.join("sample.pdf")]
+        );
+        assert!(created
+            .warnings
+            .iter()
+            .any(|w| w.contains("references/draft")));
+    }
+
+    #[test]
+    fn from_draft_name_clash_fails_before_anything_moves() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(root.path());
+        let d = drafts::new(&ctx, "job3", None, None, None).unwrap();
+        let ddir = d.notes_path.parent().unwrap().to_path_buf();
+        std::fs::write(ddir.join("sample.pdf"), "new").unwrap();
+        let dev = root.path().join("dev/job3");
+        std::fs::create_dir_all(dev.join("references/draft")).unwrap();
+        std::fs::write(dev.join("references/draft/sample.pdf"), "old").unwrap();
+        let mut input = from_draft_input("job3");
+        input.adopt = true;
+        let err = new(&ctx, &input).unwrap_err();
+        assert_eq!(err.code(), "invalid_input");
+        assert!(ddir.join("sample.pdf").is_file());
+        assert_eq!(
+            std::fs::read_to_string(dev.join("references/draft/sample.pdf")).unwrap(),
+            "old"
+        );
+        assert!(repo_orders::find_by_slug(&ctx.conn, "job3")
+            .unwrap()
+            .is_none());
+        assert_eq!(draft_repo::list(&ctx.conn, false).unwrap().len(), 1);
     }
 
     #[test]
