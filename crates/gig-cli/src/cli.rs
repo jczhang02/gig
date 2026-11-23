@@ -360,6 +360,9 @@ pub struct ArchiveArgs {
     /// Delete the directory instead of moving it
     #[arg(long)]
     pub purge: bool,
+    /// List every dirty and large file, not the first 10
+    #[arg(long)]
+    pub full: bool,
 }
 
 #[derive(Args, Debug)]

@@ -709,6 +709,7 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
                     before_warranty_end: false,
                     no_scorecard: false,
                     purge: false,
+                    full: false,
                 },
             )?;
             Ok(Some(archive_popup(&report)))
@@ -937,6 +938,15 @@ fn new_order_popup(c: &orders::OrderCreated) -> Popup {
     Popup::message(format!("new order {}", c.order.slug), lines)
 }
 
+/// A section title that says when the report listed only some of the items.
+fn listed(title: &str, shown: usize, total: usize) -> String {
+    if total > shown {
+        format!("{title} ({shown} of {total})")
+    } else {
+        title.to_string()
+    }
+}
+
 /// `A`: the dry-run report; the TUI never archives (spec 2.1, 7).
 fn archive_popup(r: &archive::ArchiveReport) -> Popup {
     let mut lines = Vec::new();
@@ -946,13 +956,21 @@ fn archive_popup(r: &archive::ArchiveReport) -> Popup {
         _ => {}
     }
     section(&mut lines, "blockers", &r.blockers);
-    section(&mut lines, "dirty files", &r.git_dirty);
+    section(
+        &mut lines,
+        &listed("dirty files", r.git_dirty.len(), r.git_dirty_total),
+        &r.git_dirty,
+    );
     let large: Vec<String> = r
         .large_files
         .iter()
         .map(|f| format!("{} ({:.1} MB)", f.path, f.bytes as f64 / 1_048_576.0))
         .collect();
-    section(&mut lines, "large files", &large);
+    section(
+        &mut lines,
+        &listed("large files", large.len(), r.large_files_total),
+        &large,
+    );
     section(&mut lines, "unsent packages", &r.unsent_packages);
     if r.missing_scorecard {
         lines.push("scorecard: missing".into());

@@ -29,7 +29,7 @@ gig price [--order <slug>] --amount 1000 --reason TEXT
 gig note [--order <slug>] TEXT
 gig paid [--order <slug>] [--date YYYY-MM-DD] [--amount 800] [--warranty-start YYYY-MM-DD] [--received YYYY-MM-DD]
 gig scorecard [--order <slug>] --decisions N --repeat-questions N --cleanups N --report-reworks N --score 1..5 [--note TEXT]
-gig archive [--order <slug>] [--yes] [--before-warranty-end] [--no-scorecard] [--purge]
+gig archive [--order <slug>] [--yes] [--before-warranty-end] [--no-scorecard] [--purge] [--full]   git_dirty and large_files (largest first) list the first 10; *_total count all; --full lists all
 gig cancel [--order <slug>] --reason TEXT [--yes]
 gig cd [--order <slug>]
 

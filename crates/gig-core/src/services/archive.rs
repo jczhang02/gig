@@ -15,7 +15,13 @@ pub struct ArchiveOptions {
     pub before_warranty_end: bool,
     pub no_scorecard: bool,
     pub purge: bool,
+    /// List every dirty and large file instead of the first [`LIST_LIMIT`].
+    pub full: bool,
 }
+
+/// Dirty and large files listed in a report unless `full` asks for all;
+/// the totals always count everything.
+pub const LIST_LIMIT: usize = 10;
 
 #[derive(Debug, Serialize)]
 pub struct ArchiveReport {
@@ -24,8 +30,13 @@ pub struct ArchiveReport {
     pub source: Option<String>,
     pub destination: Option<String>,
     pub purge: bool,
+    /// `git status --porcelain` lines, the first [`LIST_LIMIT`] unless `full`.
     pub git_dirty: Vec<String>,
+    pub git_dirty_total: usize,
+    /// Files of 50 MB and up, largest first, the first [`LIST_LIMIT`] unless `full`.
     pub large_files: Vec<LargeFile>,
+    pub large_files_total: usize,
+    pub large_files_bytes: u64,
     pub unsent_packages: Vec<String>,
     pub missing_scorecard: bool,
     pub blockers: Vec<String>,
@@ -88,6 +99,14 @@ pub fn archive(ctx: &Ctx, key: Option<&str>, opts: &ArchiveOptions) -> Result<Ar
         None if order.legacy_id.is_some() => {}
         None => blockers.push("order has no dev_path".into()),
     }
+    large_files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let git_dirty_total = git_dirty.len();
+    let large_files_total = large_files.len();
+    let large_files_bytes = large_files.iter().map(|(_, b)| b).sum();
+    if !opts.full {
+        git_dirty.truncate(LIST_LIMIT);
+        large_files.truncate(LIST_LIMIT);
+    }
     if !opts.purge && destination.exists() {
         blockers.push(format!("{} already exists", destination.display()));
     }
@@ -102,6 +121,9 @@ pub fn archive(ctx: &Ctx, key: Option<&str>, opts: &ArchiveOptions) -> Result<Ar
         destination: (!opts.purge).then(|| destination.to_string_lossy().into_owned()),
         purge: opts.purge,
         git_dirty: git_dirty.clone(),
+        git_dirty_total,
+        large_files_total,
+        large_files_bytes,
         large_files: large_files
             .iter()
             .map(|(p, b)| LargeFile {
@@ -284,6 +306,7 @@ pub(crate) mod tests {
             before_warranty_end: false,
             no_scorecard: false,
             purge: false,
+            full: false,
         }
     }
 
@@ -434,6 +457,7 @@ pub(crate) mod tests {
                 before_warranty_end: false,
                 no_scorecard: true,
                 purge: false,
+                full: false,
             },
         )
         .unwrap();
@@ -446,12 +470,41 @@ pub(crate) mod tests {
                 before_warranty_end: true,
                 no_scorecard: true,
                 purge: true,
+                full: false,
             },
         )
         .unwrap();
         assert!(r.purge);
         assert!(!root.path().join("dev/wb").exists());
         assert!(r.order.archive_path.is_none());
+    }
+
+    #[test]
+    fn a_dry_run_lists_the_ten_largest_and_counts_the_rest() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(root.path());
+        let o = order_with_package(&ctx, "big");
+        let dev = PathBuf::from(o.dev_path.as_deref().unwrap());
+        for i in 0..12u64 {
+            // Sparse: sizes above the 50 MB line without writing them.
+            let f = std::fs::File::create(dev.join(format!("big{i:02}.bin"))).unwrap();
+            f.set_len(LARGE_FILE_BYTES + i * 1024).unwrap();
+        }
+        let r = archive(&ctx, Some("big"), &ArchiveOptions { no_scorecard: true, ..opts(false) })
+            .unwrap();
+        assert_eq!(r.large_files.len(), LIST_LIMIT);
+        assert_eq!(r.large_files_total, 12);
+        assert_eq!(r.large_files[0].path, "big11.bin", "largest first");
+        assert!(r.git_dirty.len() <= LIST_LIMIT);
+        assert!(r.git_dirty_total >= 12, "{}", r.git_dirty_total);
+        let r = archive(
+            &ctx,
+            Some("big"),
+            &ArchiveOptions { no_scorecard: true, full: true, ..opts(false) },
+        )
+        .unwrap();
+        assert_eq!(r.large_files.len(), 12);
+        assert_eq!(r.git_dirty.len(), r.git_dirty_total);
     }
 
     #[test]
@@ -468,6 +521,7 @@ pub(crate) mod tests {
                 before_warranty_end: false,
                 no_scorecard: false,
                 purge: false,
+                full: false,
             },
         )
         .unwrap();

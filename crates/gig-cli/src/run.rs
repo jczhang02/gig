@@ -226,6 +226,7 @@ fn run_with_db(ctx: &Ctx, cmd: Command) -> Result<Output> {
                 before_warranty_end: a.before_warranty_end,
                 no_scorecard: a.no_scorecard,
                 purge: a.purge,
+                full: a.full,
             },
         )?),
         Command::Cancel(a) => out(orders::cancel(

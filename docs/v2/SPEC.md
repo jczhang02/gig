@@ -253,7 +253,7 @@ Error codes: `not_found`, `invalid_state`, `invalid_input`, `unsafe_package`, `n
   - `archived`: only `--received` (payout after archive); the warranty cannot move. An order that was never paid has nothing to receive: `invalid_state`.
   - A second `--received` is `invalid_state`. A malformed date is `invalid_input`. Any other status is `invalid_state`.
 - `gig scorecard [<slug>] --decisions N --repeat-questions N --cleanups N --report-reworks N --score 1..5 [--note TEXT]` Upserts. `days_to_preview` (started_at to the first preview `sent_at`) and `check_rejections` (counted by `package check` failures for this order, stored in a small `events` table: order_id, kind, at) are computed, not supplied.
-- `gig archive [<slug>] [--yes] [--before-warranty-end] [--no-scorecard] [--purge]`
+- `gig archive [<slug>] [--yes] [--before-warranty-end] [--no-scorecard] [--purge] [--full]`: the report lists the first 10 `git_dirty` lines and the 10 largest `large_files`, with `git_dirty_total`, `large_files_total` and `large_files_bytes` counting all; `--full` lists every one.
   Preview (no `--yes`) reports: git dirty files, untracked files, files > 50 MB, packages never sent, missing scorecard, and in `warnings` a payout still awaited (never a blocker). With `--yes`: moves `dev_path` to `<archive_root>/<slug>`, sets archive_path, status archived. `--purge` deletes the directory instead of moving it; requires `--yes`.
 - `gig cancel [<slug>] --reason TEXT [--yes]`
 - `gig cd [<slug>]` Data: `{ "path": ... }` (for shell aliases).
