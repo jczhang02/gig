@@ -1,13 +1,16 @@
 //! Uploader trait, short links, and the backends: S3 (ported from v1;
-//! credentials arrive through `secrets::ResolvedS3`), and baidupcs (the
-//! baidupcs-go Baidu Netdisk CLI as a subprocess).
+//! credentials arrive through `secrets::ResolvedS3`), baidupcs (the
+//! baidupcs-go Baidu Netdisk CLI as a subprocess), and folder (a copy into
+//! a directory such as a VM shared folder).
 
 pub mod baidupcs;
+pub mod folder;
 pub mod progress;
 pub mod s3;
 mod subprocess;
 
 pub use baidupcs::BaidupcsUploader;
+pub use folder::FolderUploader;
 pub use progress::WithProgress;
 pub use s3::S3Uploader;
 
@@ -179,14 +182,16 @@ pub fn configured_uploader(config: &Config, paths: &Paths) -> Result<Box<dyn Upl
     uploader_by_name(config, paths, &config.delivery.uploader)
 }
 
-/// An uploader's name. Its text form (`baidupcs`, or `s3:<name>` for a
-/// `[delivery.s3.<name>]` table) is what `delivery.uploader` and
+/// An uploader's name. Its text form (`baidupcs`, `s3:<name>` for a
+/// `[delivery.s3.<name>]` table, or `folder:<name>` for a
+/// `[delivery.folder.<name>]` table) is what `delivery.uploader` and
 /// `--uploader` hold. The database column is text, so rows written by
 /// earlier uploaders (`bdpan`) stay readable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UploaderName {
     Baidupcs,
     S3(String),
+    Folder(String),
 }
 
 impl UploaderName {
@@ -195,14 +200,18 @@ impl UploaderName {
         if name == baidupcs::NAME {
             return Ok(Self::Baidupcs);
         }
-        match name.strip_prefix("s3:") {
-            Some(s3) if !s3.is_empty() => Ok(Self::S3(s3.to_string())),
-            _ => Err(Error::Config(if name.is_empty() {
-                "no uploader is set (delivery.uploader is empty); use baidupcs or s3:<name>".into()
-            } else {
-                format!("unknown uploader {name:?}; use baidupcs or s3:<name>")
-            })),
+        if let Some(s3) = name.strip_prefix("s3:").filter(|n| !n.is_empty()) {
+            return Ok(Self::S3(s3.to_string()));
         }
+        if let Some(f) = name.strip_prefix(folder::PREFIX).filter(|n| !n.is_empty()) {
+            return Ok(Self::Folder(f.to_string()));
+        }
+        Err(Error::Config(if name.is_empty() {
+            "no uploader is set (delivery.uploader is empty); use baidupcs, s3:<name> or folder:<name>"
+                .into()
+        } else {
+            format!("unknown uploader {name:?}; use baidupcs, s3:<name> or folder:<name>")
+        }))
     }
 
     /// The channel an upload through this uploader records.
@@ -210,6 +219,7 @@ impl UploaderName {
         match self {
             Self::Baidupcs => Channel::Pan,
             Self::S3(_) => Channel::Oss,
+            Self::Folder(_) => Channel::Folder,
         }
     }
 }
@@ -219,17 +229,25 @@ impl fmt::Display for UploaderName {
         match self {
             Self::Baidupcs => f.write_str(baidupcs::NAME),
             Self::S3(name) => write!(f, "s3:{name}"),
+            Self::Folder(name) => write!(f, "{}{name}", folder::PREFIX),
         }
     }
 }
 
 /// Check that `name` is an uploader the config can build, without building
 /// it or running anything: an `s3:<name>` also needs its
-/// `[delivery.s3.<name>]` table. Anything else is a config error.
+/// `[delivery.s3.<name>]` table, a `folder:<name>` its
+/// `[delivery.folder.<name>]` table. Anything else is a config error.
 pub fn check_uploader_name(config: &Config, name: &str) -> Result<UploaderName> {
     let parsed = UploaderName::parse(name)?;
-    if let UploaderName::S3(s3) = &parsed {
-        config.s3_table(s3)?;
+    match &parsed {
+        UploaderName::S3(s3) => {
+            config.s3_table(s3)?;
+        }
+        UploaderName::Folder(f) => {
+            config.folder_table(f)?;
+        }
+        UploaderName::Baidupcs => {}
     }
     Ok(parsed)
 }
@@ -247,17 +265,19 @@ impl DryRunUploader {
     /// The dry run of an upload through `name` (`--uploader`, else
     /// `delivery.uploader`), checked as a real run checks it
     /// ([`check_uploader_name`]); "" names no uploader. A baidupcs-go
-    /// binary that does not resolve is the same config error a real run
-    /// gives.
+    /// binary that does not resolve, or a folder whose path is not a
+    /// directory, is the same config error a real run gives.
     pub fn new(config: &Config, name: &str) -> Result<Self> {
         if name.is_empty() {
             return Ok(Self::default());
         }
         let parsed = check_uploader_name(config, name)?;
-        if parsed == UploaderName::Baidupcs
-            && !subprocess::bin_resolves(&config.delivery.baidupcs.bin)
-        {
-            return Err(baidupcs::not_found(&config.delivery.baidupcs.bin));
+        match &parsed {
+            UploaderName::Baidupcs if !subprocess::bin_resolves(&config.delivery.baidupcs.bin) => {
+                return Err(baidupcs::not_found(&config.delivery.baidupcs.bin));
+            }
+            UploaderName::Folder(f) => folder::check_root(f, config.folder_table(f)?)?,
+            _ => {}
         }
         Ok(Self {
             name: parsed.to_string(),
@@ -285,10 +305,13 @@ pub(crate) fn output_name(uploader: &dyn Uploader) -> Option<String> {
 
 /// Build the uploader called `name` (see [`check_uploader_name`]). Only S3
 /// is wrapped with the short linker (when short links are enabled); a Pan
-/// Share is never shortened.
+/// Share and a Folder Copy are never shortened.
 pub fn uploader_by_name(config: &Config, paths: &Paths, name: &str) -> Result<Box<dyn Uploader>> {
     let s3_name = match check_uploader_name(config, name)? {
         UploaderName::Baidupcs => return Ok(Box::new(BaidupcsUploader::new(&config.delivery))),
+        UploaderName::Folder(f) => {
+            return Ok(Box::new(FolderUploader::new(&f, config.folder_table(&f)?)?))
+        }
         UploaderName::S3(s3) => s3,
     };
     let resolved = secrets::resolve_s3_named(config, paths, &s3_name)?;
@@ -308,7 +331,8 @@ pub fn uploader_by_name(config: &Config, paths: &Paths, name: &str) -> Result<Bo
 /// The uploaders an upload can switch between (the TUI's `Tab`), in that
 /// order: `baidupcs` when `delivery.uploader` names it,
 /// `[delivery.baidupcs]` changes its defaults, or its binary resolves; then
-/// `s3:<name>` for each `[delivery.s3.<name>]` table.
+/// `s3:<name>` for each `[delivery.s3.<name>]` table, then `folder:<name>`
+/// for each `[delivery.folder.<name>]` table.
 pub fn uploader_choices(delivery: &Delivery) -> Vec<UploaderName> {
     uploader_choices_with(delivery, subprocess::bin_resolves)
 }
@@ -325,6 +349,7 @@ fn uploader_choices_with(
         .then_some(UploaderName::Baidupcs)
         .into_iter()
         .chain(delivery.s3.keys().cloned().map(UploaderName::S3))
+        .chain(delivery.folder.keys().cloned().map(UploaderName::Folder))
         .collect()
 }
 
@@ -607,6 +632,11 @@ mod tests {
                 UploaderName::S3("aliyun-bj".into()),
                 Channel::Oss,
             ),
+            (
+                "folder:vm",
+                UploaderName::Folder("vm".into()),
+                Channel::Folder,
+            ),
         ] {
             assert_eq!(UploaderName::parse(text).unwrap(), name);
             assert_eq!(name.to_string(), text);
@@ -615,6 +645,7 @@ mod tests {
         for text in [
             "",
             "s3:",
+            "folder:",
             "nope",
             "baidupcs:x",
             "BAIDUPCS",
@@ -624,10 +655,62 @@ mod tests {
             let err = UploaderName::parse(text).unwrap_err();
             assert_eq!(err.code(), "config", "{text}");
             assert!(
-                err.to_string().contains("use baidupcs or s3:<name>"),
+                err.to_string()
+                    .contains("use baidupcs, s3:<name> or folder:<name>"),
                 "{err}"
             );
         }
+    }
+
+    fn config_with_folder(dir: &Path, mounted: bool) -> (Config, Paths, PathBuf) {
+        let (mut cfg, paths) = config_with_s3_and_short_links(dir);
+        let share = dir.join("virtiofs");
+        if mounted {
+            std::fs::create_dir(&share).unwrap();
+        }
+        cfg.delivery.folder.insert(
+            "vm".into(),
+            crate::config::Folder {
+                path: share.clone(),
+            },
+        );
+        (cfg, paths, share)
+    }
+
+    #[test]
+    fn folder_uploader_needs_its_table_and_a_mounted_path_and_is_never_shortened() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cfg, paths, share) = config_with_folder(dir.path(), true);
+        // Short links are on and there is no token: a folder copy ignores them.
+        let u = uploader_by_name(&cfg, &paths, "folder:vm").unwrap();
+        assert_eq!(u.name(), "folder:vm");
+        assert_eq!(
+            DryRunUploader::new(&cfg, "folder:vm").unwrap().name(),
+            "folder:vm"
+        );
+        assert_eq!(by_name_err(&cfg, &paths, "folder:other").code(), "config");
+        assert_eq!(
+            DryRunUploader::new(&cfg, "folder:other")
+                .unwrap_err()
+                .code(),
+            "config"
+        );
+        std::fs::remove_dir(&share).unwrap();
+        assert_eq!(by_name_err(&cfg, &paths, "folder:vm").code(), "config");
+        let err = DryRunUploader::new(&cfg, "folder:vm").unwrap_err();
+        assert_eq!(err.code(), "config");
+        assert!(err.to_string().contains("virtiofs"), "{err}");
+    }
+
+    #[test]
+    fn uploader_choices_end_with_the_folder_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cfg, _, _) = config_with_folder(dir.path(), true);
+        let shown: Vec<String> = uploader_choices_with(&cfg.delivery, |_| false)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(shown, ["s3:default", "s3:hk", "folder:vm"]);
     }
 
     #[test]
@@ -639,7 +722,7 @@ mod tests {
         }
         assert!(by_name_err(&cfg, &paths, "nope")
             .to_string()
-            .contains("baidupcs or s3:<name>"));
+            .contains("baidupcs, s3:<name> or folder:<name>"));
     }
 
     #[test]

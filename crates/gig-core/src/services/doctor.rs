@@ -1,7 +1,7 @@
 //! Consistency checks over paths, packages, project files, config and secrets.
 
 use crate::config::Delivery;
-use crate::delivery::{BaidupcsUploader, UploaderName};
+use crate::delivery::{self, BaidupcsUploader, UploaderName};
 use crate::models::{OrderStatus, PackageStatus};
 use crate::package::validate::gitignore_covers_delivery;
 use crate::repo::{orders as repo_orders, packages};
@@ -161,6 +161,14 @@ pub fn run(ctx: &Ctx, fix: bool) -> Result<Report> {
     let uploader = ctx.config.delivery.uploader.as_str();
     match UploaderName::parse(uploader) {
         Ok(UploaderName::Baidupcs) => check_baidupcs(&ctx.config.delivery, &mut problems),
+        Ok(UploaderName::Folder(name)) => match ctx.config.folder_table(&name) {
+            Ok(folder) => {
+                if let Err(e) = delivery::folder::check_root(&name, folder) {
+                    problem(&mut problems, "folder", message(e));
+                }
+            }
+            Err(e) => problem(&mut problems, "config", message(e)),
+        },
         Ok(UploaderName::S3(_)) => {}
         // No default uploader: uploads are off, which is allowed.
         Err(_) if uploader.is_empty() => {}
@@ -244,5 +252,36 @@ mod tests {
         assert!(r.problems.iter().all(|p| !p.message.contains("JOB.md")));
         std::fs::write(dev.join(".gig/JOB.md"), "x").unwrap();
         assert_eq!(job_warnings(&run(&ctx, false).unwrap()), 0);
+    }
+
+    #[test]
+    fn a_folder_default_needs_its_table_and_a_mounted_path() {
+        let root = tempfile::tempdir().unwrap();
+        let mut ctx = Ctx::for_test(root.path());
+        let share = root.path().join("share");
+        ctx.config.delivery.uploader = "folder:vm".into();
+        let found = |ctx: &Ctx| -> Vec<(String, String)> {
+            run(ctx, false)
+                .unwrap()
+                .problems
+                .into_iter()
+                .filter(|p| p.message.contains("folder"))
+                .map(|p| (p.scope, p.message))
+                .collect()
+        };
+        let p = found(&ctx);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].1.contains("delivery.folder.vm"), "{p:?}");
+        ctx.config.delivery.folder.insert(
+            "vm".into(),
+            crate::config::Folder {
+                path: share.clone(),
+            },
+        );
+        let p = found(&ctx);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert_eq!(p[0].0, "folder");
+        std::fs::create_dir(&share).unwrap();
+        assert!(found(&ctx).is_empty());
     }
 }

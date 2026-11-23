@@ -720,6 +720,107 @@ fn artifact_upload_picks_the_uploader() {
         .any(|c| c.starts_with("upload ") && c.contains(" /gig/up/artifacts/")));
 }
 
+/// An in-progress order `fo` with a checked full package `fo-v1` and a
+/// checked one-PDF preview `fo-preview-1`, and `folder:vm` configured to
+/// copy into the returned (existing) directory.
+fn order_with_folder(env: &Env) -> PathBuf {
+    let share = env.root.path().join("virtiofs");
+    fs::create_dir(&share).unwrap();
+    let cfg = env.root.path().join("config/config.toml");
+    let mut text = fs::read_to_string(&cfg).unwrap();
+    text.push_str(&format!(
+        "[delivery]\nuploader = \"folder:vm\"\n[delivery.short_link]\nenabled = true\nendpoint = \"https://go.example.test/api\"\n[delivery.folder.vm]\npath = {share:?}\n"
+    ));
+    fs::write(&cfg, text).unwrap();
+    env.ok(&["new", "fo", "--title", "Fo"]);
+    env.ok(&["start", "fo"]);
+    for (id, files) in [
+        ("fo-v1", &["manual.pdf", "tool.py"][..]),
+        ("fo-preview-1", &["preview.pdf"][..]),
+    ] {
+        let pkg = env.dev().join("fo/delivery").join(id);
+        fs::create_dir_all(&pkg).unwrap();
+        for f in files {
+            fs::write(pkg.join(f), format!("{id}/{f}")).unwrap();
+        }
+    }
+    env.ok(&[
+        "package",
+        "build",
+        "fo-v1",
+        "--order",
+        "fo",
+        "--write-manifest",
+    ]);
+    env.ok(&[
+        "package",
+        "build",
+        "fo-preview-1",
+        "--order",
+        "fo",
+        "--kind",
+        "preview",
+        "--write-manifest",
+    ]);
+    share
+}
+
+#[test]
+fn folder_copy_uploads_a_package_or_an_artifact_into_the_shared_folder() {
+    let env = Env::new();
+    let share = order_with_folder(&env);
+    let full = ["package", "upload", "fo-v1", "--order", "fo"];
+    let preview = ["package", "upload", "fo-preview-1", "--order", "fo"];
+
+    // The default uploader is the folder; a dry run copies nothing.
+    let dry = env.ok(&preview);
+    assert_eq!(dry["uploader"], "folder:vm");
+    assert_eq!(dry["dry_run"], true);
+    assert!(fs::read_dir(&share).unwrap().next().is_none());
+
+    // A one-PDF preview copies the PDF, never the zip.
+    let sent = env.ok(&[&preview[..], &["--yes"]].concat());
+    let pdf = fs::canonicalize(share.join("fo/preview.pdf")).unwrap();
+    assert_eq!(
+        fs::read_to_string(&pdf).unwrap(),
+        "fo-preview-1/preview.pdf"
+    );
+    assert!(!share.join("fo/fo-preview-1.zip").exists());
+    assert_eq!(sent["package"]["channel"], "folder");
+    assert_eq!(sent["package"]["uploader"], "folder:vm");
+    assert_eq!(sent["url"].as_str().unwrap(), pdf.to_string_lossy());
+    assert_eq!(sent["short_url"], Value::Null);
+    assert_eq!(sent["expires_at"], Value::Null);
+    assert!(sent.get("pwd").is_none());
+
+    // A full package copies the zip, and never overwrites it.
+    let sent = env.ok(&[&full[..], &["--yes"]].concat());
+    assert_eq!(sent["order_status"], "delivered");
+    assert!(share.join("fo/fo-v1.zip").is_file());
+    let again = env.err(&[&full[..], &["--yes"]].concat());
+    assert_eq!(again, "upload");
+
+    // An artifact is copied the same way.
+    let file = env.root.path().join("demo.mp4");
+    fs::write(&file, "video").unwrap();
+    let file = file.to_string_lossy().into_owned();
+    let art = env.ok(&["artifact", "upload", "--order", "fo", &file, "--yes"]);
+    assert_eq!(art["artifact"]["uploader"], "folder:vm");
+    assert_eq!(
+        fs::read_to_string(share.join("fo/demo.mp4")).unwrap(),
+        "video"
+    );
+
+    // An unmounted share is a config error, also in a dry run.
+    fs::remove_dir_all(&share).unwrap();
+    assert_eq!(env.err(&preview), "config");
+    assert_eq!(env.err(&[&preview[..], &["--yes"]].concat()), "config");
+    assert_eq!(
+        env.err(&["artifact", "upload", "--order", "fo", &file]),
+        "config"
+    );
+}
+
 /// stdout as exactly one JSON document, and stderr.
 fn json_and_stderr(env: &Env, args: &[&str]) -> (Value, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_gig"))

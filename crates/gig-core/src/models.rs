@@ -85,6 +85,7 @@ text_enum!(PackageStatus {
 text_enum!(Channel {
     Oss => "oss",
     Pan => "pan",
+    Folder => "folder",
     Phone => "phone",
     Other => "other",
 });
