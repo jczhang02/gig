@@ -32,6 +32,10 @@ _Avoid_: CDN URL, storage URL, proxy link
 A Baidu Netdisk share link for a **Client Package** or **Delivery Artifact**, with the extraction code embedded; its expiry is set by Baidu.
 _Avoid_: short link, 网盘链接 without code
 
+**Folder Copy**:
+A copy of a **Client Package** or **Delivery Artifact** into a directory on this machine, typically a VM shared folder, as `<path>/<order slug>/<file>`. A preview whose files are one PDF copies that PDF; anything else copies the zip. It has no link, expiry or extraction code, and is never wrapped in a **Short Link**.
+_Avoid_: upload to the VM, sync, mount
+
 ## Relationships
 
 - A **Quote Draft** may be accepted into at most one **Order**.
@@ -40,6 +44,8 @@ _Avoid_: short link, 网盘链接 without code
 - A **Delivery Artifact** belongs to exactly one **Order**.
 - A **Short Link** points to one expiring delivery URL for a **Client Package** or **Delivery Artifact**.
 - A **Pan Share** gives the client one **Client Package** or **Delivery Artifact** from Baidu Netdisk; it is never wrapped in a **Short Link**.
+
+- A **Folder Copy** puts one **Client Package** or **Delivery Artifact** into a configured shared folder; it never overwrites a file already there.
 
 ## Example dialogue
 
