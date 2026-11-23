@@ -2,6 +2,12 @@
 
 One line per change made through `/partjob rule`: date (source), one sentence.
 
+- 2026-11-23 (retro): grill keeps everything the requirement needs and asks only before adding unrequested work (ich-vte-revision dropped a needed 48 h analysis on "focus on the reviewers").
+- 2026-11-23 (retro): pack and send asked in one message are approved by one message with the list, warnings, rehearsal and channel.
+- 2026-11-23 (retro): client reports follow `~/.config/kami/brand.md` strictly, open with the conclusion and use numbered equations; client-facing terms come from the literature with sources in GLOSSARY.md (stomatal-optimization reworked brand and coined terms).
+- 2026-11-23 (retro): program reports carry a step-by-step install and usage chapter from real runs (stomatal-optimization reworked after delivery); a documentation change is verified against code and outputs, not by environment runs.
+- 2026-11-23 (retro): draft judges feasibility with the remote GPU server; large client spreadsheets are converted once to parquet.
+
 - 2026-11-23 (retro): a deadline orders the work and never cuts scope, only JC does; draft estimates effort in agent wall-clock hours from measured runs, not human workdays (ich-vte-revision cut 5 items over an 11-workday estimate whose reruns took minutes).
 - 2026-11-23 (retro): send gets `--via folder`, a Folder Copy into the VM shared folder `/mnt/virtiofs/<slug>/` (`--uploader folder:vm`); a one-PDF preview arrives as the PDF.
 - 2026-11-23 (retro): start runs `bd init` with `--skip-agents --skip-hooks` (stomatal-optimization got .cursor/.codex/.claude files and an unconventional commit).

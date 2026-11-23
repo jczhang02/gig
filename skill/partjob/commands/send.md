@@ -6,6 +6,7 @@ Send a checked package out. JC approves; the agent acts. Without JC's explicit "
 
 - The package was built or checked and not changed since. A change fails with `needs_check`; run `gig package check <package-id>` first.
 - Channel: `pan` by default (upload to Baidu Netdisk with the `baidupcs` uploader and get a Pan Share: a share link with the extraction code in it; JC sends the link to the client; clients are used to it). `oss` uploads to object storage with an `s3:<name>` uploader and gets a short link; the name is the key under `gig config get delivery.s3`. `phone` sends the zip to JC's phone via gsconnect; JC forwards it. `folder` copies into the Windows VM's shared folder (`--uploader folder:vm`, `/mnt/virtiofs/<slug>/`): a preview whose files are one PDF arrives as that PDF, anything else as the zip; JC sends it from the VM. JC saying `放到 /mnt/virtiofs` (or `VM`, `共享目录`) names this channel.
+- Packed and sent on one request: `pack.md` step 6 already showed the list and the rehearsal together; JC's yes to that message is the approval for step 2.
 - JC already sent it (by hand, from the VM, through the platform): skip the steps and follow "Sent by JC" below.
 
 ## Steps
