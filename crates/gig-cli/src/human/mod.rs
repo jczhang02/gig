@@ -48,10 +48,16 @@ pub fn success(command: &str, data: &Value, warnings: &[String], look: &Look) ->
         _ => generic::render(data, look),
     };
     if data.get("dry_run") == Some(&Value::Bool(true)) {
+        // migrate is the one command whose dry run is a flag, not a missing --yes.
+        let how = if command == "migrate" {
+            "run it without --dry-run"
+        } else {
+            "add --yes to do it"
+        };
         lines.insert(
             0,
             Line::from(Span::styled(
-                "dry run: nothing changed; add --yes to do it",
+                format!("dry run: nothing changed; {how}"),
                 look.theme.title().fg(look.theme.warranty),
             )),
         );
@@ -209,6 +215,12 @@ mod tests {
             &Look::plain(100),
         );
         assert!(out.starts_with("dry run: nothing changed"), "{out}");
+    }
+
+    #[test]
+    fn migrate_dry_run_names_its_flag() {
+        let out = success("migrate", &json!({ "dry_run": true }), &[], &Look::plain(100));
+        assert!(out.starts_with("dry run: nothing changed; run it without --dry-run"), "{out}");
     }
 
     #[test]

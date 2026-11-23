@@ -63,10 +63,18 @@ fn main() {
     }
 }
 
-/// The human view's theme, icons and width. Colour follows the dashboard's
-/// theme; `NO_COLOR` turns it off.
+/// The human view's theme, icons and width. Status hues follow the
+/// dashboard's theme; `NO_COLOR` turns colour off. The dashboard paints
+/// its own background and printed output does not, so ink that must read
+/// on any background comes from the terminal: its default colour for text,
+/// its grey for labels and separators.
 fn look() -> human::Look {
-    let (theme, icons) = gig_tui::print_look();
+    use ratatui::style::Color;
+    let (mut theme, icons) = gig_tui::print_look();
+    theme.text = Color::Reset;
+    theme.key = Color::Reset;
+    theme.muted = Color::DarkGray;
+    theme.dim = Color::DarkGray;
     let width = crossterm::terminal::size()
         .map(|(w, _)| usize::from(w))
         .unwrap_or(100);
