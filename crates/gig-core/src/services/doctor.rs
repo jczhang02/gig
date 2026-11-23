@@ -5,6 +5,7 @@ use crate::delivery::{BaidupcsUploader, UploaderName};
 use crate::models::{OrderStatus, PackageStatus};
 use crate::package::validate::gitignore_covers_delivery;
 use crate::repo::{orders as repo_orders, packages};
+use crate::services::archive::rebase;
 use crate::services::Ctx;
 use crate::{secrets, templates, Error, Result};
 use serde::Serialize;
@@ -128,6 +129,51 @@ pub fn run(ctx: &Ctx, fix: bool) -> Result<Report> {
             }
             let zip = resolve_relative(&pkg.zip_path, root);
             if !zip.is_file() {
+                // An archive that predates path rewriting left the row pointing at the old
+                // project directory; the files are under the archive path.
+                if let Some(new_root) = moved_root(&order, root) {
+                    let old_roots = [
+                        order.dev_path.as_deref().map(PathBuf::from),
+                        Some(ctx.config.general.dev_root.join(&order.slug)),
+                    ];
+                    let new_of = |old: &str| {
+                        old_roots
+                            .iter()
+                            .flatten()
+                            .find_map(|o| rebase(old, o, new_root))
+                    };
+                    if let Some(new_zip) = new_of(&pkg.zip_path).filter(|z| Path::new(z).is_file())
+                    {
+                        if fix {
+                            let keep = |new: Option<String>, old: &str| {
+                                new.unwrap_or_else(|| old.to_string())
+                            };
+                            packages::set_paths(
+                                &ctx.conn,
+                                pkg.id,
+                                &keep(new_of(&pkg.dir), &pkg.dir),
+                                &keep(new_of(&pkg.manifest_path), &pkg.manifest_path),
+                                &new_zip,
+                            )?;
+                            fixed.push(format!(
+                                "{scope}: package {} paths -> {}",
+                                pkg.package_id,
+                                new_root.display()
+                            ));
+                        } else {
+                            problem(
+                                &mut problems,
+                                &scope,
+                                format!(
+                                    "package {} zip missing: {} (found {new_zip}; run --fix)",
+                                    pkg.package_id,
+                                    zip.display()
+                                ),
+                            );
+                        }
+                        continue;
+                    }
+                }
                 problem(
                     &mut problems,
                     &scope,
@@ -208,6 +254,15 @@ fn check_baidupcs(delivery: &Delivery, problems: &mut Vec<Problem>) {
     }
 }
 
+/// The directory an archived order lives in now, if it exists.
+fn moved_root<'a>(order: &crate::models::Order, root: Option<&'a str>) -> Option<&'a Path> {
+    (order.status == OrderStatus::Archived)
+        .then_some(root)
+        .flatten()
+        .map(Path::new)
+        .filter(|p| p.is_dir())
+}
+
 /// v1 stored some package paths relative to the project directory.
 pub fn resolve_relative(path: &str, root: Option<&str>) -> PathBuf {
     let p = PathBuf::from(path);
@@ -222,6 +277,42 @@ pub fn resolve_relative(path: &str, root: Option<&str>) -> PathBuf {
 mod tests {
     use super::*;
     use crate::services::orders::tests::make;
+
+    #[test]
+    fn stale_package_paths_are_reported_and_fixed_for_an_archived_order() {
+        use crate::services::archive::tests::order_with_package;
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(root.path());
+        let o = order_with_package(&ctx, "st");
+        // Archive the way v1 and the old code did: move the directory, leave the rows.
+        let dest = root.path().join("archive/st");
+        std::fs::create_dir_all(root.path().join("archive")).unwrap();
+        std::fs::rename(root.path().join("dev/st"), &dest).unwrap();
+        repo_orders::set_text(
+            &ctx.conn,
+            o.id,
+            "archive_path",
+            Some(&dest.to_string_lossy()),
+        )
+        .unwrap();
+        repo_orders::set_status(&ctx.conn, o.id, OrderStatus::Archived).unwrap();
+        let zip_missing = |r: &Report| {
+            r.problems
+                .iter()
+                .filter(|p| p.message.contains("zip missing"))
+                .count()
+        };
+        let r = run(&ctx, false).unwrap();
+        assert_eq!(zip_missing(&r), 1, "{:?}", r.problems);
+        assert!(r.fixed.is_empty());
+        let r = run(&ctx, true).unwrap();
+        assert_eq!(zip_missing(&r), 0, "{:?}", r.problems);
+        assert_eq!(r.fixed.len(), 1, "{:?}", r.fixed);
+        let p = packages::find(&ctx.conn, o.id, "pk1").unwrap().unwrap();
+        assert_eq!(p.zip_path, dest.join("delivery/pk1.zip").to_string_lossy());
+        assert_eq!(p.dir, dest.join("delivery/pk1").to_string_lossy());
+        assert!(run(&ctx, false).unwrap().fixed.is_empty());
+    }
 
     #[test]
     fn a_live_legacy_order_without_job_md_is_a_warning() {

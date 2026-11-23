@@ -152,27 +152,64 @@ pub fn archive(ctx: &Ctx, key: Option<&str>, opts: &ArchiveOptions) -> Result<Ar
     } else {
         std::fs::create_dir_all(&ctx.config.general.archive_root)
             .map_err(|e| Error::PathUnavailable(ctx.config.general.archive_root.clone(), e))?;
-        move_dir(&src, &destination)?;
-        repo_orders::set_text(
-            &ctx.conn,
-            order.id,
-            "archive_path",
-            Some(&destination.to_string_lossy()),
-        )?;
+        move_path(&src, &destination)?;
     }
-    repo_orders::set_text(&ctx.conn, order.id, "archived_at", Some(&now))?;
-    repo_orders::set_status(&ctx.conn, order.id, OrderStatus::Archived)?;
+    // One transaction for every row the move invalidates; if it fails, put the directory back.
+    let rows = (|| -> Result<()> {
+        let tx = ctx.conn.unchecked_transaction()?;
+        if !opts.purge {
+            repo_orders::set_text(
+                &tx,
+                order.id,
+                "archive_path",
+                Some(&destination.to_string_lossy()),
+            )?;
+            for p in packages::list_for_order(&tx, order.id)? {
+                let moved = |old: &str| rebase(old, &src, &destination).unwrap_or(old.to_string());
+                packages::set_paths(
+                    &tx,
+                    p.id,
+                    &moved(&p.dir),
+                    &moved(&p.manifest_path),
+                    &moved(&p.zip_path),
+                )?;
+            }
+        }
+        repo_orders::set_text(&tx, order.id, "archived_at", Some(&now))?;
+        repo_orders::set_status(&tx, order.id, OrderStatus::Archived)?;
+        Ok(tx.commit()?)
+    })();
+    if let Err(e) = rows {
+        if !opts.purge {
+            let _ = move_path(&destination, &src);
+        }
+        return Err(e);
+    }
     let order = repo_orders::find_by_id(&ctx.conn, order.id)?;
     Ok(report(order, false))
 }
 
-fn move_dir(src: &Path, dst: &Path) -> Result<()> {
+/// `path` with its leading `from` replaced by `to`; `None` if it is not under `from`
+/// (a relative v1 path, or a path outside the project).
+pub(crate) fn rebase(path: &str, from: &Path, to: &Path) -> Option<String> {
+    let rest = Path::new(path).strip_prefix(from).ok()?;
+    Some(to.join(rest).to_string_lossy().into_owned())
+}
+
+/// Move a file or directory; copy and remove when `src` and `dst` are on different devices.
+pub(super) fn move_path(src: &Path, dst: &Path) -> Result<()> {
     match std::fs::rename(src, dst) {
         Ok(()) => Ok(()),
         Err(e) if e.raw_os_error() == Some(18) => {
             // EXDEV: cross-device; copy then remove.
-            copy_dir(src, dst)?;
-            std::fs::remove_dir_all(src).map_err(|e| Error::PathUnavailable(src.to_path_buf(), e))
+            if src.is_dir() {
+                copy_dir(src, dst)?;
+                std::fs::remove_dir_all(src)
+            } else {
+                std::fs::copy(src, dst)?;
+                std::fs::remove_file(src)
+            }
+            .map_err(|e| Error::PathUnavailable(src.to_path_buf(), e))
         }
         Err(e) => Err(Error::PathUnavailable(dst.to_path_buf(), e)),
     }
@@ -236,9 +273,10 @@ fn walk_large(root: &Path, dir: &Path, out: &mut Vec<(String, u64)>) -> Result<(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::services::orders::{self, tests::make, ScorecardInput};
+    use std::path::Path;
 
     fn opts(yes: bool) -> ArchiveOptions {
         ArchiveOptions {
@@ -247,6 +285,79 @@ mod tests {
             no_scorecard: false,
             purge: false,
         }
+    }
+
+    /// An order with a package row as `gig package build` records it: absolute paths
+    /// under the project directory. Returns the order, ready to archive.
+    pub(crate) fn order_with_package(ctx: &Ctx, slug: &str) -> Order {
+        let o = make(ctx, slug);
+        orders::start(ctx, Some(slug)).unwrap();
+        let dev = PathBuf::from(o.dev_path.as_deref().unwrap());
+        let delivery = dev.join("delivery");
+        std::fs::create_dir_all(delivery.join("pk1")).unwrap();
+        std::fs::write(delivery.join("pk1.zip"), "zip").unwrap();
+        std::fs::write(delivery.join("pk1.manifest.toml"), "m").unwrap();
+        packages::upsert(
+            &ctx.conn,
+            &packages::NewPackage {
+                order_id: o.id,
+                package_id: "pk1",
+                kind: crate::models::PackageKind::Full,
+                dir: &delivery.join("pk1").to_string_lossy(),
+                manifest_path: &delivery.join("pk1.manifest.toml").to_string_lossy(),
+                zip_path: &delivery.join("pk1.zip").to_string_lossy(),
+                zip_sha256: None,
+                file_count: Some(1),
+                status: PackageStatus::Checked,
+                checked_at: None,
+                sent_at: None,
+                channel: None,
+                uploader: None,
+                remote_url: None,
+                short_url: None,
+                expires_at: None,
+                created_at: "2020-01-01T00:00:00Z",
+            },
+        )
+        .unwrap();
+        repo_orders::set_status(&ctx.conn, o.id, OrderStatus::Delivered).unwrap();
+        orders::paid(
+            ctx,
+            Some(slug),
+            Some("2020-01-01"),
+            None,
+            None,
+            Some("2020-01-02"),
+        )
+        .unwrap();
+        o
+    }
+
+    #[test]
+    fn archive_rewrites_package_paths_and_doctor_stays_clean() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(root.path());
+        let o = order_with_package(&ctx, "pk");
+        let mut a = opts(true);
+        a.no_scorecard = true;
+        archive(&ctx, Some("pk"), &a).unwrap();
+        let dest = root.path().join("archive/pk");
+        let p = packages::find(&ctx.conn, o.id, "pk1").unwrap().unwrap();
+        assert_eq!(p.zip_path, dest.join("delivery/pk1.zip").to_string_lossy());
+        assert_eq!(p.dir, dest.join("delivery/pk1").to_string_lossy());
+        assert_eq!(
+            p.manifest_path,
+            dest.join("delivery/pk1.manifest.toml").to_string_lossy()
+        );
+        assert!(Path::new(&p.zip_path).is_file());
+        let r = crate::services::doctor::run(&ctx, false).unwrap();
+        assert!(
+            r.problems
+                .iter()
+                .all(|p| !p.message.contains("zip missing")),
+            "{:?}",
+            r.problems
+        );
     }
 
     #[test]
