@@ -29,10 +29,13 @@ pub fn demote_notes(notes: &str) -> String {
     out.join("\n").trim().to_string()
 }
 
+/// `cut_ratio_stated` is false when the order took the configured default,
+/// so QUOTE.md marks the ratio "(to fill)" instead of stating it as JC's.
 pub fn template_context(
     order: &Order,
     draft_notes: Option<&str>,
     warranty_days: i64,
+    cut_ratio_stated: bool,
 ) -> serde_json::Value {
     let draft_notes = draft_notes.map(demote_notes);
     serde_json::json!({
@@ -45,6 +48,7 @@ pub fn template_context(
         "currency": order.currency,
         "price": order.price,
         "cut_ratio": order.cut_ratio,
+        "cut_ratio_stated": cut_ratio_stated,
         "client_words": order.client_words,
         "dev_path": order.dev_path,
         "today": clock::today(),
@@ -54,7 +58,12 @@ pub fn template_context(
 }
 
 /// Create the project directory and its files. Refuses if `dev_path` exists.
-pub fn create(config: &Config, order: &Order, draft_notes: Option<&str>) -> Result<Scaffolded> {
+pub fn create(
+    config: &Config,
+    order: &Order,
+    draft_notes: Option<&str>,
+    cut_ratio_stated: bool,
+) -> Result<Scaffolded> {
     let dev_path = PathBuf::from(
         order
             .dev_path
@@ -76,7 +85,12 @@ pub fn create(config: &Config, order: &Order, draft_notes: Option<&str>) -> Resu
             missing.join(", ")
         )));
     }
-    let ctx = template_context(order, draft_notes, config.general.warranty_days);
+    let ctx = template_context(
+        order,
+        draft_notes,
+        config.general.warranty_days,
+        cut_ratio_stated,
+    );
     let agents = templates::agents_template(tdir, order.project_type.as_str());
     let mut files = vec![
         (".gig/JOB.md", PathBuf::from("JOB.md.j2")),
@@ -156,7 +170,7 @@ pub(crate) fn write_test_templates(dir: &Path) {
     .unwrap();
     std::fs::write(
         dir.join("QUOTE.md.j2"),
-        "# Quote\n\n- price: {{ currency }} {{ price }}\n- accepted: {{ today }}\n",
+        "# Quote\n\n- price: {{ currency }} {{ price }}\n- accepted: {{ today }}\n- cut: {% if cut_ratio_stated %}{{ cut_ratio }}{% else %}(to fill; default {{ cut_ratio }}){% endif %}\n",
     )
     .unwrap();
     std::fs::write(

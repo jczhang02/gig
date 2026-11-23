@@ -3,7 +3,7 @@
 - Project: {{ title }} ({{ slug }}){% if material_path %}, materials {{ material_path }}{% endif %}.
 - Accepted on: {{ today }}.
 - Currency and total: {{ currency }} {{ price if price else "(to fill)" }}.
-- Cut ratio: {{ cut_ratio }}.
+- Cut ratio: {% if cut_ratio_stated %}{{ cut_ratio }}{% else %}(to fill; default {{ cut_ratio }}){% endif %}.
 - Commercial status: order placed by the client; work authorised.
 - Payment: (to fill: in escrow since YYYY-MM-DD, or not paid yet).
 - Warranty: {{ warranty_days }} days after payment.

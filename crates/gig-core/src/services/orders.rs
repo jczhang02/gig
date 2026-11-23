@@ -130,11 +130,22 @@ pub fn new(ctx: &Ctx, input: &NewOrderInput<'_>) -> Result<OrderCreated> {
 
     let mut created_files = Vec::new();
     let mut warnings = Vec::new();
+    if input.cut_ratio.is_none() {
+        warnings.push(format!(
+            "cut ratio not given: recorded the default {}; QUOTE.md marks it (to fill) until JC states it",
+            order.cut_ratio
+        ));
+    }
     if input.adopt {
         warnings.extend(scaffold::adoption_warnings(&dev_path));
         repo_orders::append_note(&ctx.conn, order.id, &now, "adopted existing directory")?;
     } else if !input.no_scaffold {
-        match scaffold::create(&ctx.config, &order, draft_notes.as_deref()) {
+        match scaffold::create(
+            &ctx.config,
+            &order,
+            draft_notes.as_deref(),
+            input.cut_ratio.is_some(),
+        ) {
             Ok(s) => {
                 created_files = s.created;
                 warnings.extend(s.warnings);
@@ -621,6 +632,15 @@ pub(crate) mod tests {
         assert!(std::fs::read_to_string(dev.join(".gig/QUOTE.md"))
             .unwrap()
             .contains("CNY 800.00"));
+        // No --cut-ratio: the default is recorded but QUOTE.md does not state it as JC's.
+        assert!(std::fs::read_to_string(dev.join(".gig/QUOTE.md"))
+            .unwrap()
+            .contains("- cut: (to fill; default 0.6)"));
+        assert!(
+            created.warnings.iter().any(|w| w.contains("cut ratio")),
+            "{:?}",
+            created.warnings
+        );
         assert_eq!(created.order.status, OrderStatus::Queued);
         assert_eq!(created.next_action, "start");
         assert_eq!(created.order.price.as_deref(), Some("800.00"));
