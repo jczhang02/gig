@@ -98,6 +98,27 @@ fn apply_flags(config: &Tui, opts: &Opts) -> Tui {
     tui
 }
 
+/// Theme and icons for gig's printed output on a terminal: the dashboard's
+/// theme choice (config, then `GIG_TUI_*`) and colour mode, with no
+/// database and no terminal takeover. A config that does not load gives
+/// the defaults; printing never fails over its looks.
+pub fn print_look() -> (Theme, icons::Icons) {
+    let config = Paths::from_env()
+        .ok()
+        .and_then(|p| gig_core::config::Config::load(&p.config_file).ok().map(|c| (p, c)));
+    let (themes_dir, tui) = match config {
+        Some((paths, config)) => (Some(paths.themes_dir()), config.tui),
+        None => (None, Tui::default()),
+    };
+    let settings = resolve_settings(&tui, &Opts::default()).unwrap_or(tui);
+    let theme = match themes_dir {
+        Some(dir) => Catalog::load(&dir).pick(settings.theme.as_deref()).0,
+        None => Theme::DARK,
+    };
+    let mode = theme::ColorMode::detect(|k| std::env::var(k).ok());
+    (theme.for_mode(mode), icons::Icons::new(settings.icons))
+}
+
 /// `--list-themes`: every available name on `out`, one per line; broken
 /// theme files on `err` as `gig: theme <file>: <reason>`. Needs no database
 /// and no terminal.

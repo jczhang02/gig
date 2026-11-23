@@ -1,9 +1,11 @@
 # gig
 
 Agent-facing store for freelance orders. `gig` records drafts, orders, client
-packages, deliveries, payments and archives in a local SQLite file, and prints
-one JSON document per command. It is driven by the `partjob` skill
-(`skill/partjob/`), not by hand.
+packages, deliveries, payments and archives in a local SQLite file. Agents and
+pipes get one JSON document per command; on a terminal the same result prints
+as a readable view (`--json` after the command forces JSON). It is driven by
+the `partjob` skill (`skill/partjob/`); JC reads it with `gig ls`, `gig show`,
+`gig doctor` or the dashboard (bare `gig`).
 
 - Spec: `docs/v2/SPEC.md`
 - Workflow the skill implements: `skill/partjob/references/workflow.md`
@@ -36,7 +38,7 @@ ln -s "$PWD/skill/partjob" ~/.agents/skills/partjob
 ln -s ~/.agents/skills/partjob ~/.claude/skills/partjob
 ```
 
-Zsh completion (the only command that prints something other than JSON):
+Zsh completion:
 
 ```bash
 gig completion zsh > ~/.local/share/zsh/site-functions/_gig

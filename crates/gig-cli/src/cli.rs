@@ -1,8 +1,9 @@
-//! Command-line surface. Every command prints JSON; see docs/v2/SPEC.md section 5.
+//! Command-line surface. Every command prints one JSON document, or a human
+//! view on a terminal; see docs/v2/SPEC.md section 5.
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-const ABOUT: &str = "Agent-facing store for freelance orders. Output is always JSON.";
+const ABOUT: &str = "Store for freelance orders. Prints a readable view on a terminal, one JSON document otherwise (--json forces JSON).";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -17,6 +18,10 @@ pub struct Cli {
     /// Dashboard flags for bare `gig`.
     #[command(flatten)]
     pub tui: TuiArgs,
+    /// Print the JSON document even on a terminal (after the command:
+    /// `gig ls --json`)
+    #[arg(long, global = true)]
+    pub json: bool,
 }
 
 /// The command surface before bare `gig` opened the dashboard: a subcommand

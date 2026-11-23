@@ -1,6 +1,9 @@
-//! `gig`: one JSON document per invocation. See docs/v2/SPEC.md.
+//! `gig`: one JSON document per invocation for agents and pipes, a human
+//! view of the same result on a terminal. See docs/v2/SPEC.md and
+//! docs/adr/0003-human-output-on-a-terminal.md.
 
 mod cli;
+mod human;
 mod progress;
 mod run;
 
@@ -23,25 +26,56 @@ fn main() {
         dashboard(t, "gig tui");
     }
     let command = args.command_name();
+    let look = (!args.json && std::io::stdout().is_terminal()).then(look);
     match run::run(args) {
-        Ok(output) => {
-            let doc = json!({
-                "ok": true,
-                "command": command,
-                "data": output.data,
-                "warnings": output.warnings,
-            });
-            println!("{}", serde_json::to_string_pretty(&doc).expect("json"));
-        }
+        Ok(output) => match &look {
+            Some(look) => print!(
+                "{}",
+                human::success(&command, &output.data, &output.warnings, look)
+            ),
+            None => {
+                let doc = json!({
+                    "ok": true,
+                    "command": command,
+                    "data": output.data,
+                    "warnings": output.warnings,
+                });
+                println!("{}", serde_json::to_string_pretty(&doc).expect("json"));
+            }
+        },
         Err(e) => {
-            let doc = json!({
-                "ok": false,
-                "command": command,
-                "error": { "code": e.code(), "message": e.to_string() },
-            });
-            println!("{}", serde_json::to_string_pretty(&doc).expect("json"));
+            match &look {
+                Some(look) => eprint!(
+                    "{}",
+                    human::failure(&command, e.code(), &e.to_string(), look)
+                ),
+                None => {
+                    let doc = json!({
+                        "ok": false,
+                        "command": command,
+                        "error": { "code": e.code(), "message": e.to_string() },
+                    });
+                    println!("{}", serde_json::to_string_pretty(&doc).expect("json"));
+                }
+            }
             std::process::exit(1);
         }
+    }
+}
+
+/// The human view's theme, icons and width. Colour follows the dashboard's
+/// theme; `NO_COLOR` turns it off.
+fn look() -> human::Look {
+    let (theme, icons) = gig_tui::print_look();
+    let width = crossterm::terminal::size()
+        .map(|(w, _)| usize::from(w))
+        .unwrap_or(100);
+    let color = std::env::var("NO_COLOR").map_or(true, |v| v.is_empty());
+    human::Look {
+        theme,
+        icons,
+        width,
+        color,
     }
 }
 

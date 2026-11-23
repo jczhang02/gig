@@ -609,6 +609,15 @@ fn bare_gig_without_a_terminal_still_requires_a_command() {
     assert!(!err.contains("--theme"), "{err}");
 }
 
+#[test]
+fn json_flag_is_accepted_after_the_command() {
+    let env = Env::new();
+    // Off a terminal the envelope is the default; `--json` keeps it.
+    assert!(env.ok(&["ls"])["orders"].is_array());
+    assert!(env.ok(&["ls", "--json"])["orders"].is_array());
+    assert!(env.ok(&["draft", "ls", "--json"]).is_array());
+}
+
 /// An in-progress order `up` with a checked package `up-v1`, the default
 /// uploader `s3:hk` (no keys), short links enabled (no token), and
 /// `delivery.baidupcs.bin` pointing at a fake baidupcs-go.

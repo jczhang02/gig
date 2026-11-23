@@ -214,7 +214,7 @@ fn line(sent: u64, total: u64, now: Duration, first: (Duration, u64)) -> String 
 }
 
 /// `812 B`, `1.5 KiB`, `12.3 GiB`.
-fn human_size(bytes: u64) -> String {
+pub(crate) fn human_size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
     if bytes < 1024 {
         return format!("{bytes} B");

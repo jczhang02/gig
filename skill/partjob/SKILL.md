@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # partjob
 
-This is the workflow for JC's freelance orders. The full rules live in `references/workflow.md`; this file only routes and states the shortest constraints. gig is the data layer, used only by agents; every command prints one JSON document. See `references/gig.md`.
+This is the workflow for JC's freelance orders. The full rules live in `references/workflow.md`; this file only routes and states the shortest constraints. gig is the data layer; in an agent's shell every command prints one JSON document. See `references/gig.md`.
 
 ## Routing
 
