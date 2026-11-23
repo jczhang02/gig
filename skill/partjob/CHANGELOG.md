@@ -2,6 +2,12 @@
 
 One line per change made through `/partjob rule`: date (source), one sentence.
 
+- 2026-11-23 (retro): a deadline orders the work and never cuts scope, only JC does; draft estimates effort in agent wall-clock hours from measured runs, not human workdays (ich-vte-revision cut 5 items over an 11-workday estimate whose reruns took minutes).
+- 2026-11-23 (retro): send gets `--via folder`, a Folder Copy into the VM shared folder `/mnt/virtiofs/<slug>/` (`--uploader folder:vm`); a one-PDF preview arrives as the PDF.
+- 2026-11-23 (retro): start runs `bd init` with `--skip-agents --skip-hooks` (stomatal-optimization got .cursor/.codex/.claude files and an unconventional commit).
+- 2026-11-23 (retro): restored `~/dev/partjobs/AGENTS.md` as a pointer to the skill; 4 of 5 sessions started at the partjobs root never found it.
+- 2026-11-23 (retro): gig prints a human view on a terminal; agents still get JSON, and add `--json` if a run ever shows a table.
+
 - 2026-10-18 (bllc-reproduction): archive previews each deletion with `git clean -ndX`; a path inside an ignored directory is deleted with `rm -rf`, since `git clean -fdX` on it removes the whole outer directory (it removed the kept delivery zip, restored from a ZFS snapshot).
 
 - 2026-10-17 (chat): local work is limited by the missing GPU only: GPU work and CPU runs over about 10 minutes go to the server, everything else (Python, tests, Kami) may run locally; replaces "Node/shell locally, Python remotely".

@@ -128,12 +128,12 @@ class SkillShape(unittest.TestCase):
     def test_send_offers_pan_first_and_reports_the_extraction_code(self):
         send = (COMMANDS_DIR / "send.md").read_text(encoding="utf-8")
         self.assertIn("--via pan|oss|phone", send.splitlines()[0])
-        self.assertIn("`网盘, OSS, or phone?`", send)
+        self.assertIn("`网盘, OSS, phone, or VM folder?`", send)
         self.assertIn("--uploader baidupcs --yes", send)
         self.assertIn("--uploader s3:", send)
         self.assertIn("`pwd`", send)
-        self.assertIn(r"`send <package-id> [--via pan\|oss\|phone]`", SKILL)
-        self.assertIn(r"`send <id> [--via pan\|oss\|phone]`", WORKFLOW)
+        self.assertIn(r"`send <package-id> [--via pan\|oss\|phone\|folder]`", SKILL)
+        self.assertIn(r"`send <id> [--via pan\|oss\|phone\|folder]`", WORKFLOW)
 
     def test_pan_uploads_name_the_login_hint_and_progress(self):
         send = (COMMANDS_DIR / "send.md").read_text(encoding="utf-8")

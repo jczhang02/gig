@@ -30,7 +30,7 @@ Later in the same session, a request that maps to a subcommand ("make a preview"
 | `preview [version]` | delivery | Show JC a preview candidate, then build and check the package |
 | `build [targets] [--via actions\|codebuild\|vm]` | delivery | Executables, only for orders whose decisions call for them; the local Windows VM by default, CodeBuild when the VM cannot be used, GitHub Actions only when JC decides it (for example macOS) |
 | `pack [version]` | delivery | Build the full package, run the reproduction check, validate |
-| `send <package-id> [--via pan\|oss\|phone]` | delivery | Upload to Baidu Netdisk (`--uploader baidupcs`, the default) or object storage, or send to the phone, after JC approves |
+| `send <package-id> [--via pan\|oss\|phone\|folder]` | delivery | Upload to Baidu Netdisk (`--uploader baidupcs`, the default) or object storage, copy into the VM shared folder, or send to the phone, after JC approves |
 | `revise` | delivery / warranty | Client feedback: rework or scope change |
 | `paid [date] [amount]` | warranty | The client confirmed on the platform (warranty starts), or the platform paid out |
 | `archive` | warranty | Scorecard, report the dirty state, archive after approval |
@@ -63,6 +63,7 @@ JC approves; the agent acts. In gig these commands take `--yes`; without JC's ex
 - Deliverables must reproduce: rerun the delivered program and compare byte for byte with the source run; record it in JOB.md.
 - Commit each verified unit of work. Before a long experiment commit the code, configuration and evaluation protocol first. Check the staged diff and keep JC's concurrent edits; an uncommitted change may also come from another agent session, so check `git log` before calling it JC's. Never push.
 - Temporary files and recovery copies go in `.scratch/` inside the project, never in a parent directory. Clear it at the end of a phase.
+- Scope is JC's. A deadline sets the order of the work, never its size: work in priority order, so a missed deadline drops the tail, not the plan. When the deadline looks at risk, say so once with the run times measured so far, then keep going on the full scope. Recommend a cut only for a reason in the work itself (data missing, method infeasible); rework of documents the agent generated is never that reason.
 - Use only the materials at hand. Questions for the client go into "Client questions" (`ask`); never assume, never ask the client for more samples unless JC decides to. An unknown about the client that blocks a decision a second time becomes an `ask` item at once.
 - Working directory and file names are English throughout, inside client packages too. Chinese prose uses ASCII punctuation; a client manuscript follows its target journal's punctuation. Explain concepts with concrete names, no undefined abbreviations.
 - Reports for the client use Kami or LaTeX; only the final PDF goes into `reports/` or the package; sources live in `.scratch/reports/`, prose passes through humanizer (humanizer-zh for Chinese). Notes for JC alone may stay Markdown under `docs/research/`; material for JC alone that lives in the project goes in `reports/internal/` (export-ignored).
