@@ -2,6 +2,7 @@
 
 One line per change made through `/partjob rule`: date (source), one sentence.
 
+- 2026-11-30 (ich-vte-revision): deleted the rule that other agents run outside ~/dev/partjobs with their own HOME; agents working through Orca reuse the current workspace.
 - 2026-11-23 (chat): deleted `~/dev/partjobs/AGENTS.md` and `CLAUDE.md` again; JC starts order sessions with `/partjob` by hand.
 
 - 2026-11-23 (retro): grill keeps everything the requirement needs and asks only before adding unrequested work (ich-vte-revision dropped a needed 48 h analysis on "focus on the reviewers").
