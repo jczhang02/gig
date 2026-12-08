@@ -2,6 +2,7 @@
 
 One line per change made through `/partjob rule`: date (source), one sentence.
 
+- 2026-12-08 (bllc-full-hydraulics): `bd init --skip-agents --skip-hooks` still makes its own unconventional commit; start now undoes it and keeps the files staged for the skeleton commit.
 - 2026-11-30 (ich-vte-revision): deleted the rule that other agents run outside ~/dev/partjobs with their own HOME; agents working through Orca reuse the current workspace.
 - 2026-11-23 (chat): deleted `~/dev/partjobs/AGENTS.md` and `CLAUDE.md` again; JC starts order sessions with `/partjob` by hand.
 
