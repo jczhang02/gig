@@ -118,7 +118,9 @@ With `--no-icons` (`tui.icons = false`) every icon and the space after it disapp
 | 0 | header (section 7) |
 | 1 | blank |
 | 2 .. | view body |
-| bottom | dock: activity line (0 to 2 rows), input box (3 rows) or one docked panel, status line (1 row) |
+| bottom | dock: activity line (1 or 2 rows), input box (3 rows) or one docked panel, status line (1 row) |
+
+The activity line keeps 1 row when it has nothing to show (a blank row between the body and the input box): a result appears and expires 8 s later, and a 0-row line would move the whole body up and down each time. It takes 2 rows only with a spinner and a result at once.
 
 Minimum 60x16. Below it the screen is `bg` with one centred `muted` line `gig needs 60x16, this is 52x14`; `q` still quits.
 
@@ -141,7 +143,9 @@ Short chip words (Compact only): `owed`, `paid`, `doing`, `queued`, `draft`, `cl
 
 ## 7. Header
 
-Row 0: `✶` (`accent`), `gig` (bold `text`), 2 cells, the view name (`muted`: `orders`, `money`, `history`, `settings`, or the slug in Detail). When tiles are collapsed, the right side shows the owed chip (`owed 2,600`, `unpaid` chip colours, bold) then `Dec 0 · 2026 44,700 CNY` in `muted`. Otherwise the right side is empty.
+Row 0: ` ` (margin), `✶` (`accent`), 1 space, `gig` (bold `text`), 2 cells, the view name (`muted`: `orders`, `money`, `history`, `settings`, or the slug in Detail). When no tiles are on screen (tiles collapsed, or a view without tiles: History, Detail, Settings), the right side shows the owed chip (` owed 2,600 `, `unpaid` chip colours, bold, 1 cell of padding inside) then, 2 cells on, `Dec 0 · 2026 44,700 CNY` in `muted`, and the 1-cell margin. Otherwise the right side is empty. Nothing owed: `owed 0` in `muted`, no chip. NO_COLOR: `[owed 2,600]`.
+
+When the row is short, the right side drops ` CNY`, then the year, then the month, keeping the whole view name. If even the chip alone does not fit beside the whole name, the chip stays and the name is cut with `…`, down to 12 cells; below that the chip goes. Until issue 03 gives Orders its tiles, only Money draws them, so Orders shows the summary too.
 
 ## 8. Tiles
 
@@ -188,7 +192,7 @@ Full screen under the header. Title bold `text` (wraps to 2 lines at most), then
 
 ### 13.1 Input box
 
-A rounded frame 3 rows high across `W - 2`, fill `bg`. Frame `border`, or `accent` when focused. Inside: `❯` then 1 space then the text; unfocused it shows the placeholder `/ commands · f filter · ? shortcuts` in `dim`. The terminal cursor is the real cursor (`Frame::set_cursor_position`). In filter mode a `muted` count `3 of 9` sits right-aligned inside the frame.
+A rounded frame 3 rows high across `W - 2`, fill `bg`. Frame `border`, or `accent` when focused. Inside: `❯` then 1 space then the text, so the text starts at column 5; unfocused it shows the placeholder `/ commands · f filter · ? shortcuts` in `dim`. The terminal cursor is the real cursor (`Frame::set_cursor_position`). In filter mode a `muted` count `3 of 9` sits right-aligned inside the frame. A kept filter stays in the unfocused box (`text`) with its count, so a filtered list never looks complete. Text longer than the box keeps its end. Settings takes every key itself, so there the placeholder names Settings' keys instead (`+ - step · enter type · esc close · ? shortcuts`; `enter save · esc cancel` while a value is typed).
 
 ### 13.2 Command menu
 
@@ -204,19 +208,21 @@ Replaces the input box. Rounded frame in `border` with the form title in the top
 
 ### 13.5 Shortcuts panel and theme picker
 
-- Shortcuts (`?`): replaces the input box, no frame, three columns of `key  description` (key bold `key`, description `muted`), grouped `global`, `order`, `package`; the current theme name in the last row; any key closes it.
+- Shortcuts (`?`): replaces the input box, no frame, three columns of `key  description` (key bold `key` in a column as wide as the widest key, 2 cells, description `muted`), grouped `global`, `order`, `package`; the current theme name in the last row (`theme gig-dark (auto)`, `muted`); any key closes it and does nothing else. The groups flow down the columns, column after column, as short as 3 columns allow; a heading (bold `text`) never ends a column. Columns start at column 3, like the dock's other text. Views without order keys show their own group instead of `order` and `package`: `drafts`, `money`, `history`; Settings shows `settings` and the global keys it honours. A click outside the dock closes it.
 - Theme picker (`T`): replaces the input box, rounded frame `accent` with title `theme`, one row per theme: name, then a five-swatch strip (bg, text, accent, unpaid, warranty, 2 cells each); a picker that writes `tui.theme` starts with an `auto` row carrying the swatches of the theme `auto` shows; the highlighted row on `sel`; files that failed to load are `dim` with the error. The whole screen previews the highlighted theme.
 
 ### 13.6 Activity line
 
 Above the input box, 0 to 2 rows:
 
-- spinner row while an upload runs: spinner, `Uploading lake-sediment-paper-opt-v1.0.0.zip…` in `accent`, then `(12s · 34.2 / 80.0 MB)` in `dim`;
-- result row: `●` in `active` (done), `unpaid` (refused) or `warranty` (warning), then the message in `text` (a link in it underlined `accent`); refusals quote the gig-core message and code verbatim.
+- spinner row while an upload runs: spinner, `Uploading lake-sediment-paper-opt-v1.0.0.zip…` in `accent`, then `(12s · 34.2 / 80.0 MB)` in `dim`; the same row (spinner, text in `accent`) while a slow call blocks the UI thread (a package dry run, an archive preview, a scaffold);
+- result row: `●` in `active` (done), `unpaid` (refused) or `warranty` (warning), then the message in `text` (a link after it underlined `accent`; a click copies it); refusals quote the gig-core code and message verbatim, `invalid_state: invalid state: paid needs delivered, order is queued`. A refresh error shows here in `unpaid` until the next refresh succeeds, under any newer result.
+
+The bullet sits at column 3, under the input box's `❯`; the message starts at column 5. Messages are cut with `…`, never wrapped.
 
 ### 13.7 Status line
 
-Last row, inside the 1-cell margin. Left: `?` bold `key` and `for shortcuts` `dim`, 3 cells, `▸▸` `accent`, the view name and `· tab to switch` in `muted`. Right-aligned: the theme name (with `auto` when following the terminal) and `· refreshed 2s ago` in `dim`; `· mouse off` appears when capture is off.
+Last row, from column 3 to `W - 3` (the input box's text columns). Left: `?` bold `key` and `for shortcuts` `dim`, 3 cells, `▸▸` `accent`, the view name and `· tab to switch` in `muted` (Settings and Detail: `settings` or `detail` and `· esc to go back`). Right-aligned: the theme name (`gig-dark (auto)` when following the terminal) and `· refreshed 2s ago` in `dim` (`2s`, then `4m`, then `1h`; the loop wakes when the text changes); `· mouse off` appears when capture is off. When the row is short, parts go in this order, the halves always 2 cells apart: `refreshed`, `· tab to switch`, the theme name, `for shortcuts`; `mouse off` stays. `?` and the view indicator are buttons for `?` and `Tab`.
 
 ## 14. Themes
 

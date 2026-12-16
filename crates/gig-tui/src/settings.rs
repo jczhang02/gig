@@ -364,7 +364,7 @@ fn step(kind: Kind, current: &str, up: bool) -> Option<String> {
     }
 }
 
-/// Key hints for the footer while the overlay is open.
+/// Key hints for the input box placeholder while the overlay is open.
 pub fn footer_keys(s: &Settings) -> Vec<(&'static str, &'static str)> {
     if s.edit.is_some() {
         return vec![("Enter", "save"), ("Esc", "cancel")];
@@ -396,7 +396,7 @@ struct Drawn {
     heading: Option<&'static str>,
 }
 
-/// The overlay in the view body (the banner, message row and footer stay).
+/// The overlay in the view body (the header and the dock stay).
 pub fn render(frame: &mut Frame, area: Rect, cx: &RenderCx, s: &Settings) {
     let t = cx.theme;
     // A table, not a page: past this measure extra width stays margin.

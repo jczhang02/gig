@@ -9,7 +9,7 @@ use crate::data::{day_part, Group};
 use crate::mouse::Target;
 use crate::text;
 use crate::theme::OVERDUE_DAYS;
-use crate::ui::{RenderCx, WidthClass, MIN_TITLE};
+use crate::ui::{BodyClass, RenderCx, MIN_TITLE};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -44,6 +44,8 @@ fn year_month(label: &str) -> Option<(&str, usize)> {
     (1..=12).contains(&m).then_some((y, m - 1))
 }
 
+const TABLE_KEEP: u16 = 4;
+
 /// Rows of bar in the chart at terminal height `height`.
 pub fn plot_height(height: u16) -> u16 {
     match height {
@@ -67,11 +69,13 @@ pub fn geometry(width: u16, term_width: u16) -> (u16, u16) {
 
 pub fn render(frame: &mut Frame, area: Rect, cx: &RenderCx) {
     let term = frame.area();
-    let class = WidthClass::of(term.width);
+    let class = BodyClass::of(term.width);
     // Tiles, gap, heading, gap: 6 rows. The chart needs `h + 4` rows; in a
     // short body its plot shrinks, and below one plot row the chart and its
-    // heading are left out rather than drawn empty.
-    let spare = area.height.saturating_sub(6 + 4);
+    // heading are left out rather than drawn empty. The outstanding table
+    // keeps its heading, header and two rows under it: the dock of the new
+    // frame took four rows from this body, and the plot gives them back.
+    let spare = area.height.saturating_sub(6 + 4 + 1 + TABLE_KEEP);
     let h = plot_height(term.height).min(spare);
     // Top to bottom; a block that does not fit is left out.
     let mut y = area.y;
@@ -135,7 +139,7 @@ pub fn render(frame: &mut Frame, area: Rect, cx: &RenderCx) {
 }
 
 /// `label` for the three tiles: context line of each.
-fn tiles(frame: &mut Frame, area: Rect, cx: &RenderCx, class: WidthClass) {
+fn tiles(frame: &mut Frame, area: Rect, cx: &RenderCx, class: BodyClass) {
     let t = cx.theme;
     let m = &cx.state.data.money;
     let today = &cx.state.data.today;
@@ -183,7 +187,7 @@ fn tiles(frame: &mut Frame, area: Rect, cx: &RenderCx, class: WidthClass) {
         }
         s
     };
-    if class == WidthClass::Narrow {
+    if class == BodyClass::Narrow {
         let label_w = tiles
             .iter()
             .map(|(l, ..)| text::width(l))
@@ -409,7 +413,7 @@ fn centred(bx: u16, b: u16, w: u16) -> u16 {
 }
 
 /// The outstanding table (section 11.3).
-fn outstanding(frame: &mut Frame, area: Rect, cx: &RenderCx, class: WidthClass) {
+fn outstanding(frame: &mut Frame, area: Rect, cx: &RenderCx, class: BodyClass) {
     let t = cx.theme;
     // Confirmed orders waiting for the platform payout get a line of their own
     // under the table, apart from received money.
@@ -455,7 +459,7 @@ fn outstanding(frame: &mut Frame, area: Rect, cx: &RenderCx, class: WidthClass) 
     }
     let fixed = price_end + GAP + SINCE;
     let title_w = usize::from(area.width).saturating_sub(fixed + GAP);
-    let title_w = if class == WidthClass::Narrow || title_w < MIN_TITLE {
+    let title_w = if class == BodyClass::Narrow || title_w < MIN_TITLE {
         0
     } else {
         title_w
@@ -551,7 +555,7 @@ const PAID: usize = 5;
 /// count and the total in the price column, a header row, then one row per
 /// order with the day it was paid. No selection: a click on a row jumps to
 /// the order.
-fn month_orders(frame: &mut Frame, area: Rect, cx: &RenderCx, class: WidthClass, m: &Month) {
+fn month_orders(frame: &mut Frame, area: Rect, cx: &RenderCx, class: BodyClass, m: &Month) {
     let t = cx.theme;
     let icon = if cx.icons.enabled { 2 } else { 0 };
     let price_end = 2 + icon + SLUG + GAP + PRICE;
@@ -579,7 +583,7 @@ fn month_orders(frame: &mut Frame, area: Rect, cx: &RenderCx, class: WidthClass,
     }
     let fixed = price_end + GAP + PAID;
     let title_w = usize::from(area.width).saturating_sub(fixed + GAP);
-    let title_w = if class == WidthClass::Narrow || title_w < MIN_TITLE {
+    let title_w = if class == BodyClass::Narrow || title_w < MIN_TITLE {
         0
     } else {
         title_w

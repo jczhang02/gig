@@ -45,7 +45,7 @@ All orders including archived and cancelled, newest first, with status chip, pri
 
 ## 4. Input box and command menu
 
-- `/` focuses the input box with `/` typed: the command menu opens under it. `f` focuses it empty: the text filters the current list live (slug, title, platform; case-insensitive substring). `Enter` in filter mode keeps the filter and returns focus to the list; `Esc` clears it.
+- `/` focuses the input box with `/` typed: the command menu opens under it. `f` focuses it empty: the text filters the current list live (slug, title, platform; case-insensitive substring). `Enter` in filter mode keeps the filter and returns focus to the list; `Esc` clears it. While filtering, `↑` `↓` move the selection in the filtered list. `Backspace` over the `/` leaves the input box. A kept filter stays visible in the unfocused input box with its count; `Esc` with the list focused clears it.
 - The command menu lists every command of section 5 as `/name` plus a one-line description that names its target (`Record a payment for lake-sediment-paper-opt`). Typing narrows it by fuzzy match on name and description; `↑` `↓` move; `Tab` completes the name; `Enter` runs. Commands that do not apply to the selected order stay listed, dimmed, with the reason (`needs a delivered order`), and `Enter` on one shows that reason as a result line.
 - Placeholder with the list focused: `/ commands · f filter · ? shortcuts`.
 
@@ -80,7 +80,7 @@ Each command has a name in the menu and, where listed, a single key that works w
 
 Dialogs: options are numbered; a digit chooses and confirms at once; `↑` `↓` and `Enter` also work; `Esc` is the last option (No or Cancel). Forms: one row per field; `Tab` / `↓` next, `Shift+Tab` / `↑` previous; `Enter` on the last field or `Ctrl+S` submits; `Ctrl+E` in a multi-line field opens `$EDITOR` with its text; a refused value shows the gig-core error under its field; `Esc` on a changed form opens a dialog: 1 Discard, 2 Keep editing.
 
-Result lines: each finished action leaves one line in the activity line (`●` green done, red refused, amber warning), replaced by the next result and cleared after 8 s. No result blocks input.
+Result lines: each finished action leaves one line in the activity line (`●` green done, red refused, amber warning), replaced by the next result and cleared after 8 s; a key does not clear it. No result blocks input. A refusal reads `<code>: <message>`, code first so a cut line keeps it; a refused form opens again with what was typed. Things to read rather than results (an archive report, the files of a new order, a NOTES.md tail) are not result lines.
 
 ## 6. Data and concurrency
 
@@ -91,19 +91,19 @@ Result lines: each finished action leaves one line in the activity line (`●` g
 
 ## 7. Themes
 
-- `tui.theme = "auto"` (the default) follows the terminal background. The dashboard sends an OSC 11 query and reads the reply straight from the tty (150 ms timeout; no reply means dark) at three points where crossterm is not reading input: at start, on `r`, and on return from `$EDITOR`. A DA1 query (`CSI c`) follows the OSC 11 one: every terminal answers it, in order, so its reply ends the wait early on a terminal without OSC 11 and leaves no OSC 11 reply behind for crossterm. The reply is dark when the colour's relative luminance is below 0.5. A pinned theme is asked too, so choosing `auto` during the session takes the slot of the real background at once. It does not switch by itself while running: crossterm 0.29 drops DEC mode 2031 reports and would turn a stray OSC 11 reply into key events. Dark uses `tui.theme_dark` (default `gig-dark`), light uses `tui.theme_light` (default `gig-light`). Any other value pins one theme.
+- `tui.theme = "auto"` (the default) follows the terminal background. The dashboard sends an OSC 11 query and reads the reply straight from the tty (150 ms timeout; no reply means dark) at three points where crossterm is not reading input: at start, on `r`, and on return from `$EDITOR`. A DA1 query (`CSI c`) follows the OSC 11 one: every terminal answers it, in order, so its reply ends the wait early on a terminal without OSC 11 and leaves no OSC 11 reply behind for crossterm. The reply is dark when the colour's relative luminance is below 0.5. On `r` and after `$EDITOR` no reply keeps the appearance the dashboard has; only the start falls back to dark. A pinned theme is asked too, so choosing `auto` during the session takes the slot of the real background at once. It does not switch by itself while running: crossterm 0.29 drops DEC mode 2031 reports and would turn a stray OSC 11 reply into key events. Dark uses `tui.theme_dark` (default `gig-dark`), light uses `tui.theme_light` (default `gig-light`). Any other value pins one theme.
 - `T` opens the theme picker in the dock: built-ins, then user files, a five-swatch strip per row, live preview while moving, `Enter` keeps, `Esc` restores. In auto mode it writes the slot of the current appearance (`theme_dark` or `theme_light`); otherwise `theme`. A picker that writes `theme` (`T` on a pinned theme, the Settings `tui.theme` row) lists `auto` first: the row previews the theme `auto` shows on this terminal, is marked current under auto, and `Enter` on it writes `theme = "auto"`. `c` copies the highlighted built-in to `<config_dir>/themes/<name>-copy.toml` and opens it in `$EDITOR`; on the `auto` row it copies the theme that row shows.
 - User theme files and hot reload as before; the file format gains the slot `active` (TUI-DESIGN.md section 14.2).
 
 ## 8. Config
 
-`[tui]` keys, all optional: `theme = "auto"`, `theme_dark = "gig-dark"`, `theme_light = "gig-light"`, `icons = true`, `refresh_seconds = 2`, `mouse = true`. Removed: `light`; when present it is ignored and the dashboard shows one amber result line naming it. Flags override config; env overrides both: `GIG_TUI_THEME`, `GIG_TUI_THEME_DARK`, `GIG_TUI_THEME_LIGHT`, `GIG_TUI_ICONS`, `GIG_TUI_REFRESH_SECONDS`, `GIG_TUI_MOUSE`.
+`[tui]` keys, all optional: `theme = "auto"`, `theme_dark = "gig-dark"`, `theme_light = "gig-light"`, `icons = true`, `refresh_seconds = 2`, `mouse = true`. Removed: `light`; when present it is ignored and the dashboard shows one amber result line naming it at start (with an unknown theme also to report, both share that line, joined by `·`). Flags override config; env overrides both: `GIG_TUI_THEME`, `GIG_TUI_THEME_DARK`, `GIG_TUI_THEME_LIGHT`, `GIG_TUI_ICONS`, `GIG_TUI_REFRESH_SECONDS`, `GIG_TUI_MOUSE`.
 
 Settings view: schema-driven as before (gig-core's settings schema); editable keys `tui.theme`, `tui.theme_dark`, `tui.theme_light`, `tui.icons`, `tui.refresh_seconds` (0..60), `tui.mouse`, `general.warranty_days` (0..365), `general.default_currency`, `general.default_cut_ratio` (0..1). Every accepted change is written to `config.toml` at once through gig-core with `toml_edit`. The three theme rows open the theme picker for their own key; `tui.theme` accepts `auto` or a theme name, `tui.theme_dark` and `tui.theme_light` a theme name only.
 
 ## 9. Mouse
 
-On by default; `M` toggles capture. Click a row: select; double-click: Detail. Wheel: scroll the pane under the pointer. Click a command in the menu, an option in a dialog, a field in a form: same as choosing it by key. Click a link: copy it, with a result line (never opens a browser). Click outside the dock while a panel is open: `Esc`. Money: click a bar to select its month. No hover effects, no drag, no context menus.
+On by default; `M` toggles capture. Click a row: select; double-click: Detail. Wheel: scroll the pane under the pointer. Click a command in the menu, an option in a dialog, a field in a form: same as choosing it by key. Click a link (a result line's too): copy it, with a result line (never opens a browser). Click the unfocused input box: focus it, to filter where the view has a list and to type a command elsewhere. `?` and the view name on the status line act as their keys. Click outside the dock while a panel is open: `Esc`. Money: click a bar to select its month. No hover effects, no drag, no context menus.
 
 ## 10. Tests
 

@@ -100,7 +100,7 @@ fn toggling_icons_writes_the_file_and_keeps_comments() {
     assert!(!app.running.icons);
     let s = app.ui.settings.as_ref().unwrap();
     assert_eq!(s.values[s.cursor], "false");
-    assert!(app.ui.toast.as_ref().unwrap().text.contains("tui.icons"));
+    assert!(app.ui.result.as_ref().unwrap().text.contains("tui.icons"));
 
     // Back on: Enter works too.
     press(&mut app, KeyCode::Enter);
@@ -330,7 +330,7 @@ fn the_auto_row_unpins_the_theme() {
     let s = app.ui.settings.as_ref().unwrap();
     assert_eq!(s.values[s.cursor], "auto");
     assert_eq!(
-        app.ui.toast.as_ref().unwrap().text,
+        app.ui.result.as_ref().unwrap().text,
         "saved tui.theme = auto"
     );
     // T writes the slot again.
@@ -382,8 +382,55 @@ fn an_old_config_with_light_opens_the_dashboard() {
     std::fs::write(&paths.config_file, "[tui]\nlight = true\n").unwrap();
     let config = Config::load(&paths.config_file).unwrap();
     assert_eq!(config.tui.light, Some(true));
-    let app = app_in(dir.path(), &config.tui);
+    let mut app = app_in(dir.path(), &config.tui);
     assert_eq!(app.theme.name, "gig-dark", "light selects nothing");
+    // The start names it in one amber line of the activity line.
+    let settings = gig_tui::resolve_settings(&config.tui, &gig_tui::Opts::default()).unwrap();
+    app.ui.result = gig_tui::start_result(&settings, None);
+    let r = app.ui.result.clone().expect("a warning");
+    assert_eq!(r.kind, gig_tui::dock::ResultKind::Warning);
+    assert!(r.text.contains("[tui] light is ignored"), "{}", r.text);
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    app.draw_on(&mut term).unwrap();
+    let buf = term.backend().buffer();
+    let line: String = (0..80).map(|x| buf[(x, 19)].symbol()).collect();
+    assert!(line.contains("\u{25cf} [tui] light is ignored"), "{line}");
+    assert_eq!(buf[(3, 19)].fg, app.theme.warranty);
+}
+
+#[test]
+fn r_and_editor_returns_follow_the_terminal_under_auto_only() {
+    let dir = TempDir::new().unwrap();
+    // Auto: the slot of the background the terminal reports takes over.
+    let mut app = app_in(dir.path(), &Tui::default());
+    assert_eq!(app.theme.name, "gig-dark");
+    app.set_appearance(Appearance::Light);
+    assert_eq!(app.theme.name, "gig-light");
+    assert_eq!(app.appearance, Appearance::Light);
+    app.set_appearance(Appearance::Dark);
+    assert_eq!(app.theme.name, "gig-dark");
+    assert_eq!(app.ui.result, None, "a switch is no news");
+    // Pinned: the theme stays, but the appearance is kept, so choosing
+    // auto later takes the slot of the real background at once.
+    let pinned = Tui {
+        theme: "nord".into(),
+        ..Tui::default()
+    };
+    let mut app = app_in(dir.path(), &pinned);
+    app.set_appearance(Appearance::Light);
+    assert_eq!(app.theme.name, "nord");
+    app.write_setting("tui.theme", "auto");
+    assert_eq!(app.theme.name, "gig-light");
+    // A slot naming no theme falls back, with the catalogue's warning.
+    let odd = Tui {
+        theme_light: "nrod".into(),
+        ..Tui::default()
+    };
+    let mut app = app_in(dir.path(), &odd);
+    app.set_appearance(Appearance::Light);
+    let r = app.ui.result.clone().expect("a warning");
+    assert_eq!(r.kind, gig_tui::dock::ResultKind::Warning);
+    assert!(r.text.contains("nrod"), "{}", r.text);
 }
 
 /// The section 15 example, with an accent to change.
@@ -418,7 +465,7 @@ fn hot_reload_picks_up_an_edited_theme_file() {
 
     // Nothing changed: nothing reloads.
     app.tick();
-    assert_eq!(app.ui.toast, None);
+    assert_eq!(app.ui.result, None);
 
     std::fs::write(&file, theme_file("#f5c2e7")).unwrap();
     // Two writes within one timestamp tick look the same; move it on.
@@ -434,7 +481,7 @@ fn hot_reload_picks_up_an_edited_theme_file() {
         app.theme.accent,
         ratatui::style::Color::Rgb(0xf5, 0xc2, 0xe7)
     );
-    assert_eq!(app.ui.toast.as_ref().unwrap().text, "theme mine reloaded");
+    assert_eq!(app.ui.result.as_ref().unwrap().text, "theme mine reloaded");
 
     // A broken edit keeps the colours loaded before and says why.
     std::fs::write(&file, "bg = \"#000000\"\n").unwrap();
@@ -449,7 +496,7 @@ fn hot_reload_picks_up_an_edited_theme_file() {
         app.theme.accent,
         ratatui::style::Color::Rgb(0xf5, 0xc2, 0xe7)
     );
-    let toast = app.ui.toast.as_ref().unwrap().text.clone();
+    let toast = app.ui.result.as_ref().unwrap().text.clone();
     assert!(
         toast.starts_with("theme mine: missing key") && toast.ends_with("loaded before"),
         "{toast}"

@@ -11,6 +11,7 @@ use gig_core::services::{orders, Ctx};
 use gig_tui::actions::{self, Action, Effect};
 use gig_tui::app::{Outcome, UiState, View};
 use gig_tui::data::Snapshot;
+use gig_tui::dock::{Focus, InputMode, ResultKind};
 use gig_tui::popup::Popup;
 use std::path::Path;
 use tempfile::TempDir;
@@ -139,20 +140,21 @@ impl Harness {
         self.refresh();
     }
 
-    /// A write succeeded: its result popup names it (no write is silent),
-    /// and Enter closes it.
-    fn ack(&mut self, title: &str) {
-        match &self.ui.popup {
-            Some(Popup::Message {
-                title: t, error, ..
-            }) => {
-                assert!(!error, "refused: {}", self.popup_text());
-                assert_eq!(t, title);
-            }
-            other => panic!("result popup {title:?} expected, got {other:?}"),
-        }
-        self.key(KeyCode::Enter);
+    // A write succeeded: a green result line says so (no write is silent)
+    // and nothing waits to be closed.
+    fn done(&mut self, says: &str) {
+        let r = self.ui.result.clone().expect("a result line");
+        assert_eq!(r.kind, ResultKind::Done, "{}", r.text);
+        assert!(r.text.contains(says), "{says:?} in {:?}", r.text);
         assert_eq!(self.ui.popup, None);
+        self.ui.result = None;
+    }
+
+    // The result line of a refusal or a warning, taken.
+    fn result(&mut self, kind: ResultKind) -> String {
+        let r = self.ui.result.take().expect("a result line");
+        assert_eq!(r.kind, kind, "{}", r.text);
+        r.full_text()
     }
 
     fn popup_text(&self) -> String {
@@ -178,7 +180,7 @@ fn paid_form_defaults_mark_paid_and_set_warranty() {
         other => panic!("paid form expected, got {other:?}"),
     }
     h.key(KeyCode::Enter);
-    h.ack("paid tk-paid");
+    h.done("tk-paid is paid");
     let o = h.order("tk-paid");
     assert_eq!(o.status, OrderStatus::Paid);
     assert_eq!(o.paid_at.as_deref(), Some(clock::today().as_str()));
@@ -213,21 +215,24 @@ fn refusals_are_shown_verbatim_and_change_nothing() {
     h.register("tk-queued", Some(1000));
     h.key(KeyCode::Char('p'));
     h.key(KeyCode::Enter);
-    let text = h.popup_text();
-    assert!(
-        text.contains("invalid_state\ninvalid state: paid needs delivered, order is queued"),
-        "{text}"
+    // A red result line, code first; no popup to close, and the refused
+    // form is back as typed.
+    let text = h.result(ResultKind::Refused);
+    assert_eq!(
+        text,
+        "invalid_state: invalid state: paid needs delivered, order is queued"
     );
     assert_eq!(h.order("tk-queued").status, OrderStatus::Queued);
-    // Closing the refusal brings the refused form back; Esc closes it.
-    h.key(KeyCode::Esc);
     assert!(matches!(h.ui.popup, Some(Popup::Form(_))));
     h.key(KeyCode::Esc);
     assert_eq!(h.ui.popup, None);
     h.key(KeyCode::Char('s'));
-    assert!(h
-        .popup_text()
-        .contains("started tk-queued: now in_progress"));
+    h.done("started tk-queued: now in_progress");
+    assert_eq!(h.order("tk-queued").status, OrderStatus::InProgress);
+    // A key action refused has no form to bring back: only the line.
+    h.key(KeyCode::Char('s'));
+    assert!(h.result(ResultKind::Refused).starts_with("invalid_state:"));
+    assert_eq!(h.ui.popup, None);
     assert_eq!(h.order("tk-queued").status, OrderStatus::InProgress);
 }
 
@@ -273,7 +278,7 @@ fn a_taken_slug_is_refused_in_the_form() {
     h.key(KeyCode::Char('N'));
     h.chars("tk-taken");
     h.key(KeyCode::Enter);
-    // No call: the form stays, the field says why, the message row too.
+    // No call: the form stays, the field says why, the activity line too.
     let Some(Popup::Form(form)) = &h.ui.popup else {
         panic!("form kept, got {:?}", h.ui.popup)
     };
@@ -281,8 +286,9 @@ fn a_taken_slug_is_refused_in_the_form() {
         form.field("slug").unwrap().error.as_deref(),
         Some("slug already exists")
     );
-    let toast = h.ui.toast.clone().expect("message row");
-    assert!(toast.text.contains("slug already exists"), "{toast:?}");
+    assert!(h
+        .result(ResultKind::Refused)
+        .contains("slug already exists"));
     // Typing clears the error; a bad slug is caught too.
     h.key(KeyCode::Backspace);
     let Some(Popup::Form(form)) = &h.ui.popup else {
@@ -392,8 +398,7 @@ fn drafts_new_and_promote() {
     h.key(KeyCode::Tab);
     h.key(KeyCode::Right); // none -> tool
     h.key(KeyCode::Enter);
-    assert!(h.popup_text().contains("created draft tk-draft"));
-    h.key(KeyCode::Enter);
+    h.done("created draft tk-draft");
 
     // Enter shows the tail of NOTES.md, read only.
     let d = h.ui.selected_draft().unwrap().clone();
@@ -464,7 +469,7 @@ fn other_forms_reach_gig_core() {
     let mut h = Harness::new();
     let id = h.register("tk-misc", Some(10_000));
     h.key(KeyCode::Char('s'));
-    h.ack("start tk-misc");
+    h.done("started tk-misc");
 
     h.key(KeyCode::Char('$'));
     h.backspaces(10);
@@ -472,7 +477,7 @@ fn other_forms_reach_gig_core() {
     h.key(KeyCode::Tab);
     h.chars("scope grew");
     h.key(KeyCode::Enter);
-    h.ack("price tk-misc");
+    h.done("tk-misc price is now 150");
     assert_eq!(h.order("tk-misc").price_minor, Some(15_000));
 
     h.key(KeyCode::Char('c'));
@@ -485,7 +490,7 @@ fn other_forms_reach_gig_core() {
     h.backspaces(1);
     h.chars("20");
     h.key(KeyCode::Enter);
-    h.ack("change tk-misc");
+    h.done("recorded a requirement change for tk-misc");
     assert_eq!(h.order("tk-misc").price_minor, Some(17_000));
     assert_eq!(h.ui.data.order(id).unwrap().requirement_changes.len(), 1);
 
@@ -496,7 +501,7 @@ fn other_forms_reach_gig_core() {
     }
     h.key(KeyCode::Right); // 3 -> 4
     h.key(KeyCode::Enter);
-    h.ack("scorecard tk-misc");
+    h.done("saved the scorecard of tk-misc");
     let sc = h.ui.data.order(id).unwrap().scorecard.clone().unwrap();
     assert_eq!(sc.decisions, Some(2));
     assert_eq!(sc.score, Some(4));
@@ -517,15 +522,17 @@ fn other_forms_reach_gig_core() {
         },
     );
     h.refresh();
-    h.ack("note tk-misc");
+    h.done("added a note to tk-misc");
     assert!(h.order("tk-misc").notes.contains("called the client"));
 
     // `e` refuses a JOB.md that does not exist, so the editor never
     // creates one ...
     h.key(KeyCode::Char('e'));
     assert!(h.effects.is_empty());
-    assert!(h.popup_text().contains("JOB.md does not exist"));
-    h.key(KeyCode::Esc);
+    assert_eq!(h.ui.popup, None);
+    assert!(h
+        .result(ResultKind::Refused)
+        .contains("JOB.md does not exist"));
     // ... and opens `<dev_path>/.gig/JOB.md` when it does.
     let dev = h.order("tk-misc").dev_path.unwrap();
     let job = Path::new(&dev).join(".gig").join("JOB.md");
@@ -534,8 +541,7 @@ fn other_forms_reach_gig_core() {
     h.key(KeyCode::Char('e'));
     assert_eq!(h.effects.pop(), Some(Effect::EditFile(job)));
     h.key(KeyCode::Char('y'));
-    let toast = h.ui.toast.clone().expect("a toast");
-    assert!(toast.text.contains("no uploaded link"), "{toast:?}");
+    assert!(h.result(ResultKind::Warning).contains("no uploaded link"));
 }
 
 // ---- uploads (spec 2.1 `u`, `m`, `U`) ----
@@ -894,9 +900,10 @@ fn upload_package_shows_progress_and_delivers() {
         Some("https://go.test/abc")
     );
 
-    // Sent packages are no longer offered.
+    // Sent packages are no longer offered: an amber line, no popup.
     h.key(KeyCode::Char('u'));
-    assert!(h.popup_text().contains("no checked package"));
+    assert_eq!(h.ui.popup, None);
+    assert!(h.result(ResultKind::Warning).contains("no checked package"));
 }
 
 #[test]
@@ -909,12 +916,10 @@ fn upload_refusals_are_shown_before_confirming() {
     gig_core::package::build::build(&dev, "tk-stale-v1", PackageKind::Full, false, &[]).unwrap();
     h.key(KeyCode::Char('u'));
     h.key(KeyCode::Enter);
-    let text = h.popup_text();
-    assert!(text.starts_with("refused\n"), "{text}");
-    assert!(
-        text.contains("needs_check\n") && text.contains("changed since it was checked"),
-        "{text}"
-    );
+    let text = h.result(ResultKind::Refused);
+    assert!(text.starts_with("needs_check: "), "{text}");
+    assert!(text.contains("changed since it was checked"), "{text}");
+    assert_eq!(h.ui.popup, None, "a pick list is not a form to bring back");
     assert_eq!(h.order("tk-stale").status, OrderStatus::InProgress);
 }
 
@@ -933,13 +938,11 @@ fn no_uploader_configured_is_an_error_not_a_panic() {
         Ok(_) => panic!("a fresh home has no uploader"),
         Err(e) => e,
     };
-    // `App::upload` shows exactly this popup.
-    let Popup::Message { lines, error, .. } = Popup::error(&e) else {
-        panic!()
-    };
-    assert!(error);
-    // The code on its own line (drawn bold), then the message verbatim.
-    assert_eq!(lines, vec![e.code().to_string(), e.to_string()]);
+    // `App::upload` shows exactly this red line: the code, then the
+    // message verbatim.
+    let r = gig_tui::dock::ResultLine::refusal(&e);
+    assert_eq!(r.kind, ResultKind::Refused);
+    assert_eq!(r.text, format!("{}: {e}", e.code()));
 }
 
 #[test]
@@ -963,8 +966,7 @@ fn mark_sent_by_phone_with_a_note() {
     assert_eq!(h.order("tk-phone").status, OrderStatus::InProgress);
 
     h.key(KeyCode::Char('y'));
-    let text = h.popup_text();
-    assert!(text.contains("order: delivered"), "{text}");
+    h.done("as sent via phone \u{b7} order delivered");
     let o = h.order("tk-phone");
     assert_eq!(o.status, OrderStatus::Delivered);
     assert!(
@@ -1036,9 +1038,9 @@ fn upload_artifact_from_a_typed_path() {
     h.key(KeyCode::Char('U'));
     h.chars("/nonexistent/file.pdf");
     h.key(KeyCode::Enter);
-    assert!(h.popup_text().contains("refused"));
-    // Closing the refusal brings the form back; Esc drops it.
-    h.key(KeyCode::Esc);
+    assert!(h.result(ResultKind::Refused).contains("nonexistent"));
+    // The form is back as typed; Esc drops it.
+    assert!(matches!(h.ui.popup, Some(Popup::Form(_))));
     h.key(KeyCode::Esc);
     assert_eq!(h.ui.popup, None);
 
@@ -1067,10 +1069,9 @@ fn a_refused_form_keeps_what_was_typed() {
     h.backspaces(5);
     h.chars("12x");
     h.key(KeyCode::Enter);
-    let text = h.popup_text();
+    let text = h.result(ResultKind::Refused);
     assert!(text.contains("12x"), "{text}");
     assert_eq!(h.order("tk-typo").status, OrderStatus::Delivered);
-    h.key(KeyCode::Enter);
     match &h.ui.popup {
         Some(Popup::Form(f)) => {
             assert_eq!(f.get("date"), "2026-09-02");
@@ -1081,7 +1082,7 @@ fn a_refused_form_keeps_what_was_typed() {
     // Fixed, it goes through and is not reopened.
     h.key(KeyCode::Backspace);
     h.key(KeyCode::Enter);
-    h.ack("paid tk-typo");
+    h.done("tk-typo is paid");
     assert_eq!(h.order("tk-typo").price_minor, Some(1200));
 }
 
@@ -1105,19 +1106,20 @@ fn pastes_type_text_and_never_run_keys() {
     assert_eq!(h.order("tk-paste").status, OrderStatus::Delivered);
     h.key(KeyCode::Esc);
     // Into the filter.
-    h.key(KeyCode::Char('/'));
+    h.key(KeyCode::Char('f'));
+    assert_eq!(h.ui.focus, Focus::Input(InputMode::Filter));
     h.ui.handle_paste("tk-pa\n");
-    assert_eq!(h.ui.filter().text, "tk-pa");
+    assert_eq!(h.ui.filter(), "tk-pa");
     // Chords type nothing into the filter; Ctrl+U clears it.
     h.ui.handle_key(
         KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL),
         200,
     );
     h.ui.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT), 200);
-    assert_eq!(h.ui.filter().text, "tk-pa");
+    assert_eq!(h.ui.filter(), "tk-pa");
     h.ui.handle_key(
         KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
         200,
     );
-    assert_eq!(h.ui.filter().text, "");
+    assert_eq!(h.ui.filter(), "");
 }

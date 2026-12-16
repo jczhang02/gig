@@ -7,6 +7,7 @@ use gig_core::config::{Config, Paths, Tui};
 use gig_core::db;
 use gig_core::services::Ctx;
 use gig_tui::app::{App, Outcome, View};
+use gig_tui::dock::{Focus, InputMode};
 use gig_tui::theme::{Appearance, ColorMode};
 use gig_tui::themes::Catalog;
 use ratatui::backend::TestBackend;
@@ -93,13 +94,13 @@ fn m_and_the_settings_row_turn_the_mouse_on_and_off() {
     );
     assert!(!app.running.mouse);
     assert!(!gig_tui::terminal::mouse());
-    let toast = app.ui.toast.clone().unwrap().text;
+    let toast = app.ui.result.clone().unwrap().text;
     assert!(toast.starts_with("mouse off"), "{toast}");
     assert!(!app.ctx.paths.config_file.exists());
     press(&mut app, KeyCode::Char('M'), KeyModifiers::SHIFT);
     assert!(app.running.mouse);
     assert!(gig_tui::terminal::mouse());
-    assert_eq!(app.ui.toast.clone().unwrap().text, "mouse on");
+    assert_eq!(app.ui.result.clone().unwrap().text, "mouse on");
 
     // Settings: a double-click on the `tui.mouse` row flips it, writes the
     // file and applies it to the running dashboard.
@@ -115,38 +116,48 @@ fn m_and_the_settings_row_turn_the_mouse_on_and_off() {
     let file = std::fs::read_to_string(&app.ctx.paths.config_file).unwrap();
     assert!(file.contains("mouse = false"), "{file}");
     assert_eq!(
-        app.ui.toast.clone().unwrap().text,
+        app.ui.result.clone().unwrap().text,
         "saved tui.mouse = false"
     );
 }
 
 #[test]
-fn clicks_switch_views_and_the_footer_opens_forms() {
+fn the_status_line_switches_views_and_the_input_box_takes_a_command() {
     let dir = TempDir::new().unwrap();
     let mut app = app_in(dir.path(), &Tui::default());
     let t0 = Instant::now();
-    click(&mut app, "Money", t0);
+    let second = Duration::from_secs(1);
+    // The view indicator on the status line is Tab.
+    click(&mut app, "tab to switch", t0);
+    assert_eq!(app.ui.view, View::Drafts);
+    click(&mut app, "tab to switch", t0 + second);
     assert_eq!(app.ui.view, View::Money);
-    click(&mut app, "History", t0);
-    assert_eq!(app.ui.view, View::History);
-    click(&mut app, "Orders", t0);
-    // The empty list's footer: `N new` opens the new order form, as the key.
-    let screen = draw(&app);
-    let footer = &screen[usize::from(H) - 1];
-    assert!(footer.contains("N new"), "{footer}");
-    let x = footer.find("N new").unwrap() as u16;
-    let at = |x: u16, y: u16| MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: x,
-        row: y,
-        modifiers: KeyModifiers::NONE,
-    };
-    let out = app.ui.handle_mouse(at(x, H - 1), t0, W);
-    assert!(matches!(app.settle(out), Some(Outcome::Act(_))));
+    for k in 2..4 {
+        click(&mut app, "tab to switch", t0 + second * k);
+    }
+    assert_eq!(app.ui.view, View::Orders);
+    // A click on the box focuses it to filter; `/new` opens the new order
+    // form, as `N` does.
+    click(&mut app, "/ commands", t0);
+    assert_eq!(app.ui.focus, Focus::Input(InputMode::Filter));
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    for c in "/new".chars() {
+        press(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+    }
+    let outcome = app
+        .ui
+        .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), W);
+    assert!(matches!(app.settle(outcome), Some(Outcome::Act(_))));
     assert!(app.ui.popup.is_some());
     // A click outside discards it.
     draw(&app);
-    let out = app.ui.handle_mouse(at(0, H - 2), t0, W);
+    let at = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 0,
+        row: H - 2,
+        modifiers: KeyModifiers::NONE,
+    };
+    let out = app.ui.handle_mouse(at, t0, W);
     assert!(matches!(app.settle(out), Some(Outcome::Act(_))));
     assert!(app.ui.popup.is_none());
 }
@@ -184,7 +195,7 @@ fn a_deleted_theme_file_in_use_is_reported() {
     assert_eq!(app.theme.name, "dracula-copy");
     std::fs::remove_file(&file).unwrap();
     press(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
-    let toast = app.ui.toast.clone().expect("a toast").text;
+    let toast = app.ui.result.clone().expect("a toast").text;
     assert_eq!(
         toast,
         "theme dracula-copy file removed, keeping the colours loaded before"
@@ -228,7 +239,7 @@ fn a_deleted_theme_file_in_use_is_reported() {
     std::fs::remove_file(&nord).unwrap();
     press(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
     assert_eq!(
-        app.ui.toast.clone().unwrap().text,
+        app.ui.result.clone().unwrap().text,
         "theme nord file removed, using the built-in"
     );
     assert_ne!(app.theme, shadowed);

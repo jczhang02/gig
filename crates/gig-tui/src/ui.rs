@@ -1,43 +1,72 @@
-//! The frame (TUI-DESIGN.md sections 6 and 7): banner on row 0, the
-//! message row, the view body, and the key hints on the last row.
-//! Whitespace and colour instead of borders.
+//! The frame (TUI-SPEC section 2, TUI-DESIGN sections 6 and 7): the header
+//! on row 0, the view body from row 2, and the bottom dock (`dock.rs`).
+//! The 2026-09-29 view bodies draw inside it until they are rewritten.
 
-use crate::app::{Tone, UiState, View};
+use crate::app::{UiState, View};
+use crate::dock;
 use crate::icons::Icons;
-use crate::mouse::{Pane, Target};
+use crate::mouse::Pane;
 use crate::theme::Theme;
-use crate::{help, popup, text, views};
+use crate::{text, views};
+use gig_core::models::OrderStatus;
 use ratatui::buffer::CellWidth;
 use ratatui::layout::Rect;
-use ratatui::style::Modifier;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 use ratatui::Frame;
+use std::time::Instant;
 
 /// Borrowed bundle passed to every render function.
 pub struct RenderCx<'a> {
     pub state: &'a UiState,
     pub theme: &'a Theme,
     pub icons: &'a Icons,
+    // Passed in rather than read while drawing, so a frame is a function of
+    // its inputs and tests draw "2s ago" exactly.
+    pub now: Instant,
 }
 
-/// Width classes of section 6.2; every view and the key handling use them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum WidthClass {
-    /// Under 110 columns: lists full width, `Enter` opens the detail.
+    Compact,
     Narrow,
-    /// 110 to 159: list and detail pane.
     Medium,
-    /// 160 and wider: the `next` column comes in.
     Wide,
 }
 
 impl WidthClass {
     pub fn of(width: u16) -> Self {
         match width {
-            0..110 => WidthClass::Narrow,
-            110..160 => WidthClass::Medium,
+            0..80 => WidthClass::Compact,
+            80..100 => WidthClass::Narrow,
+            100..140 => WidthClass::Medium,
             _ => WidthClass::Wide,
+        }
+    }
+}
+
+pub const TALL_ENOUGH: u16 = 24;
+
+pub fn tall_enough(height: u16) -> bool {
+    height >= TALL_ENOUGH
+}
+
+// The 2026-09-29 bodies keep their own breakpoints (detail pane from 110
+// columns, `next` column from 160) until issues 03 and 07 replace them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BodyClass {
+    Narrow,
+    Medium,
+    Wide,
+}
+
+impl BodyClass {
+    pub fn of(width: u16) -> Self {
+        match width {
+            0..110 => BodyClass::Narrow,
+            110..160 => BodyClass::Medium,
+            _ => BodyClass::Wide,
         }
     }
 }
@@ -57,9 +86,9 @@ pub const MIN_TITLE: usize = 10;
 /// margins 1 + 1, gutter 2). The pane is 0 at Narrow.
 pub fn split(width: u16) -> (u16, u16) {
     let w = i32::from(width);
-    let (l, p) = match WidthClass::of(width) {
-        WidthClass::Narrow => (w - 2, 0),
-        WidthClass::Medium => {
+    let (l, p) = match BodyClass::of(width) {
+        BodyClass::Narrow => (w - 2, 0),
+        BodyClass::Medium => {
             let p = (w - 4 - FIXED - 20).clamp(40, 64);
             let l = w - 4 - p;
             if l - FIXED < MIN_TITLE as i32 {
@@ -70,7 +99,7 @@ pub fn split(width: u16) -> (u16, u16) {
                 (l, p)
             }
         }
-        WidthClass::Wide => {
+        BodyClass::Wide => {
             let title = (w - 4 - FIXED_WIDE - 2 - 60).clamp(24, 40);
             let l = FIXED_WIDE + 2 + title;
             (l, w - 4 - l)
@@ -79,25 +108,22 @@ pub fn split(width: u16) -> (u16, u16) {
     (l.max(0) as u16, p.max(0) as u16)
 }
 
-/// Areas of the frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shell {
-    pub banner: Rect,
-    /// Row 1: filter on the left, toast on the right.
-    pub message: Rect,
+    pub header: Rect,
     /// The view body (the list when a pane is open), inside the margins.
     pub body: Rect,
     /// The right pane: Orders detail, or the Drafts notes tail.
     pub pane: Option<Rect>,
-    pub footer: Rect,
+    pub dock: dock::Dock,
 }
 
 pub fn shell(area: Rect, state: &UiState) -> Shell {
-    let row = |y: u16| Rect::new(area.x, area.y + y, area.width, 1);
+    let dock = dock::layout(area, state);
+    let body_h = dock.activity.y.saturating_sub(area.y + 2);
     let inner_w = area.width.saturating_sub(2);
-    let body_h = area.height.saturating_sub(3);
-    let class = WidthClass::of(area.width);
-    let has_pane = class != WidthClass::Narrow
+    let class = BodyClass::of(area.width);
+    let has_pane = class != BodyClass::Narrow
         && !state.detail_open
         && state.settings.is_none()
         && match state.view {
@@ -119,11 +145,10 @@ pub fn shell(area: Rect, state: &UiState) -> Shell {
         (Rect::new(area.x + 1, area.y + 2, inner_w, body_h), None)
     };
     Shell {
-        banner: row(0),
-        message: row(1),
+        header: Rect::new(area.x, area.y, area.width, 1),
         body,
         pane,
-        footer: row(area.height.saturating_sub(1)),
+        dock,
     }
 }
 
@@ -135,6 +160,7 @@ pub fn draw(frame: &mut Frame, cx: &RenderCx) {
                 state: cx.state,
                 theme: preview,
                 icons: cx.icons,
+                now: cx.now,
             };
             return draw_frame(frame, &cx);
         }
@@ -168,8 +194,7 @@ fn draw_frame(frame: &mut Frame, cx: &RenderCx) {
         return;
     }
     let s = shell(area, cx.state);
-    draw_banner(frame, s.banner, cx);
-    draw_message(frame, s.message, cx);
+    draw_header(frame, s.header, cx, area);
     let body_pane = if cx.state.settings.is_some() {
         Pane::Settings
     } else if cx.state.detail_open {
@@ -188,36 +213,34 @@ fn draw_frame(frame: &mut Frame, cx: &RenderCx) {
         };
         hits.pane(pane, kind);
     }
-    if let Some(settings) = &cx.state.settings {
-        crate::settings::render(frame, s.body, cx, settings);
-    } else if cx.state.detail_open {
-        views::detail::render(frame, s.body, cx, true);
-    } else {
-        views::render(frame, s.body, cx.state.view, cx);
-    }
-    if let Some(pane) = s.pane {
-        match cx.state.view {
-            View::Drafts => views::drafts::render_notes(frame, pane, cx),
-            _ => views::detail::render(frame, pane, cx, false),
+    if s.body.height > 0 {
+        if let Some(settings) = &cx.state.settings {
+            crate::settings::render(frame, s.body, cx, settings);
+        } else if cx.state.detail_open {
+            views::detail::render(frame, s.body, cx, true);
+        } else {
+            views::render(frame, s.body, cx.state.view, cx);
+        }
+        if let Some(pane) = s.pane {
+            match cx.state.view {
+                View::Drafts => views::drafts::render_notes(frame, pane, cx),
+                _ => views::detail::render(frame, pane, cx, false),
+            }
         }
     }
-    draw_footer(frame, s.footer, cx);
-    if cx.state.help_open {
-        help::render(frame, area, cx);
-    }
+    dock::render(frame, &s.dock, cx);
     if let Some(p) = &cx.state.picker {
         crate::picker::render(frame, area, p, cx.theme, hits);
     }
     if let Some(p) = &cx.state.popup {
-        popup::render(frame, area, p, cx.theme, hits);
+        crate::popup::render(frame, area, p, cx.theme, hits);
     }
-    // A popup scrims the whole screen, the toast included; the toast is the
-    // only feedback of keys pressed in the popup (`c` in the picker, a hot
-    // reload), so it is drawn again on top in its own colour unless the
-    // popup reaches the message row.
+    // A popup scrims the whole screen, the activity line included; that
+    // line is the only feedback of keys pressed in the popup (`c` in the
+    // picker, a hot reload), so it is drawn again unless the popup covers it.
     if let Some(modal) = hits.map().modal {
-        if modal.y > s.message.y {
-            draw_toast(frame, s.message, cx);
+        if !modal.intersects(s.dock.activity) {
+            dock::render_activity(frame, s.dock.activity, cx);
         }
     }
     settle_wide_glyphs(frame.buffer_mut(), t);
@@ -252,226 +275,145 @@ fn settle_wide_glyphs(buf: &mut ratatui::buffer::Buffer, t: &Theme) {
     }
 }
 
-/// Lower-case three-letter English month of `YYYY-MM-DD`.
-pub fn month_abbr(date: &str) -> &'static str {
+pub fn month_name(date: &str) -> &'static str {
     const M: [&str; 12] = [
-        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
     date.get(5..7)
         .and_then(|m| m.parse::<usize>().ok())
         .and_then(|m| M.get(m.wrapping_sub(1)))
         .copied()
-        .unwrap_or("month")
+        .unwrap_or("Month")
 }
 
-/// `gig`, the tabs, and the money cluster on the right (section 7.1).
-fn draw_banner(frame: &mut Frame, area: Rect, cx: &RenderCx) {
+// Until issue 03 gives Orders its tiles, only the 2026-09-29 Money body
+// draws them; every other view shows the money summary in the header.
+pub fn tiles_shown(state: &UiState, area: Rect) -> bool {
+    state.view == View::Money
+        && !state.detail_open
+        && state.settings.is_none()
+        && WidthClass::of(area.width) != WidthClass::Compact
+        && tall_enough(area.height)
+}
+
+// The owed chip outranks the rest of a long view name (a slug in Detail),
+// which in turn outranks this month and this year.
+const NAME_MIN: usize = 12;
+
+fn draw_header(frame: &mut Frame, row: Rect, cx: &RenderCx, area: Rect) {
     let t = cx.theme;
-    let width = usize::from(area.width);
-    let gap = if area.width < 100 { "  " } else { "   " };
-    let tabs = |compact: bool| -> Line<'static> {
-        let mut spans = vec![Span::raw(" "), Span::styled("gig", t.title())];
-        for v in View::ALL {
-            spans.push(Span::raw(gap));
-            let active = v == cx.state.view;
-            spans.push(Span::styled(format!("{}", v.index() + 1), t.muted()));
-            if active {
-                let mut style = t.title().add_modifier(Modifier::UNDERLINED);
-                if !t.no_color() {
-                    style = style.underline_color(t.accent);
-                }
-                spans.push(Span::raw(" "));
-                spans.push(Span::styled(v.title(), style));
-            } else if !compact {
-                spans.push(Span::styled(format!(" {}", v.title()), t.muted()));
-            }
-        }
-        Line::from(spans)
-    };
-    let m = &cx.state.data.money;
-    let today = &cx.state.data.today;
-    let owed_style = if m.outstanding.gross > 0 {
-        t.title().fg(t.unpaid)
-    } else {
-        t.text()
-    };
-    let items: [(String, String, ratatui::style::Style); 3] = [
-        ("owed".into(), text::money(m.outstanding.gross), owed_style),
-        (
-            month_abbr(today).into(),
-            text::money(m.month.gross),
-            t.text(),
-        ),
-        (
-            today.get(..4).unwrap_or("year").into(),
-            text::money(m.year.gross),
-            t.text(),
-        ),
+    let width = usize::from(row.width);
+    let lead = vec![
+        Span::raw(" "),
+        Span::styled("\u{2736}", t.accent()),
+        Span::raw(" "),
+        Span::styled("gig", t.title()),
+        Span::raw("  "),
     ];
-    let cluster = |n: usize, currency: bool| -> Line<'static> {
-        let mut spans = Vec::new();
-        for (i, (label, value, style)) in items.iter().take(n).enumerate() {
-            if i > 0 {
-                spans.push(Span::raw("  "));
-                spans.push(Span::styled("\u{b7}", t.dim()));
-                spans.push(Span::raw("  "));
-            }
-            spans.push(Span::styled(format!("{label} "), t.muted()));
-            spans.push(Span::styled(value.clone(), *style));
-        }
-        if currency {
-            spans.push(Span::styled(
-                format!(" {}", cx.state.data.currency()),
-                t.muted(),
-            ));
-        }
-        spans.push(Span::raw(" "));
-        Line::from(spans)
+    let fixed = Line::from(lead.clone()).width();
+    let name = dock::view_name(cx.state);
+    let name_w = text::width(&name);
+    let summaries = if tiles_shown(cx.state, area) {
+        Vec::new()
+    } else {
+        money_summaries(cx)
     };
-    // Degradation: CNY, then the year, then the month; owed goes last,
-    // and then the tabs lose their inactive words.
-    let tries = [(3, true), (3, false), (2, false), (1, false)];
-    for compact in [false, true] {
-        let left = tabs(compact);
-        for (n, currency) in tries {
-            let right = cluster(n, currency);
-            if left.width() + 3 + right.width() <= width {
-                record_tabs(cx, area, &left);
-                frame.render_widget(Paragraph::new(left), area);
-                frame.render_widget(Paragraph::new(right.right_aligned()), area);
-                return;
-            }
-        }
+    let with_whole_name = summaries
+        .iter()
+        .find(|r| fixed + name_w + 2 + r.width() <= width);
+    let chip_only = summaries
+        .last()
+        .filter(|r| fixed + name_w.min(NAME_MIN) + 2 + r.width() <= width);
+    let right = with_whole_name.or(chip_only);
+    let name_room = match right {
+        Some(r) => width.saturating_sub(fixed + 2 + r.width()),
+        None => width.saturating_sub(fixed + 1),
+    };
+    let mut spans = lead;
+    spans.push(Span::styled(text::truncate(&name, name_room), t.muted()));
+    frame.render_widget(Paragraph::new(Line::from(spans)), row);
+    if let Some(r) = right {
+        frame.render_widget(Paragraph::new(r.clone().right_aligned()), row);
     }
-    let left = tabs(true);
-    record_tabs(cx, area, &left);
-    frame.render_widget(Paragraph::new(left), area);
 }
 
-/// Mouse: each tab (its number and word) switches to its view. The tab
-/// spans follow `gig`: a gap, the number, then the word when drawn.
-fn record_tabs(cx: &RenderCx, area: Rect, line: &Line) {
-    let mut x = area.x;
-    let mut view = 0usize;
-    let mut open: Option<(u16, View)> = None;
-    let close = |open: &mut Option<(u16, View)>, end: u16| {
-        if let Some((start, v)) = open.take() {
-            let w = end.min(area.right()).saturating_sub(start);
-            cx.state
-                .hits
-                .add(Rect::new(start, area.y, w, 1), Target::Tab(v));
-        }
-    };
-    for span in &line.spans {
-        let w = span.width() as u16;
-        let c = span.content.trim();
-        if c.len() == 1 && c.chars().all(|ch| ch.is_ascii_digit()) {
-            close(&mut open, x);
-            if let Some(&v) = View::ALL.get(view) {
-                open = Some((x, v));
-            }
-            view += 1;
-        } else if c.is_empty() && w >= 2 {
-            // The gap before the next tab ends this one (the space between
-            // a number and its word is one cell).
-            close(&mut open, x);
-        }
-        x = x.saturating_add(w);
-    }
-    close(&mut open, x);
-}
-
-/// Row 1: the filter on the left, one toast (or the refresh error) on the
-/// right.
-fn draw_message(frame: &mut Frame, area: Rect, cx: &RenderCx) {
+// The collapsed tiles, fullest first: the owed chip, then this month and
+// this year, dropping CNY, then the year, then the month.
+fn money_summaries(cx: &RenderCx) -> Vec<Line<'static>> {
     let t = cx.theme;
-    let width = usize::from(area.width);
-    let right_w = draw_toast(frame, area, cx);
-    let filter = cx.state.filter();
-    if filter.editing || !filter.text.is_empty() {
-        let count = views::filter_count(cx.state);
-        let room = width.saturating_sub(right_w + 2 + 3 + text::width(&count) + 2);
-        let mut spans = vec![
-            Span::raw(" "),
-            Span::styled(format!("/ {}", text::tail(&filter.text, room)), t.accent()),
-        ];
-        if filter.editing {
-            spans.push(Span::styled("\u{258f}", t.accent()));
-        }
-        spans.push(Span::styled(format!("  {count}"), t.muted()));
-        frame.render_widget(Paragraph::new(Line::from(spans)), area);
-    }
-}
-
-/// The toast (or the refresh error) right-aligned on the message row;
-/// returns the cells it took.
-fn draw_toast(frame: &mut Frame, area: Rect, cx: &RenderCx) -> usize {
-    let t = cx.theme;
-    let width = usize::from(area.width);
-    let toast = cx
-        .state
-        .toast
-        .as_ref()
-        .map(|toast| {
-            let style = match toast.tone {
-                Tone::Info => t.text(),
-                Tone::Warn => t.text().fg(t.warranty),
-                Tone::Error => t.error(),
-            };
-            (toast.text.clone(), style)
-        })
-        .or_else(|| cx.state.error.clone().map(|e| (e, t.error())));
-    let Some((msg, style)) = toast else {
-        return 0;
+    let data = &cx.state.data;
+    let m = &data.money;
+    let owed = format!("owed {}", text::money(m.outstanding.gross));
+    let chip = if t.no_color() {
+        Span::styled(
+            format!("[{owed}]"),
+            Style::new().add_modifier(Modifier::BOLD),
+        )
+    } else if m.outstanding.gross > 0 {
+        let (fg, bg) = t.chip(OrderStatus::Delivered);
+        Span::styled(
+            format!(" {owed} "),
+            Style::new().fg(fg).bg(bg).add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Span::styled(owed, t.muted())
     };
-    let msg = text::truncate(&msg, width.saturating_sub(2) * 2 / 3);
-    let w = text::width(&msg) + 1;
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![Span::styled(msg, style), Span::raw(" ")]).right_aligned()),
-        area,
+    let month = format!("{} {}", month_name(&data.today), text::money(m.month.gross));
+    let year = format!(
+        "{} {}",
+        data.today.get(..4).unwrap_or("year"),
+        text::money(m.year.gross)
     );
-    w
-}
-
-/// The contextual key hints (section 7.3).
-fn draw_footer(frame: &mut Frame, area: Rect, cx: &RenderCx) {
-    let t = cx.theme;
-    let line = match cx.state.popup {
-        Some(popup::Popup::Progress { .. }) => Line::from(Span::styled(
-            " uploading; keys are ignored until it ends",
-            t.muted(),
-        )),
-        Some(popup::Popup::Busy { .. }) => Line::from(Span::styled(
-            " working; keys are ignored until it ends",
-            t.muted(),
-        )),
-        _ => {
-            let class = WidthClass::of(area.width);
-            let (g1, g2) = help::footer_groups(cx.state, class);
-            let (g1, g2) = help::fit_footer(g1, g2, usize::from(area.width.saturating_sub(2)));
-            let mut line = help::footer_line(cx, &g1, &g2);
-            line.spans.insert(0, Span::raw(" "));
-            // Mouse: each pair is a button for its key.
-            cx.state.hits.hints(area.x, area.y, &line, area.right());
-            line
-        }
-    };
-    frame.render_widget(Paragraph::new(line), area);
+    let currency = format!(" {}", data.currency());
+    let tries: [Vec<String>; 4] = [
+        vec![month.clone(), year.clone() + &currency],
+        vec![month.clone(), year],
+        vec![month],
+        vec![],
+    ];
+    tries
+        .into_iter()
+        .map(|parts| {
+            let mut spans = vec![chip.clone()];
+            if !parts.is_empty() {
+                spans.push(Span::styled(
+                    format!("  {}", parts.join(" \u{b7} ")),
+                    t.muted(),
+                ));
+            }
+            spans.push(Span::raw(" "));
+            Line::from(spans)
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::View;
+    use crate::dock::{Busy, Focus, InputMode, Panel, ResultLine};
+    use crate::popup;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
     use ratatui::Terminal;
+    use std::time::Duration;
 
     fn render(width: u16, height: u16, state: &UiState, icons: bool) -> Buffer {
         render_with(width, height, state, icons, Theme::DARK)
     }
 
     fn render_with(width: u16, height: u16, state: &UiState, icons: bool, theme: Theme) -> Buffer {
+        render_at(width, height, state, icons, theme, Instant::now())
+    }
+
+    fn render_at(
+        width: u16,
+        height: u16,
+        state: &UiState,
+        icons: bool,
+        theme: Theme,
+        now: Instant,
+    ) -> Buffer {
         let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
         let icons = Icons::new(icons);
         term.draw(|f| {
@@ -481,6 +423,7 @@ mod tests {
                     state,
                     theme: &theme,
                     icons: &icons,
+                    now,
                 },
             )
         })
@@ -511,16 +454,67 @@ mod tests {
             .join("\n")
     }
 
+    // Cell column of `needle` in row `y`.
+    fn col_of(buf: &Buffer, y: u16, needle: &str) -> u16 {
+        let r = row(buf, y);
+        let at = r
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} in {r:?}"));
+        crate::text::width(&r[..at]) as u16
+    }
+
+    #[test]
+    fn frame_at_the_four_sizes_of_section_10() {
+        let state = sample();
+        for (w, h) in [(60, 16), (80, 24), (120, 36), (200, 50)] {
+            for theme in Theme::BUILTIN {
+                let buf = render_with(w, h, &state, true, theme.clone());
+                assert_eq!(buf.area, Rect::new(0, 0, w, h));
+                let top = row(&buf, 0);
+                assert!(top.starts_with(" \u{2736} gig  orders"), "{w}x{h}: {top}");
+                assert_eq!(buf[(1, 0)].fg, theme.accent, "the mark is accent");
+                assert!(buf[(3, 0)].modifier.contains(Modifier::BOLD));
+                assert!(row(&buf, 1).trim().is_empty(), "row 1 is blank");
+                // The input box: rounded, 3 rows, 1 cell in from each side.
+                let s = shell(buf.area, &state);
+                let boxed = s.dock.middle;
+                assert_eq!((boxed.height, boxed.bottom()), (3, h - 1), "{w}x{h}");
+                assert_eq!(buf[(1, boxed.y)].symbol(), "\u{256d}");
+                assert_eq!(buf[(w - 2, boxed.y)].symbol(), "\u{256e}");
+                assert_eq!(buf[(1, boxed.y + 2)].symbol(), "\u{2570}");
+                assert_eq!(buf[(1, boxed.y)].fg, theme.border, "unfocused frame");
+                assert_eq!(buf[(0, boxed.y)].symbol(), " ", "1-cell margin");
+                let inside = row(&buf, boxed.y + 1);
+                assert!(inside.contains("\u{276f} / commands"), "{w}x{h}: {inside}");
+                assert_eq!(buf[(3, boxed.y + 1)].fg, theme.dim, "unfocused prompt");
+                // The status line on the last row.
+                let status = row(&buf, h - 1);
+                assert!(status.starts_with("   ? "), "{w}x{h}: {status}");
+                assert!(status.contains("\u{25b8}\u{25b8} orders"), "{status}");
+                assert!(buf[(3, h - 1)].modifier.contains(Modifier::BOLD));
+                // One blank activity row between the body and the box.
+                assert_eq!(s.dock.activity.height, 1);
+                assert!(row(&buf, s.dock.activity.y).trim().is_empty());
+                assert_eq!(s.body.bottom(), s.dock.activity.y);
+                // bg on every cell but the covered half of a wide glyph;
+                // nothing outside the frame.
+                for y in 0..h {
+                    assert!(crate::text::width(&row(&buf, y)) <= usize::from(w));
+                    for x in 0..w {
+                        let covered = x > 0 && crate::text::width(buf[(x - 1, y)].symbol()) > 1;
+                        if !covered {
+                            assert_ne!(buf[(x, y)].bg, ratatui::style::Color::Reset, "{x},{y}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn shell_at_80x24_hides_detail() {
         let state = UiState::default();
         let buf = render(80, 24, &state, false);
-        assert_eq!(buf.area, Rect::new(0, 0, 80, 24));
-        let top = row(&buf, 0);
-        for v in View::ALL {
-            assert!(top.contains(v.title()), "banner lacks {}: {top}", v.title());
-        }
-        assert!(row(&buf, 23).contains("q quit"));
         let text = all(&buf);
         assert!(text.contains("nothing needs you"), "{text}");
         assert!(text.contains("N new order"), "{text}");
@@ -533,20 +527,20 @@ mod tests {
         let state = UiState::default();
         let buf = render(200, 50, &state, true);
         let top = row(&buf, 0);
-        assert!(top.contains("Orders"));
+        assert!(top.contains("orders"));
         assert!(top.contains("owed"));
-        assert!(row(&buf, 49).contains("q quit"));
         let s = shell(buf.area, &state);
         let detail = s.pane.expect("detail pane at 200 columns");
         assert!(detail.x > s.body.x + s.body.width);
         // Beside an empty list the pane is blank.
         assert!(!all(&buf).contains("no order selected"));
-        // Pane layout stays inside the frame.
-        assert!(detail.right() <= 200 && s.footer.bottom() <= 50);
+        // Pane layout stays inside the frame and above the dock.
+        assert!(detail.right() <= 200 && detail.bottom() <= s.dock.activity.y);
+        assert_eq!(s.dock.status.bottom(), 50);
     }
 
     #[test]
-    fn banner_shows_snapshot_money() {
+    fn header_shows_the_money_summary_when_no_tiles_are_drawn() {
         let mut state = UiState::default();
         state.data.money.outstanding.gross = 130000;
         state.data.money.month.gross = 80050;
@@ -555,22 +549,63 @@ mod tests {
         let buf = render(200, 50, &state, true);
         let top = row(&buf, 0);
         assert!(
-            top.ends_with("owed 1,300  \u{b7}  sep 800.50  \u{b7}  2026 12,000 CNY "),
+            top.ends_with(" owed 1,300   Sep 800.50 \u{b7} 2026 12,000 CNY "),
             "{top}"
         );
-        assert!(top.starts_with(" gig   1 Orders   2 Drafts   3 Money   4 History"));
-        // The active tab: bold text with an accent underline.
-        let x = top.find("Orders").unwrap() as u16;
-        let c = &buf[(x, 0)];
-        assert!(c.modifier.contains(Modifier::BOLD | Modifier::UNDERLINED));
-        assert_eq!(c.underline_color, Theme::DARK.accent);
-        // Owed > 0 is bold unpaid; 0 is plain text.
-        let x = top.find("1,300").unwrap() as u16;
-        assert_eq!(buf[(x, 0)].fg, Theme::DARK.unpaid);
+        // The owed chip: unpaid chip colours, bold; the rest muted.
+        let (fg, bg) = Theme::DARK.chip(OrderStatus::Delivered);
+        let x = col_of(&buf, 0, "owed");
+        assert_eq!((buf[(x, 0)].fg, buf[(x, 0)].bg), (fg, bg));
+        assert_eq!(buf[(x - 1, 0)].bg, bg, "padding inside the chip");
+        assert!(buf[(x, 0)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buf[(col_of(&buf, 0, "Sep"), 0)].fg, Theme::DARK.muted);
+        // Nothing owed: no chip, plain muted.
         state.data.money.outstanding.gross = 0;
         let buf = render(200, 50, &state, true);
-        let x = row(&buf, 0).find("owed 0").unwrap() as u16 + 5;
-        assert_eq!(buf[(x, 0)].fg, Theme::DARK.text);
+        let x = col_of(&buf, 0, "owed 0");
+        assert_eq!(buf[(x, 0)].fg, Theme::DARK.muted);
+        assert_eq!(buf[(x, 0)].bg, Theme::DARK.bg);
+        // Money draws its own tiles: the header's right side is empty, until
+        // the tiles collapse (Compact, or under 24 rows).
+        state.view = View::Money;
+        let top = row(&render(120, 36, &state, true), 0);
+        assert_eq!(top.trim_end(), " \u{2736} gig  money");
+        assert!(row(&render(79, 36, &state, true), 0).contains("owed 0"));
+        assert!(row(&render(120, 23, &state, true), 0).contains("owed 0"));
+        // Detail names the slug, Settings itself.
+        let mut d = sample();
+        d.detail_open = true;
+        assert!(row(&render(80, 24, &d, true), 0).starts_with(" \u{2736} gig  tk-denoise"));
+    }
+
+    #[test]
+    fn header_degrades_from_the_right_and_cuts_a_long_slug() {
+        let mut state = sample();
+        state.data.money.outstanding.gross = 123_456_700;
+        state.data.money.month.gross = 234_567_800;
+        state.data.money.year.gross = 987_654_321;
+        state.data.today = "2026-09-29".into();
+        let top = row(&render(80, 24, &state, true), 0);
+        assert!(
+            top.ends_with(" owed 1,234,567   Sep 2,345,678 \u{b7} 2026 9,876,543.21 CNY "),
+            "{top}"
+        );
+        // 60 columns: CNY and the year go first, then the month.
+        let top = row(&render(60, 16, &state, true), 0);
+        assert!(top.starts_with(" \u{2736} gig  orders"), "{top}");
+        assert!(top.ends_with(" owed 1,234,567   Sep 2,345,678 "), "{top}");
+        // A long slug in Detail: the chip alone, and the slug cut with `…`.
+        for r in &mut state.data.orders {
+            if r.order.id == 7 {
+                r.order.slug = "a-very-long-order-slug-for-the-header-row".into();
+            }
+        }
+        state.detail_open = true;
+        let top = row(&render(60, 16, &state, true), 0);
+        assert!(top.ends_with(" owed 1,234,567  "), "{top}");
+        assert!(top.contains("a-very-long-order-slug-for"), "{top}");
+        assert!(top.contains("\u{2026}   owed"), "{top}");
+        assert_eq!(crate::text::width(&top), 60);
     }
 
     #[test]
@@ -582,13 +617,23 @@ mod tests {
             .collect();
         assert_eq!(text, vec!["gig needs 60x16, this is 59x16"]);
         assert!(!all(&render(60, 16, &sample(), true)).contains("gig needs"));
+        let buf = render(60, 15, &sample(), true);
+        assert!(all(&buf).contains("gig needs 60x16, this is 60x15"));
     }
 
     #[test]
     fn width_classes_and_split() {
-        assert_eq!(WidthClass::of(109), WidthClass::Narrow);
-        assert_eq!(WidthClass::of(110), WidthClass::Medium);
-        assert_eq!(WidthClass::of(160), WidthClass::Wide);
+        assert_eq!(WidthClass::of(60), WidthClass::Compact);
+        assert_eq!(WidthClass::of(79), WidthClass::Compact);
+        assert_eq!(WidthClass::of(80), WidthClass::Narrow);
+        assert_eq!(WidthClass::of(99), WidthClass::Narrow);
+        assert_eq!(WidthClass::of(100), WidthClass::Medium);
+        assert_eq!(WidthClass::of(139), WidthClass::Medium);
+        assert_eq!(WidthClass::of(140), WidthClass::Wide);
+        assert!(!tall_enough(23) && tall_enough(24));
+        assert_eq!(BodyClass::of(109), BodyClass::Narrow);
+        assert_eq!(BodyClass::of(110), BodyClass::Medium);
+        assert_eq!(BodyClass::of(160), BodyClass::Wide);
         assert_eq!(split(80), (78, 0));
         assert_eq!(split(110), (55, 51));
         assert_eq!(split(120), (76, 40));
@@ -606,21 +651,39 @@ mod tests {
     }
 
     #[test]
-    fn toasts_show_on_the_message_row() {
+    fn results_show_in_the_activity_line() {
         let mut state = UiState {
-            toast: Some(crate::app::Toast::info("copied go.jczhang.cc/0a1b2c3d")),
+            result: Some(ResultLine::done("copied").with_link("https://go.jczhang.cc/0a1b2c3d")),
             ..UiState::default()
         };
         let buf = render(80, 24, &state, false);
-        assert!(row(&buf, 1).ends_with("copied go.jczhang.cc/0a1b2c3d "));
-        state.toast = Some(crate::app::Toast::warn(
-            "unknown theme \"nrod\", using gig-dark",
-        ));
-        let buf = render(80, 24, &state, false);
-        let r = row(&buf, 1);
-        let x = crate::text::width(&r[..r.find("unknown").unwrap()]) as u16;
-        assert_eq!(buf[(x, 1)].fg, Theme::DARK.warranty);
-        // Any key clears it.
+        let y = shell(buf.area, &state).dock.activity.y;
+        assert_eq!(y, 19, "above the input box");
+        assert_eq!(
+            row(&buf, y),
+            "   \u{25cf} copied go.jczhang.cc/0a1b2c3d".to_string() + &" ".repeat(46)
+        );
+        assert_eq!(buf[(3, y)].fg, Theme::DARK.active, "done bullet");
+        assert_eq!(buf[(5, y)].fg, Theme::DARK.text);
+        let link = &buf[(col_of(&buf, y, "go.jczhang"), y)];
+        assert_eq!(link.fg, Theme::DARK.accent);
+        assert!(link.modifier.contains(Modifier::UNDERLINED));
+        for (r, hue) in [
+            (
+                ResultLine::warning("unknown theme \"nrod\", using gig-dark"),
+                Theme::DARK.warranty,
+            ),
+            (
+                ResultLine::refused("invalid_state: invalid state: x"),
+                Theme::DARK.unpaid,
+            ),
+        ] {
+            state.result = Some(r);
+            let buf = render(80, 24, &state, false);
+            assert_eq!(buf[(3, y)].fg, hue);
+            assert_eq!(buf[(5, y)].fg, Theme::DARK.text, "the words stay text");
+        }
+        // A key does not clear it; 8 seconds do.
         state.handle_key(
             crossterm::event::KeyEvent::new(
                 crossterm::event::KeyCode::Down,
@@ -628,7 +691,68 @@ mod tests {
             ),
             80,
         );
-        assert!(state.toast.is_none());
+        let r = state.result.clone().expect("kept over a key");
+        let at = r.until.unwrap() - crate::dock::RESULT_TTL;
+        assert!(!r.expired(at + Duration::from_millis(7900)));
+        assert!(r.expired(at + crate::dock::RESULT_TTL));
+        // A long result is cut, never wrapped.
+        state.result = Some(ResultLine::refused("x".repeat(200)));
+        let buf = render(80, 24, &state, false);
+        assert!(row(&buf, y).contains('\u{2026}'));
+        assert!(!row(&buf, y + 1).contains('x'));
+    }
+
+    #[test]
+    fn busy_and_a_result_take_two_activity_rows() {
+        let now = Instant::now();
+        let mut state = UiState {
+            busy: Some(Busy {
+                text: "checking the package...".into(),
+                since: now,
+            }),
+            ..UiState::default()
+        };
+        let buf = render_at(80, 24, &state, false, Theme::DARK, now);
+        let s = shell(buf.area, &state);
+        assert_eq!(s.dock.activity.height, 1);
+        let y = s.dock.activity.y;
+        assert_eq!(
+            row(&buf, y).trim_end(),
+            "   \u{280b} checking the package..."
+        );
+        assert_eq!(buf[(3, y)].fg, Theme::DARK.accent);
+        // The spinner turns 10 frames a second.
+        let later = render_at(
+            80,
+            24,
+            &state,
+            false,
+            Theme::DARK,
+            now + Duration::from_millis(250),
+        );
+        assert_eq!(later[(3, y)].symbol(), "\u{2839}");
+        state.result = Some(ResultLine::done("added a note to o7"));
+        let buf = render_at(80, 24, &state, false, Theme::DARK, now);
+        let s = shell(buf.area, &state);
+        assert_eq!(s.dock.activity.height, 2);
+        assert!(row(&buf, s.dock.activity.y).contains("checking the package"));
+        assert!(row(&buf, s.dock.activity.y + 1).contains("\u{25cf} added a note to o7"));
+        assert_eq!(s.body.bottom(), s.dock.activity.y);
+    }
+
+    #[test]
+    fn refresh_errors_show_in_the_activity_line() {
+        let mut state = UiState {
+            error: Some("db: locked".into()),
+            ..UiState::default()
+        };
+        let buf = render(80, 24, &state, false);
+        let y = shell(buf.area, &state).dock.activity.y;
+        assert_eq!(row(&buf, y).trim_end(), "   \u{25cf} db: locked");
+        assert_eq!(buf[(3, y)].fg, Theme::DARK.unpaid);
+        // A newer result shows instead; the error comes back after it.
+        state.result = Some(ResultLine::done("saved tui.icons = false"));
+        assert!(row(&render(80, 24, &state, false), y).contains("saved tui.icons"));
     }
 
     #[test]
@@ -680,106 +804,182 @@ mod tests {
         };
         let buf = render(80, 24, &state, false);
         assert!(row(&buf, 2).contains("no order selected"));
-        assert!(row(&buf, 23).contains("Esc back"));
+        let status = row(&buf, 23);
+        assert!(
+            status.contains("\u{25b8}\u{25b8} detail \u{b7} esc to go back"),
+            "{status}"
+        );
     }
 
     #[test]
-    fn help_popup_lists_keys() {
-        for (w, h) in [(80, 24), (200, 50)] {
+    fn shortcuts_panel_replaces_the_input_box() {
+        for (w, h) in [(60, 16), (80, 24), (120, 36), (200, 50)] {
             let state = UiState {
-                help_open: true,
+                focus: Focus::Panel(Panel::Shortcuts),
                 ..UiState::default()
             };
-            let text = all(&render(w, h, &state, true));
+            let buf = render(w, h, &state, true);
+            let text = all(&buf);
             for s in [
-                "keys",
-                "refresh",
-                "close, clear",
-                "theme picker",
-                "settings",
+                "global",
+                "order",
+                "package",
+                "commands",
+                "filter",
                 "mark sent",
-                "when a package is checked",
                 "theme gig-dark",
-                "\u{256d}\u{2500} keys \u{2500}",
             ] {
                 assert!(text.contains(s), "{w}x{h}: {s}\n{text}");
             }
+            let s = shell(buf.area, &state);
+            assert_eq!(s.dock.middle.height, crate::help::panel_height(&state));
+            assert!(!text.contains("/ commands \u{b7} f filter"), "no input box");
+            assert!(!text.contains('\u{256d}'), "the panel has no frame");
+            // Keys bold `key`, descriptions `muted`, headings bold.
+            let y = s.dock.middle.y;
+            assert_eq!(row(&buf, y).split_whitespace().next(), Some("global"));
+            let k = col_of(&buf, y + 1, "/");
+            assert_eq!(buf[(k, y + 1)].fg, Theme::DARK.key);
+            assert!(buf[(k, y + 1)].modifier.contains(Modifier::BOLD));
+            assert_eq!(
+                buf[(col_of(&buf, y + 1, "commands"), y + 1)].fg,
+                Theme::DARK.muted
+            );
+            // The theme row sits last, the status line stays under it.
+            assert!(row(&buf, s.dock.middle.bottom() - 1).contains("theme gig-dark"));
+            assert!(row(&buf, h - 1).contains("for shortcuts"));
         }
-        // The upload confirm's Tab closes the orders column (scrolled to at 80x24).
-        let state = UiState {
-            help_open: true,
+        // Any key closes it, and does nothing else.
+        let mut state = UiState {
+            focus: Focus::Panel(Panel::Shortcuts),
             ..UiState::default()
         };
-        let text = all(&render(200, 50, &state, true));
-        assert!(
-            text.contains("Tab  uploader   in the upload confirm"),
-            "{text}"
+        let q = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('q'),
+            crossterm::event::KeyModifiers::NONE,
         );
-        // Mockup 17.4: a 4-cell key column; `Enter` reaches into the padding.
+        assert_eq!(state.handle_key(q, 80), crate::app::Outcome::None);
+        assert_eq!(state.focus, Focus::List);
+    }
+
+    #[test]
+    fn filter_mode_types_in_the_input_box_with_a_count() {
+        let mut state = sample();
+        state.focus = Focus::Input(InputMode::Filter);
+        state.filters[0] = "tk-".into();
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let icons = Icons::new(false);
+        term.draw(|f| {
+            draw(
+                f,
+                &RenderCx {
+                    state: &state,
+                    theme: &Theme::DARK,
+                    icons: &icons,
+                    now: Instant::now(),
+                },
+            )
+        })
+        .unwrap();
+        let buf = term.backend().buffer().clone();
+        let y = shell(buf.area, &state).dock.middle.y;
+        let inside = row(&buf, y + 1);
+        assert!(inside.starts_with(" \u{2502} \u{276f} tk-"), "{inside}");
+        assert!(inside.ends_with("1 of 8 \u{2502} "), "{inside}");
+        assert_eq!(buf[(1, y)].fg, Theme::DARK.accent, "focused frame");
+        assert_eq!(buf[(3, y + 1)].fg, Theme::DARK.accent, "focused prompt");
+        assert_eq!(
+            buf[(col_of(&buf, y + 1, "1 of 8"), y + 1)].fg,
+            Theme::DARK.muted
+        );
+        // The real cursor sits after the text.
+        let cur = term.get_cursor_position().unwrap();
+        assert_eq!((cur.x, cur.y), (8, y + 1));
+        // The list is filtered live.
+        assert!(all(&buf).contains("tk-denoise"));
+        assert!(!all(&buf).contains(" o6 "));
+        // Kept after Enter: the box shows it, unfocused, with the count.
+        state.focus = Focus::List;
+        let buf = render(80, 24, &state, false);
+        assert!(row(&buf, y + 1).contains("\u{276f} tk-"));
+        assert!(row(&buf, y + 1).contains("1 of 8"));
+        assert_eq!(buf[(1, y)].fg, Theme::DARK.border);
+        // A long filter keeps its end.
+        state.focus = Focus::Input(InputMode::Filter);
+        state.filters[0] = format!("{}END", "x".repeat(100));
+        assert!(row(&render(80, 24, &state, false), y + 1).contains("END"));
+    }
+
+    #[test]
+    fn command_mode_shows_the_slash() {
         let state = UiState {
-            help_open: true,
+            focus: Focus::Input(InputMode::Command),
+            command: "/pa".into(),
+            ..sample()
+        };
+        let buf = render(80, 24, &state, false);
+        let y = shell(buf.area, &state).dock.middle.y;
+        let inside = row(&buf, y + 1);
+        assert!(inside.starts_with(" \u{2502} \u{276f} /pa "), "{inside}");
+        assert!(!inside.contains(" of "), "no count for a command");
+    }
+
+    #[test]
+    fn status_line_names_view_theme_refresh_and_mouse() {
+        let now = Instant::now();
+        let mut state = UiState {
+            refreshed_at: now.checked_sub(Duration::from_secs(2)),
+            theme_auto: true,
             ..UiState::default()
         };
-        let text = all(&render(120, 36, &state, true));
-        for s in [
-            "\u{2502}  global                orders",
-            "\u{2502}     ?  keys               s  start      when queued or delivered",
-            "\u{2502} Enter  open               e  edit JOB.md",
-        ] {
-            assert!(text.contains(s), "{s}\n{text}");
+        let buf = render_at(120, 36, &state, false, Theme::DARK, now);
+        let status = row(&buf, 35);
+        assert!(
+            status.starts_with("   ? for shortcuts   \u{25b8}\u{25b8} orders \u{b7} tab to switch"),
+            "{status}"
+        );
+        assert!(
+            status.ends_with("gig-dark (auto) \u{b7} refreshed 2s ago   "),
+            "{status}"
+        );
+        assert_eq!(buf[(3, 35)].fg, Theme::DARK.key);
+        assert_eq!(buf[(5, 35)].fg, Theme::DARK.dim);
+        let arrows = col_of(&buf, 35, "\u{25b8}");
+        assert_eq!(buf[(arrows, 35)].fg, Theme::DARK.accent);
+        assert_eq!(buf[(arrows + 3, 35)].fg, Theme::DARK.muted);
+        assert_eq!(buf[(col_of(&buf, 35, "gig-dark"), 35)].fg, Theme::DARK.dim);
+        // Mouse off is said; a pinned theme has no `(auto)`.
+        state.mouse_on = false;
+        state.theme_auto = false;
+        state.view = View::History;
+        let status = row(&render_at(120, 36, &state, false, Theme::DARK, now), 35);
+        assert!(status.contains("\u{25b8}\u{25b8} history"), "{status}");
+        assert!(
+            status.ends_with("gig-dark \u{b7} refreshed 2s ago \u{b7} mouse off   "),
+            "{status}"
+        );
+        // Narrow: parts drop, the halves never meet, mouse off stays.
+        for w in 60..=120 {
+            let status = row(&render_at(w, 24, &state, false, Theme::DARK, now), 23);
+            assert!(status.contains("\u{25b8}\u{25b8} history"), "{w}: {status}");
+            assert!(status.contains("mouse off"), "{w}: {status}");
+            assert!(
+                status.contains("history  ") || status.contains("switch  "),
+                "{w}: {status}"
+            );
         }
-        // Too short for every key: both columns scroll, with markers.
-        let mut state = state;
-        let text = all(&render(60, 16, &state, true));
-        assert!(text.contains("\u{2193} 7 more"), "{text}");
-        assert!(text.contains("\u{2193} 10 more"), "{text}");
-        assert!(!text.contains("above"), "{text}");
-        state.help_scroll.offset = 99;
-        let text = all(&render(60, 16, &state, true));
-        assert!(text.contains("\u{2191} 10 above"), "{text}");
-        assert!(text.contains("PgDn  scroll detail"), "{text}");
-        assert!(!text.contains("more"), "{text}");
-        // Money has 4 rows of keys: its column says 4, not 10.
-        state.view = View::Money;
-        let text = all(&render(60, 16, &state, true));
-        assert!(text.contains("\u{2191} 4 above"), "{text}");
-    }
-
-    #[test]
-    fn filter_input_shows_on_hint_line() {
-        let mut state = UiState::default();
-        state.filters[0].editing = true;
-        state.filters[0].text = "tk-".into();
-        let buf = render(80, 24, &state, false);
-        assert!(
-            row(&buf, 1).starts_with(" / tk-\u{258f}  0 of 0"),
-            "{}",
-            row(&buf, 1)
+        assert_eq!(crate::dock::ago(Duration::from_secs(59)), "59s ago");
+        assert_eq!(crate::dock::ago(Duration::from_secs(61)), "1m ago");
+        assert_eq!(crate::dock::ago(Duration::from_secs(7300)), "2h ago");
+        let at = now;
+        assert_eq!(
+            crate::dock::next_status_change(at, at),
+            at + Duration::from_secs(1)
         );
-        assert_eq!(buf[(1, 1)].fg, Theme::DARK.accent);
-    }
-
-    #[test]
-    fn busy_popup_hint_says_keys_are_ignored() {
-        let state = UiState {
-            popup: Some(popup::Popup::Busy {
-                title: "working".into(),
-                text: "checking the package...".into(),
-            }),
-            ..UiState::default()
-        };
-        let buf = render(80, 24, &state, false);
-        assert!(row(&buf, 23).contains("keys are ignored"));
-    }
-
-    #[test]
-    fn errors_show_on_hint_line() {
-        let state = UiState {
-            error: Some("db: locked".into()),
-            ..UiState::default()
-        };
-        let buf = render(80, 24, &state, false);
-        assert!(row(&buf, 1).ends_with("db: locked "));
+        assert_eq!(
+            crate::dock::next_status_change(at, at + Duration::from_secs(90)),
+            at + Duration::from_secs(120)
+        );
     }
 
     /// Sample orders with a long Chinese title, a JOB.md status on the
@@ -1201,92 +1401,6 @@ mod tests {
         assert!(l2.contains('\u{b7}') && !l2.contains(" - "), "{l2}");
     }
 
-    #[test]
-    fn banner_keeps_owed_when_narrow() {
-        let mut state = UiState::default();
-        state.data.money.outstanding.gross = 123_456_700;
-        state.data.money.month.gross = 234_567_800;
-        state.data.money.year.gross = 987_654_321;
-        state.data.today = "2026-09-29".into();
-        let top = row(&render(80, 24, &state, true), 0);
-        assert!(top.contains("  owed 1,234,567  "), "{top}");
-        assert!(!top.contains("2026"), "{top}");
-        // Mockup 17.2: tabs 2 apart, CNY and the year dropped.
-        let mut state = UiState::default();
-        state.data.today = "2026-09-29".into();
-        state.data.money.outstanding.gross = 160_000;
-        state.data.money.year.gross = 2_955_000;
-        let top = row(&render(80, 24, &state, true), 0);
-        assert_eq!(
-            top,
-            " gig  1 Orders  2 Drafts  3 Money  4 History               owed 1,600  \u{b7}  sep 0 "
-        );
-        // Very narrow: only the active tab keeps its word.
-        state.data.money.outstanding.gross = 12_345_678_900;
-        let top = row(&render(60, 16, &state, true), 0);
-        assert!(top.starts_with(" gig  1 Orders  2  3  4"), "{top}");
-    }
-
-    #[test]
-    fn footer_follows_the_selected_order() {
-        let state = sample();
-        // o7 (tk-denoise, delivered) is selected.
-        let wide = row(&render(200, 50, &state, true), 49);
-        assert!(
-            wide.starts_with(
-                " p paid  y copy link  n note  k score   \u{b7}   / filter  a archived  N new  , settings  ? keys  q quit"
-            ),
-            "{wide}"
-        );
-        // Mockup 17.2: Enter detail first, k score and the optional pairs go.
-        let narrow = row(&render(80, 24, &state, false), 23);
-        assert_eq!(
-            narrow.trim_end(),
-            " Enter detail  p paid  y copy link  n note   \u{b7}   / filter  ? keys  q quit"
-        );
-        // Keys bold, labels muted, the dot dim.
-        let buf = render(80, 24, &state, false);
-        assert!(buf[(1, 23)].modifier.contains(Modifier::BOLD));
-        assert_eq!(buf[(7, 23)].fg, Theme::DARK.muted);
-        // From History, the detail shows the order keys.
-        let hist = UiState {
-            view: View::History,
-            detail_open: true,
-            ..sample()
-        };
-        let line = row(&render(200, 50, &hist, true), 49);
-        assert!(line.starts_with(" Esc back  p paid"), "{line}");
-        // Queued: start, price, note, cancel.
-        let mut q = sample();
-        q.selected = Some(1);
-        let line = row(&render(200, 50, &q, true), 49);
-        assert!(
-            line.starts_with(" s start  $ price  n note  x cancel"),
-            "{line}"
-        );
-        // Money names its own keys.
-        let mut m = sample();
-        m.view = View::Money;
-        let line = row(&render(120, 36, &m, true), 35);
-        assert!(
-            line.contains("1-4 views  T theme  , settings  ? keys  q quit"),
-            "{line}"
-        );
-        // Long filter text keeps its end and the cursor.
-        let mut f = UiState::default();
-        f.filters[0].editing = true;
-        f.filters[0].text = format!("{}END", "x".repeat(100));
-        assert!(row(&render(80, 24, &f, false), 1).contains("END\u{258f}"));
-        // A long refresh error is cut and the keys stay.
-        let e = UiState {
-            error: Some(format!("db: {}", "locked ".repeat(30))),
-            ..UiState::default()
-        };
-        let buf = render(80, 24, &e, false);
-        assert!(row(&buf, 1).contains('\u{2026}'));
-        assert!(row(&buf, 23).contains("? keys"));
-    }
-
     /// Money with the months of mockup 17.3: Apr to Jul paid, Sep (the
     /// current month) zero.
     fn money_state() -> UiState {
@@ -1413,7 +1527,8 @@ mod tests {
     #[test]
     fn money_chart_rows_and_months_at_every_size() {
         let state = money_state();
-        for (w, h, plot) in [(80, 24, 6u16), (120, 36, 10), (200, 50, 10)] {
+        // 80x24 gives the dock's rows back from the plot (views/money.rs).
+        for (w, h, plot) in [(80, 24, 2u16), (80, 30, 6), (120, 36, 10), (200, 50, 10)] {
             let buf = render(w, h, &state, true);
             let rows: Vec<String> = (0..h).map(|y| row(&buf, y)).collect();
             let months = rows.iter().position(|r| r.contains("Nov")).unwrap();
@@ -1443,7 +1558,9 @@ mod tests {
         let buf = render(120, 36, &empty, true);
         let text = all(&buf);
         assert!(text.contains("no payments in the last 12 months"));
-        assert!(!text.contains('\u{2500}'), "{text}");
+        let body = shell(buf.area, &empty).body;
+        let chart: String = (body.y..body.bottom()).map(|y| row(&buf, y)).collect();
+        assert!(!chart.contains('\u{2500}'), "{text}");
         // The current month's footprint is `bar_now`, the rest `dim`.
         let (y, base) = line_of(&text, "\u{2508}").unwrap();
         let fgs: Vec<_> = (0..buf.area.width)
@@ -1488,13 +1605,13 @@ mod tests {
         let text = all(&render(120, 36, &state, false));
         let (_, l) = line_of(&text, "owed-19").expect("selected row in view");
         assert!(l.starts_with(" \u{258e}"), "{l}");
-        // `/` does nothing in Money.
-        let slash = crossterm::event::KeyEvent::new(
-            crossterm::event::KeyCode::Char('/'),
+        // `f` does nothing in Money.
+        let f = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('f'),
             crossterm::event::KeyModifiers::NONE,
         );
-        state.handle_key(slash, 80);
-        assert!(!state.filter().editing);
+        state.handle_key(f, 80);
+        assert_eq!(state.focus, Focus::List);
     }
 
     fn new_order_popup(error: bool) -> popup::Popup {
@@ -1581,6 +1698,7 @@ mod tests {
                     state: &state,
                     theme: &theme,
                     icons: &icons,
+                    now: Instant::now(),
                 },
             )
         })
@@ -1677,6 +1795,7 @@ mod tests {
                             state: &state,
                             theme: &theme,
                             icons: &icons,
+                            now: Instant::now(),
                         },
                     )
                 })
@@ -1725,11 +1844,34 @@ mod tests {
             ..base.clone()
         });
         states.push(UiState {
-            help_open: true,
+            focus: Focus::Panel(Panel::Shortcuts),
+            ..base.clone()
+        });
+        states.push(UiState {
+            focus: Focus::Input(InputMode::Filter),
+            filters: ["o".into(), String::new(), String::new(), String::new()],
+            ..base.clone()
+        });
+        states.push(UiState {
+            focus: Focus::Input(InputMode::Command),
+            command: "/paid".into(),
+            ..base.clone()
+        });
+        states.push(UiState {
+            result: Some(ResultLine::refused("x".repeat(300)).with_link("https://go.x/y")),
+            busy: Some(Busy {
+                text: "checking the package...".into(),
+                since: Instant::now(),
+            }),
+            error: Some("db: locked".into()),
             ..base.clone()
         });
         states.push(UiState {
             popup: Some(new_order_popup(true)),
+            ..base.clone()
+        });
+        states.push(UiState {
+            settings: Some(settings_state().settings.unwrap()),
             ..base.clone()
         });
         states.push(UiState {
@@ -1757,6 +1899,12 @@ mod tests {
                         for y in 0..h {
                             assert!(crate::text::width(&row(&buf, y)) <= usize::from(w));
                         }
+                        // The key texts: the header, and the status line
+                        // unless a popup scrims and covers it.
+                        assert!(row(&buf, 0).contains("gig"), "{w}x{h}");
+                        if st.popup.is_none() {
+                            assert!(row(&buf, h - 1).contains("\u{25b8}\u{25b8}"), "{w}x{h}");
+                        }
                     }
                 }
             }
@@ -1767,13 +1915,13 @@ mod tests {
     fn toggle_and_filter_change_the_rows() {
         let mut state = sample();
         state.show_closed = true;
-        let text = all(&render(80, 24, &state, false));
+        let text = all(&render(80, 30, &state, false));
         assert!(line_of(&text, " o8 ").is_some(), "archived shown with a");
-        state.filters[0].text = "denoise".into();
+        state.filters[0] = "denoise".into();
         let text = all(&render(80, 24, &state, false));
         assert!(line_of(&text, "tk-denoise").is_some());
         assert!(line_of(&text, " o6 ").is_none());
-        state.filters[0].text = "nothing-matches".into();
+        state.filters[0] = "nothing-matches".into();
         let text = all(&render(80, 24, &state, false));
         assert!(text.contains("no order matches the filter"));
     }
@@ -1852,18 +2000,19 @@ mod tests {
     }
 
     #[test]
-    fn settings_overlay_at_80x24_and_160x45() {
+    fn settings_overlay_at_80x28_and_160x49() {
         let state = settings_state();
-        for (w, h) in [(80u16, 24u16), (160, 45)] {
+        // The 2026-09-29 sizes plus the four rows the dock took.
+        for (w, h) in [(80u16, 28u16), (160, 49)] {
             let buf = render(w, h, &state, true);
             let text = all(&buf);
             if std::env::var_os("GIG_PRINT").is_some() {
                 println!("{text}");
             }
             // Every schema row that fits: key path, value and help. At
-            // 80x24 the General rows are below the fold.
+            // 80x28 the General rows are below the fold.
             let fits = |e: &&gig_core::config::schema::Entry| {
-                h >= 45 || e.section == gig_core::config::schema::SECTION_DASHBOARD
+                h >= 49 || e.section == gig_core::config::schema::SECTION_DASHBOARD
             };
             for e in gig_core::config::schema::ENTRIES.iter().filter(fits) {
                 assert!(text.contains(e.key), "{w}x{h}: {}\n{text}", e.key);
@@ -1883,16 +2032,20 @@ mod tests {
             ] {
                 assert!(text.contains(s), "{w}x{h}: {s}\n{text}");
             }
-            if h >= 45 {
+            if h >= 49 {
                 assert!(text.contains("0.6") && text.contains("CNY"), "{text}");
             } else {
                 assert!(text.contains("\u{2193} 5 more"), "{text}");
             }
-            // The orders list is hidden; the footer names the row's keys.
+            // The orders list is hidden; the input box names the row's keys.
             assert!(!text.contains("tk-denoise"), "{text}");
-            let footer = row(&buf, h - 1);
-            assert!(footer.contains("+ - step  Enter type"), "{footer}");
-            assert!(footer.contains("Esc close"), "{footer}");
+            let boxed = row(&buf, h - 3);
+            assert!(
+                boxed.contains(
+                    "\u{276f} + - step \u{b7} enter type \u{b7} esc close \u{b7} ? shortcuts"
+                ),
+                "{boxed}"
+            );
             for y in 0..h {
                 assert!(crate::text::width(&row(&buf, y)) <= usize::from(w));
             }
@@ -1910,7 +2063,9 @@ mod tests {
         let text = all(&render(80, 24, &state, true));
         let (_, l) = line_of(&text, "tui.refresh_seconds").unwrap();
         assert!(l.trim_end().ends_with("61"), "{l}");
-        assert!(row(&render(80, 24, &state, true), 23).contains("Enter save"));
+        let boxed = row(&render(80, 24, &state, true), 21);
+        assert!(boxed.contains("enter save \u{b7} esc cancel"), "{boxed}");
+        assert!(!boxed.contains("shortcuts"), "`?` types while editing");
     }
 
     #[test]
@@ -2021,17 +2176,16 @@ mod tests {
     }
 
     #[test]
-    fn a_toast_keeps_its_colour_over_a_popup() {
+    fn a_result_keeps_its_colour_over_a_popup() {
         let mut state = picker_state("gig-dark");
-        state.toast = Some(crate::app::Toast::warn(
+        state.result = Some(ResultLine::warning(
             "c copies a built-in; mocha-soft is a theme file already",
         ));
         let buf = render(120, 36, &state, true);
-        let text = all(&buf);
-        let (y, l) = line_of(&text, "c copies a built-in").unwrap();
-        assert_eq!(y, 1, "{l}");
-        let x = l.find("c copies").map(|b| l[..b].chars().count()).unwrap() as u16;
-        assert_eq!(buf[(x, 1)].fg, Theme::DARK.warranty);
+        let y = shell(buf.area, &state).dock.activity.y;
+        let x = col_of(&buf, y, "c copies");
+        assert_eq!(buf[(x - 2, y)].fg, Theme::DARK.warranty, "bullet");
+        assert_eq!(buf[(x, y)].fg, Theme::DARK.text, "not scrimmed");
     }
 
     fn picker_state(current: &str) -> UiState {

@@ -75,7 +75,7 @@ pub fn render(frame: &mut Frame, area: Rect, cx: &RenderCx) {
             height: area.height.saturating_sub(2),
             ..area
         };
-        let msg: &[&str] = if cx.state.filter().text.is_empty() {
+        let msg: &[&str] = if cx.state.filter().is_empty() {
             &["no open drafts", "N new draft"]
         } else {
             &["no draft matches the filter", "Esc clears it"]
@@ -108,12 +108,7 @@ pub fn render(frame: &mut Frame, area: Rect, cx: &RenderCx) {
         } else {
             t.text()
         };
-        spans.extend(highlighted(
-            &dr.slug,
-            SLUG,
-            &cx.state.filter().text,
-            slug_style,
-        ));
+        spans.extend(highlighted(&dr.slug, SLUG, cx.state.filter(), slug_style));
         spans.push(gap(GAP));
         spans.push(match calendar_days(&dr.created_at, today) {
             Some(n) => cell_right(&format!("{n}d"), AGE, m),

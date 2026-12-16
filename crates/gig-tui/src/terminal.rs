@@ -3,9 +3,9 @@
 //!
 //! The hook is process-wide, but only a panic on the thread that owns the
 //! terminal restores it. A panic on the upload worker is caught by the join
-//! and shown in a popup while the TUI keeps running, so the hook must leave
-//! the terminal alone there; it records the message instead of printing it
-//! over the alternate screen (`take_worker_panic`).
+//! and shown in the activity line while the TUI keeps running, so the hook
+//! must leave the terminal alone there; it records the message instead of
+//! printing it over the alternate screen (`take_worker_panic`).
 //!
 //! Mouse capture (TUI-SPEC 8.2) is on while the dashboard owns the terminal
 //! and `tui.mouse` (or `M`) says so. Every way out (quit, error, panic,

@@ -1,0 +1,584 @@
+// Snapshot artifact (TUI-SPEC section 10, TUI-DESIGN section 15): a fixture
+// database built through gig-core in a temporary gig home, drawn at 80x24
+// and 120x36 in gig-dark and gig-light for every view and dock state, and
+// written as SVG to target/tui-shots/<view>-<state>-<theme>-<W>x<H>.svg.
+// `rsvg-convert -z 1.5 in.svg -o out.png` turns them into the PNGs that go
+// into pull requests.
+
+use gig_core::config::{Config, Paths};
+use gig_core::db;
+use gig_core::models::{Channel, OrderStatus, PackageKind, PackageStatus, ProjectType};
+use gig_core::repo::{events, orders as repo_orders, packages};
+use gig_core::services::{drafts, orders, Ctx};
+use gig_tui::app::{UiState, View};
+use gig_tui::data::Snapshot;
+use gig_tui::dock::{Busy, Focus, InputMode, Panel, ResultLine};
+use gig_tui::icons::Icons;
+use gig_tui::text::width;
+use gig_tui::theme::Theme;
+use gig_tui::ui::{self, RenderCx};
+use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
+use ratatui::style::{Color, Modifier};
+use ratatui::Terminal;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+
+const TODAY: &str = "2026-12-16";
+
+const SIZES: [(u16, u16); 2] = [(80, 24), (120, 36)];
+
+fn test_ctx(root: &Path) -> Ctx {
+    let paths = Paths::under_root(root);
+    paths.ensure_dirs().unwrap();
+    let mut config = Config::default();
+    config.general.dev_root = root.join("dev");
+    config.general.archive_root = root.join("archive");
+    config.general.templates_dir = root.join("templates");
+    std::fs::create_dir_all(&config.general.dev_root).unwrap();
+    std::fs::create_dir_all(&config.general.templates_dir).unwrap();
+    std::fs::write(
+        config.general.templates_dir.join("NOTES.md.j2"),
+        "# {{ slug }}\n\nmaterial: {{ material_path }}\n",
+    )
+    .unwrap();
+    let conn = db::open(&paths.db_file).unwrap();
+    Ctx {
+        paths,
+        config,
+        conn,
+    }
+}
+
+struct Spec {
+    slug: &'static str,
+    title: &'static str,
+    kind: ProjectType,
+    price: i64,
+    platform: &'static str,
+    status: OrderStatus,
+    // (column, value) pairs that date the order's lifecycle.
+    dates: &'static [(&'static str, &'static str)],
+}
+
+const ORDERS: &[Spec] = &[
+    Spec {
+        slug: "lake-sediment-paper-opt",
+        title: "南方水库底泥重金属预测模型优化与《环境科学学报》矢量图修订",
+        kind: ProjectType::ResearchWriting,
+        price: 160_000,
+        platform: "xianyu",
+        status: OrderStatus::Delivered,
+        dates: &[
+            ("created_at", "2026-11-28T09:00:00Z"),
+            ("started_at", "2026-11-29T09:00:00Z"),
+            ("delivered_at", "2026-12-16T05:38:00Z"),
+        ],
+    },
+    Spec {
+        slug: "volleyball-spike-gui",
+        title: "3D CNN 排球扣杀动作识别图形程序",
+        kind: ProjectType::CvMl,
+        price: 100_000,
+        platform: "xianyu",
+        status: OrderStatus::Delivered,
+        dates: &[
+            ("created_at", "2026-11-02T09:00:00Z"),
+            ("started_at", "2026-11-03T09:00:00Z"),
+            ("delivered_at", "2026-11-20T09:00:00Z"),
+        ],
+    },
+    Spec {
+        slug: "ftir-polymer-analysis",
+        title: "高分子薄膜 FTIR 光谱分析与图表改版",
+        kind: ProjectType::DataProcessing,
+        price: 120_000,
+        platform: "xianyu",
+        status: OrderStatus::Paid,
+        dates: &[
+            ("created_at", "2026-11-10T09:00:00Z"),
+            ("started_at", "2026-11-11T09:00:00Z"),
+            ("delivered_at", "2026-11-26T09:00:00Z"),
+            ("paid_at", "2026-12-01"),
+            ("received_at", "2026-12-03"),
+            ("warranty_until", "2026-12-31"),
+        ],
+    },
+    Spec {
+        slug: "music-education-review-paper",
+        title: "音乐教育方向核心期刊综述论文",
+        kind: ProjectType::ResearchWriting,
+        price: 1_300_000,
+        platform: "xianyu",
+        status: OrderStatus::InProgress,
+        dates: &[
+            ("created_at", "2026-10-01T09:00:00Z"),
+            ("started_at", "2026-10-03T09:00:00Z"),
+        ],
+    },
+    Spec {
+        slug: "pump-full-hydraulics",
+        title: "PUMP 后续单：完整版分段水力与模型整合",
+        kind: ProjectType::Tool,
+        price: 600_000,
+        platform: "xianyu",
+        status: OrderStatus::InProgress,
+        dates: &[
+            ("created_at", "2026-12-07T09:00:00Z"),
+            ("started_at", "2026-12-08T09:00:00Z"),
+        ],
+    },
+    Spec {
+        slug: "kb-png-compress",
+        title: "KB PNG 素材图纵向压缩工具",
+        kind: ProjectType::Tool,
+        price: 80_000,
+        platform: "xianyu",
+        status: OrderStatus::Queued,
+        dates: &[("created_at", "2026-12-14T09:00:00Z")],
+    },
+    Spec {
+        slug: "invoice-ocr-batch",
+        title: "发票识别与报销单批量整理",
+        kind: ProjectType::CvMl,
+        price: 450_000,
+        platform: "xianyu",
+        status: OrderStatus::Archived,
+        dates: &[
+            ("created_at", "2026-06-01T09:00:00Z"),
+            ("started_at", "2026-06-02T09:00:00Z"),
+            ("delivered_at", "2026-06-20T09:00:00Z"),
+            ("paid_at", "2026-06-24"),
+            ("received_at", "2026-06-24"),
+            ("warranty_until", "2026-07-24"),
+            ("archived_at", "2026-08-01T09:00:00Z"),
+        ],
+    },
+    Spec {
+        slug: "thesis-figures-redraw",
+        title: "硕士论文插图重绘 (32 幅)",
+        kind: ProjectType::Custom,
+        price: 1_000_000,
+        platform: "taobao",
+        status: OrderStatus::Archived,
+        dates: &[
+            ("created_at", "2026-03-20T09:00:00Z"),
+            ("started_at", "2026-03-21T09:00:00Z"),
+            ("delivered_at", "2026-04-10T09:00:00Z"),
+            ("paid_at", "2026-04-12"),
+            ("received_at", "2026-04-12"),
+            ("warranty_until", "2026-05-12"),
+            ("archived_at", "2026-05-20T09:00:00Z"),
+        ],
+    },
+    Spec {
+        slug: "lidar-ground-filter",
+        title: "LiDAR point cloud ground filtering script",
+        kind: ProjectType::Tool,
+        price: 310_000,
+        platform: "xianyu",
+        status: OrderStatus::Archived,
+        dates: &[
+            ("created_at", "2026-04-28T09:00:00Z"),
+            ("started_at", "2026-04-29T09:00:00Z"),
+            ("delivered_at", "2026-05-15T09:00:00Z"),
+            ("paid_at", "2026-05-18"),
+            ("received_at", "2026-05-18"),
+            ("warranty_until", "2026-06-18"),
+            ("archived_at", "2026-06-25T09:00:00Z"),
+        ],
+    },
+    Spec {
+        slug: "stock-crawler",
+        title: "股票数据爬虫",
+        kind: ProjectType::DataProcessing,
+        price: 50_000,
+        platform: "xianyu",
+        status: OrderStatus::Cancelled,
+        dates: &[
+            ("created_at", "2026-09-01T09:00:00Z"),
+            ("cancelled_at", "2026-09-03T09:00:00Z"),
+        ],
+    },
+];
+
+fn fixture(root: &Path) -> Ctx {
+    let ctx = test_ctx(root);
+    for o in ORDERS {
+        let created = orders::new(
+            &ctx,
+            &orders::NewOrderInput {
+                slug: o.slug,
+                title: o.title,
+                price_minor: Some(o.price),
+                currency: None,
+                cut_ratio: None,
+                project_type: o.kind,
+                material_path: None,
+                platform: Some(o.platform),
+                external_id: None,
+                client_words: None,
+                from_draft: false,
+                adopt: false,
+                adopt_status: None,
+                no_scaffold: true,
+            },
+        )
+        .unwrap();
+        let id = created.order.id;
+        repo_orders::set_status(&ctx.conn, id, o.status).unwrap();
+        for (col, value) in o.dates {
+            repo_orders::set_text(&ctx.conn, id, col, Some(value)).unwrap();
+        }
+    }
+    let id = |slug: &str| repo_orders::resolve(&ctx.conn, slug).unwrap().id;
+    let soil = id("lake-sediment-paper-opt");
+    packages::upsert(
+        &ctx.conn,
+        &packages::NewPackage {
+            order_id: soil,
+            package_id: "lake-sediment-paper-opt-v1.0.0",
+            kind: PackageKind::Full,
+            dir: "",
+            manifest_path: "",
+            zip_path: "",
+            zip_sha256: None,
+            file_count: Some(86),
+            status: PackageStatus::Sent,
+            checked_at: Some("2026-12-16T05:20:00Z"),
+            sent_at: Some("2026-12-16T05:38:00Z"),
+            channel: Some(Channel::Pan),
+            uploader: Some("baidupcs"),
+            remote_url: Some("https://pan.baidu.com/s/1AbCdEfGhIjKlMnOpQr_xYQ?pwd=x7k2"),
+            short_url: None,
+            expires_at: None,
+            created_at: "2026-12-16T05:20:00Z",
+        },
+    )
+    .unwrap();
+    let sers = id("ftir-polymer-analysis");
+    packages::upsert(
+        &ctx.conn,
+        &packages::NewPackage {
+            order_id: sers,
+            package_id: "ftir-polymer-analysis-delivery-2026-11-26",
+            kind: PackageKind::Full,
+            dir: "",
+            manifest_path: "",
+            zip_path: "",
+            zip_sha256: None,
+            file_count: Some(12),
+            status: PackageStatus::Sent,
+            checked_at: Some("2026-11-26T08:00:00Z"),
+            sent_at: Some("2026-11-26T09:00:00Z"),
+            channel: Some(Channel::Oss),
+            uploader: Some("s3:r2"),
+            remote_url: Some("https://r2.example.com/sers.zip"),
+            short_url: Some("https://go.jczhang.cc/0a1b2c3d"),
+            expires_at: None,
+            created_at: "2026-11-26T08:00:00Z",
+        },
+    )
+    .unwrap();
+    events::insert(
+        &ctx.conn,
+        soil,
+        "preview_sent",
+        None,
+        "2026-12-14T10:00:00Z",
+    )
+    .unwrap();
+    for (slug, at, text) in [
+        (
+            "lake-sediment-paper-opt",
+            "2026-12-16T05:40:00Z",
+            "客户确认收到预览, 等待最终确认",
+        ),
+        (
+            "pump-full-hydraulics",
+            "2026-12-15T11:00:00Z",
+            "分段水力参数表已对齐 v2 模型",
+        ),
+        (
+            "music-education-review-paper",
+            "2026-12-01T12:00:00Z",
+            "asked whether the journal accepts English abstracts",
+        ),
+    ] {
+        repo_orders::append_note(&ctx.conn, id(slug), at, text).unwrap();
+    }
+    let draft = drafts::new(
+        &ctx,
+        "pcb-defect-yolo",
+        Some("PCB 缺陷检测 YOLO 模型训练与部署"),
+        Some("/mnt/materials/pcb"),
+        Some(ProjectType::CvMl),
+    )
+    .unwrap();
+    ctx.conn
+        .execute(
+            "UPDATE drafts SET created_at = ?1 WHERE id = ?2",
+            ["2026-12-12T09:00:00Z", &draft.draft.id.to_string()],
+        )
+        .unwrap();
+    ctx
+}
+
+fn base_state(ctx: &Ctx, now: Instant) -> UiState {
+    UiState {
+        data: Snapshot::load_at(ctx, TODAY).unwrap(),
+        refreshed_at: now.checked_sub(Duration::from_secs(2)),
+        theme_auto: true,
+        ..UiState::default()
+    }
+}
+
+// Every view and dock state the frame of issue 02 draws.
+fn states(base: &UiState) -> Vec<(&'static str, &'static str, UiState)> {
+    let mut out = Vec::new();
+    for (name, view) in [
+        ("orders", View::Orders),
+        ("drafts", View::Drafts),
+        ("money", View::Money),
+        ("history", View::History),
+    ] {
+        out.push((
+            name,
+            "normal",
+            UiState {
+                view,
+                ..base.clone()
+            },
+        ));
+    }
+    out.push((
+        "detail",
+        "normal",
+        UiState {
+            detail_open: true,
+            ..base.clone()
+        },
+    ));
+    let mut settings = base.clone();
+    let file = Config::default();
+    settings.settings = Some(gig_tui::settings::Settings::new(
+        Ok(file.clone()),
+        &file,
+        Path::new("/home/jc/.config/gig/config.toml"),
+    ));
+    out.push(("settings", "normal", settings));
+    let mut filter = base.clone();
+    filter.focus = Focus::Input(InputMode::Filter);
+    filter.filters[0] = "pa".into();
+    out.push(("orders", "filter", filter));
+    let mut command = base.clone();
+    command.focus = Focus::Input(InputMode::Command);
+    command.command = "/pa".into();
+    out.push(("orders", "command", command));
+    let mut shortcuts = base.clone();
+    shortcuts.focus = Focus::Panel(Panel::Shortcuts);
+    out.push(("orders", "shortcuts", shortcuts));
+    let mut done = base.clone();
+    done.result = Some(ResultLine::done("copied").with_link("https://go.jczhang.cc/0a1b2c3d"));
+    out.push(("orders", "done", done));
+    let mut refused = base.clone();
+    refused.result = Some(ResultLine::refused(
+        "invalid_state: invalid state: paid needs delivered, order is queued",
+    ));
+    out.push(("orders", "refused", refused));
+    let mut warning = base.clone();
+    warning.result = Some(ResultLine::warning(
+        "[tui] light is ignored: theme = \"auto\" follows the terminal, theme_light names its light theme",
+    ));
+    out.push(("orders", "warning", warning));
+    let mut busy = base.clone();
+    busy.busy = Some(Busy {
+        text: "checking the package...".into(),
+        since: Instant::now(),
+    });
+    busy.result = Some(ResultLine::done("added a note to lake-sediment-paper-opt"));
+    out.push(("orders", "busy", busy));
+    out
+}
+
+fn render(state: &UiState, theme: &Theme, w: u16, h: u16, now: Instant) -> Buffer {
+    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+    let icons = Icons::new(true);
+    term.draw(|f| {
+        ui::draw(
+            f,
+            &RenderCx {
+                state,
+                theme,
+                icons: &icons,
+                now,
+            },
+        )
+    })
+    .unwrap();
+    term.backend().buffer().clone()
+}
+
+fn hex(c: Color, fallback: Color) -> String {
+    match c {
+        Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+        _ => match fallback {
+            Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+            _ => "#000000".into(),
+        },
+    }
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+const CELL_W: f32 = 9.0;
+const CELL_H: f32 = 19.0;
+const BASELINE: f32 = 14.5;
+
+fn to_svg(buf: &Buffer, theme: &Theme) -> String {
+    let a = buf.area;
+    let page = hex(theme.bg, theme.bg);
+    let mut out = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='{}' height='{}' font-family=\"JetBrainsMono Nerd Font Mono, LXGW WenKai Mono, monospace\" font-size='15'>\n<rect width='100%' height='100%' fill='{page}'/>\n",
+        f32::from(a.width) * CELL_W,
+        f32::from(a.height) * CELL_H,
+    );
+    let mut texts = String::new();
+    for y in 0..a.height {
+        let mut x = 0;
+        while x < a.width {
+            let c = &buf[(x, y)];
+            let sym = c.symbol();
+            let cells = width(sym).max(1) as u16;
+            let (px, py) = (f32::from(x) * CELL_W, f32::from(y) * CELL_H);
+            let bg = hex(c.bg, theme.bg);
+            if bg != page {
+                out.push_str(&format!(
+                    "<rect x='{px}' y='{py}' width='{}' height='{}' fill='{bg}'/>\n",
+                    f32::from(cells) * CELL_W + 0.5,
+                    CELL_H + 0.5,
+                ));
+            }
+            if !sym.trim().is_empty() {
+                let fg = hex(c.fg, theme.text);
+                let box_glyph = matches!(sym.chars().next(), Some('\u{2500}'..='\u{259f}'));
+                if box_glyph {
+                    // Lines stretched to the cell, so frames join.
+                    texts.push_str(&draw_box(sym, px, py, &fg));
+                } else {
+                    let mut attrs = format!("fill='{fg}'");
+                    if c.modifier.contains(Modifier::BOLD) {
+                        attrs.push_str(" font-weight='bold'");
+                    }
+                    if c.modifier.contains(Modifier::UNDERLINED) {
+                        attrs.push_str(" text-decoration='underline'");
+                    }
+                    texts.push_str(&format!(
+                        "<text x='{px}' y='{}' {attrs}>{}</text>\n",
+                        py + BASELINE,
+                        esc(sym)
+                    ));
+                }
+            }
+            x += cells;
+        }
+    }
+    out.push_str(&texts);
+    out.push_str("</svg>\n");
+    out
+}
+
+fn draw_box(sym: &str, x: f32, y: f32, col: &str) -> String {
+    let (cw, ch) = (CELL_W, CELL_H);
+    let (mx, my) = (x + cw / 2.0, y + ch / 2.0);
+    let line = |x1: f32, y1: f32, x2: f32, y2: f32| {
+        format!(
+            "<line x1='{x1}' y1='{y1}' x2='{x2}' y2='{y2}' stroke='{col}' stroke-width='1.2'/>\n"
+        )
+    };
+    let arc =
+        |d: String| format!("<path d='{d}' fill='none' stroke='{col}' stroke-width='1.2'/>\n");
+    let r = cw / 2.0;
+    match sym {
+        "\u{2500}" => line(x, my, x + cw, my),
+        "\u{2502}" => line(mx, y, mx, y + ch),
+        "\u{2514}" => format!("{}{}", line(mx, y, mx, my), line(mx, my, x + cw, my)),
+        "\u{256d}" => arc(format!(
+            "M {} {my} A {r} {r} 0 0 0 {mx} {} L {mx} {}",
+            x + cw,
+            my + r,
+            y + ch
+        )),
+        "\u{256e}" => arc(format!(
+            "M {x} {my} A {r} {r} 0 0 1 {mx} {} L {mx} {}",
+            my + r,
+            y + ch
+        )),
+        "\u{2570}" => arc(format!(
+            "M {mx} {y} L {mx} {} A {r} {r} 0 0 0 {} {my}",
+            my - r,
+            x + cw
+        )),
+        "\u{256f}" => arc(format!(
+            "M {mx} {y} L {mx} {} A {r} {r} 0 0 1 {x} {my}",
+            my - r
+        )),
+        "\u{258c}" => format!(
+            "<rect x='{x}' y='{y}' width='{}' height='{}' fill='{col}'/>\n",
+            cw * 0.5,
+            ch + 0.5
+        ),
+        "\u{258e}" => format!(
+            "<rect x='{x}' y='{y}' width='{}' height='{}' fill='{col}'/>\n",
+            cw * 0.25,
+            ch + 0.5
+        ),
+        _ => format!(
+            "<text x='{x}' y='{}' fill='{col}'>{}</text>\n",
+            y + BASELINE,
+            esc(sym)
+        ),
+    }
+}
+
+fn shots_dir() -> PathBuf {
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+    target.join("tui-shots")
+}
+
+#[test]
+fn shots_of_every_view_and_dock_state() {
+    let dir = TempDir::new().unwrap();
+    let ctx = fixture(dir.path());
+    let now = Instant::now();
+    let base = base_state(&ctx, now);
+    assert!(
+        base.data.orders.len() == ORDERS.len() && base.data.open_drafts().count() == 1,
+        "fixture loaded"
+    );
+    let out = shots_dir();
+    std::fs::create_dir_all(&out).unwrap();
+    let mut written = 0;
+    for (view, state_name, state) in states(&base) {
+        for theme in [Theme::GIG_DARK, Theme::GIG_LIGHT] {
+            for (w, h) in SIZES {
+                let buf = render(&state, &theme, w, h, now);
+                let header: String = (0..w).map(|x| buf[(x, 0)].symbol()).collect();
+                assert!(header.contains("gig"), "{view}-{state_name}: {header}");
+                let svg = to_svg(&buf, &theme);
+                let path = out.join(format!("{view}-{state_name}-{}-{w}x{h}.svg", theme.name));
+                std::fs::write(&path, svg).unwrap();
+                written += 1;
+            }
+        }
+    }
+    assert_eq!(written, states(&base).len() * 2 * SIZES.len());
+}

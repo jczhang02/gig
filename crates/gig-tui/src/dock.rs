@@ -1,0 +1,461 @@
+// The bottom dock of TUI-SPEC section 2 and TUI-DESIGN section 13: the
+// activity line, then the input box or one docked panel, then the status
+// line. Nothing here floats over the body; the body gets what the dock
+// leaves.
+
+use crate::app::{UiState, View};
+use crate::mouse::Target;
+use crate::text;
+use crate::ui::RenderCx;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::{Position, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Paragraph};
+use ratatui::Frame;
+use std::time::{Duration, Instant};
+
+pub const RESULT_TTL: Duration = Duration::from_secs(8);
+
+pub const INPUT_ROWS: u16 = 3;
+
+// Dock text starts where the input box's text starts: margin, frame,
+// padding.
+pub const TEXT_X: u16 = 3;
+
+pub const PLACEHOLDER: &str = "/ commands \u{b7} f filter \u{b7} ? shortcuts";
+
+const SPINNER: [&str; 10] = [
+    "\u{280b}", "\u{2819}", "\u{2839}", "\u{2838}", "\u{283c}", "\u{2834}", "\u{2826}", "\u{2827}",
+    "\u{2807}", "\u{280f}",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    List,
+    Input(InputMode),
+    Panel(Panel),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputMode {
+    Filter,
+    Command,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Panel {
+    Shortcuts,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResultKind {
+    Done,
+    Refused,
+    Warning,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultLine {
+    pub kind: ResultKind,
+    pub text: String,
+    // Drawn after the text as a link (underlined accent).
+    pub link: Option<String>,
+    pub until: Option<Instant>,
+}
+
+impl ResultLine {
+    fn new(kind: ResultKind, text: impl Into<String>) -> Self {
+        Self {
+            kind,
+            text: text.into(),
+            link: None,
+            until: Instant::now().checked_add(RESULT_TTL),
+        }
+    }
+
+    pub fn done(text: impl Into<String>) -> Self {
+        Self::new(ResultKind::Done, text)
+    }
+
+    pub fn refused(text: impl Into<String>) -> Self {
+        Self::new(ResultKind::Refused, text)
+    }
+
+    pub fn warning(text: impl Into<String>) -> Self {
+        Self::new(ResultKind::Warning, text)
+    }
+
+    // The code first, as the refresh error shows it, so a cut line keeps it.
+    pub fn refusal(e: &gig_core::Error) -> Self {
+        Self::refused(format!("{}: {e}", e.code()))
+    }
+
+    pub fn with_link(mut self, link: impl Into<String>) -> Self {
+        self.link = Some(link.into());
+        self
+    }
+
+    pub fn expired(&self, now: Instant) -> bool {
+        self.until.is_some_and(|u| now >= u)
+    }
+
+    pub fn full_text(&self) -> String {
+        match &self.link {
+            Some(l) => format!("{} {l}", self.text),
+            None => self.text.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Busy {
+    pub text: String,
+    pub since: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dock {
+    pub activity: Rect,
+    pub middle: Rect,
+    pub status: Rect,
+}
+
+// One row even when empty: a result that comes and goes 8 s later would
+// otherwise move the whole body up and down.
+pub fn activity_rows(state: &UiState) -> u16 {
+    let result = state.result.is_some() || state.error.is_some();
+    (u16::from(state.busy.is_some()) + u16::from(result)).max(1)
+}
+
+pub fn layout(area: Rect, state: &UiState) -> Dock {
+    let activity = activity_rows(state);
+    // The header row and the blank row under it are never given up.
+    let room = area.height.saturating_sub(2 + activity + 1);
+    let middle = match state.focus {
+        Focus::Panel(Panel::Shortcuts) => crate::help::panel_height(state).min(room),
+        _ => INPUT_ROWS.min(room),
+    };
+    let status_y = area.bottom().saturating_sub(1);
+    let middle_y = status_y.saturating_sub(middle);
+    let activity_y = middle_y.saturating_sub(activity);
+    Dock {
+        activity: Rect::new(area.x, activity_y, area.width, activity),
+        middle: Rect::new(area.x, middle_y, area.width, middle),
+        status: Rect::new(area.x, status_y, area.width, 1),
+    }
+}
+
+pub fn render(frame: &mut Frame, dock: &Dock, cx: &RenderCx) {
+    // An open panel makes the whole dock modal: a click above it is Esc
+    // (TUI-SPEC section 9), the status line buttons stay live.
+    if let Focus::Panel(_) = cx.state.focus {
+        cx.state.hits.modal(dock.activity.union(dock.status));
+    }
+    render_activity(frame, dock.activity, cx);
+    match cx.state.focus {
+        Focus::Panel(Panel::Shortcuts) => crate::help::render_panel(frame, dock.middle, cx),
+        _ => render_input(frame, dock.middle, cx),
+    }
+    render_status(frame, dock.status, cx);
+}
+
+fn inner_width(area: Rect) -> usize {
+    usize::from(area.width.saturating_sub(2 * TEXT_X))
+}
+
+pub fn render_activity(frame: &mut Frame, area: Rect, cx: &RenderCx) {
+    let t = cx.theme;
+    let width = inner_width(area);
+    let mut y = area.y;
+    if let Some(b) = &cx.state.busy {
+        let n = cx.now.saturating_duration_since(b.since).as_millis() / 100;
+        let glyph = SPINNER[usize::try_from(n % 10).unwrap_or(0)];
+        let line = Line::from(vec![
+            Span::styled(glyph, t.accent()),
+            Span::raw(" "),
+            Span::styled(text::truncate(&b.text, width.saturating_sub(2)), t.accent()),
+        ]);
+        frame.render_widget(
+            Paragraph::new(line),
+            Rect::new(area.x + TEXT_X, y, width as u16, 1),
+        );
+        y += 1;
+    }
+    let shown = cx.state.result.clone().or_else(|| {
+        cx.state
+            .error
+            .as_ref()
+            .map(|e| ResultLine::refused(e.clone()))
+    });
+    let Some(r) = shown else { return };
+    if y >= area.bottom() {
+        return;
+    }
+    let bullet = match r.kind {
+        ResultKind::Done => t.active,
+        ResultKind::Refused => t.unpaid,
+        ResultKind::Warning => t.warranty,
+    };
+    let room = width.saturating_sub(2);
+    let mut spans = vec![
+        Span::styled("\u{25cf}", Style::new().fg(bullet)),
+        Span::raw(" "),
+    ];
+    let msg = text::truncate(&r.text, room);
+    let left = room.saturating_sub(text::width(&msg));
+    spans.push(Span::styled(msg, t.text()));
+    let row = Rect::new(area.x + TEXT_X, y, width as u16, 1);
+    if let Some(link) = r.link.as_ref().filter(|_| left > 2) {
+        let shown = text::truncate(text::strip_scheme(link), left - 1);
+        let at = Line::from(spans.clone()).width() as u16 + 1;
+        let w = text::width(&shown) as u16;
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(shown, link_style(cx)));
+        // A click copies the whole link, as on a list row (TUI-SPEC 9).
+        cx.state
+            .hits
+            .add(Rect::new(row.x + at, y, w, 1), Target::Link(link.clone()));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), row);
+}
+
+pub fn link_style(cx: &RenderCx) -> Style {
+    cx.theme.accent().add_modifier(Modifier::UNDERLINED)
+}
+
+fn frame_block(cx: &RenderCx, focused: bool) -> Block<'static> {
+    let t = cx.theme;
+    let colour = if focused { t.accent } else { t.border };
+    let mut block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(colour));
+    if !t.no_color() {
+        block = block.style(Style::new().bg(t.bg));
+    }
+    block
+}
+
+pub fn render_input(frame: &mut Frame, area: Rect, cx: &RenderCx) {
+    if area.height < INPUT_ROWS || area.width < 8 {
+        return;
+    }
+    let t = cx.theme;
+    let state = cx.state;
+    let boxed = Rect::new(area.x + 1, area.y, area.width - 2, INPUT_ROWS);
+    let focused = matches!(state.focus, Focus::Input(_));
+    frame.render_widget(frame_block(cx, focused), boxed);
+    let row = Rect::new(boxed.x + 2, boxed.y + 1, boxed.width.saturating_sub(4), 1);
+    let width = usize::from(row.width);
+    let prompt = if focused { t.accent() } else { t.dim() };
+    let filter = state.filter();
+    let filtering = state.view != View::Money && state.settings.is_none();
+    let (typed, count) = match state.focus {
+        Focus::Input(InputMode::Command) => (Some(state.command.as_str()), None),
+        Focus::Input(InputMode::Filter) => (Some(filter), Some(crate::views::filter_count(state))),
+        _ if filtering && !filter.is_empty() => {
+            (Some(filter), Some(crate::views::filter_count(state)))
+        }
+        _ => (None, None),
+    };
+    let count_w = count.as_ref().map_or(0, |c| text::width(c) + 2);
+    let room = width.saturating_sub(2 + count_w + 1);
+    let mut spans = vec![Span::styled("\u{276f}", prompt), Span::raw(" ")];
+    match typed {
+        Some(s) => {
+            let shown = text::tail(s, room);
+            let cursor_x = row.x + 2 + text::width(&shown) as u16;
+            spans.push(Span::styled(shown, t.text()));
+            if focused {
+                frame.set_cursor_position(Position::new(cursor_x, row.y));
+            }
+        }
+        None => {
+            let hint = match &state.settings {
+                Some(s) => settings_hint(s),
+                None => PLACEHOLDER.to_string(),
+            };
+            spans.push(Span::styled(text::truncate(&hint, room), t.dim()));
+        }
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), row);
+    if let Some(c) = count {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(c, t.muted())).right_aligned()),
+            row,
+        );
+    }
+    // Settings takes every key itself, `/` and `f` included.
+    if !focused && state.settings.is_none() {
+        state.hits.add(boxed, Target::Input);
+    }
+}
+
+// Settings takes every key itself, so the box names that view's keys.
+fn settings_hint(s: &crate::settings::Settings) -> String {
+    let mut pairs: Vec<String> = crate::settings::footer_keys(s)
+        .into_iter()
+        .map(|(k, l)| format!("{} {l}", k.to_lowercase()))
+        .collect();
+    if s.edit.is_none() {
+        pairs.push("esc close".into());
+        pairs.push("? shortcuts".into());
+    }
+    pairs.join(" \u{b7} ")
+}
+
+pub fn view_name(state: &UiState) -> String {
+    if state.settings.is_some() {
+        return "settings".into();
+    }
+    if state.detail_open {
+        return state
+            .selected_order()
+            .map_or_else(|| "detail".into(), |r| r.order.slug.clone());
+    }
+    state.view.name().into()
+}
+
+fn status_view(state: &UiState) -> (&'static str, &'static str) {
+    if state.settings.is_some() {
+        return ("settings", "esc to go back");
+    }
+    if state.detail_open {
+        return ("detail", "esc to go back");
+    }
+    (state.view.name(), "tab to switch")
+}
+
+pub fn ago(age: Duration) -> String {
+    let s = age.as_secs();
+    match s {
+        0..60 => format!("{s}s ago"),
+        60..3600 => format!("{}m ago", s / 60),
+        _ => format!("{}h ago", s / 3600),
+    }
+}
+
+// The instant the `refreshed ... ago` text changes next, so the loop can
+// wake for it and no sooner.
+pub fn next_status_change(refreshed: Instant, now: Instant) -> Instant {
+    let age = now.saturating_duration_since(refreshed).as_secs();
+    let unit = match age {
+        0..60 => 1,
+        60..3600 => 60,
+        _ => 3600,
+    };
+    let next = (age / unit + 1) * unit;
+    refreshed
+        .checked_add(Duration::from_secs(next))
+        .unwrap_or(now)
+}
+
+// What the status line drops as the terminal narrows, last first: the
+// mouse state stays, since off means the clicks do nothing.
+#[derive(Clone, Copy)]
+struct StatusParts {
+    tab_hint: bool,
+    shortcuts_word: bool,
+    theme: bool,
+    refreshed: bool,
+}
+
+pub fn render_status(frame: &mut Frame, area: Rect, cx: &RenderCx) {
+    let t = cx.theme;
+    let state = cx.state;
+    let width = inner_width(area);
+    let (view, hint) = status_view(state);
+    let theme_name = if state.theme_auto {
+        format!("{} (auto)", t.name)
+    } else {
+        t.name.to_string()
+    };
+    let refreshed = state
+        .refreshed_at
+        .map(|r| format!("refreshed {}", ago(cx.now.saturating_duration_since(r))));
+    let build = |p: StatusParts| -> (Line<'static>, Line<'static>) {
+        let mut left = vec![Span::styled("?", t.key())];
+        if p.shortcuts_word {
+            left.push(Span::styled(" for shortcuts", t.dim()));
+        }
+        left.push(Span::raw("   "));
+        left.push(Span::styled("\u{25b8}\u{25b8}", t.accent()));
+        left.push(Span::styled(format!(" {view}"), t.muted()));
+        if p.tab_hint {
+            left.push(Span::styled(format!(" \u{b7} {hint}"), t.muted()));
+        }
+        let mut right: Vec<String> = Vec::new();
+        if p.theme {
+            right.push(theme_name.clone());
+        }
+        if p.refreshed {
+            if let Some(r) = &refreshed {
+                right.push(r.clone());
+            }
+        }
+        if !state.mouse_on {
+            right.push("mouse off".into());
+        }
+        let right = Line::from(Span::styled(right.join(" \u{b7} "), t.dim()));
+        (Line::from(left), right)
+    };
+    let all = StatusParts {
+        tab_hint: true,
+        shortcuts_word: true,
+        theme: true,
+        refreshed: true,
+    };
+    let steps = [
+        all,
+        StatusParts {
+            refreshed: false,
+            ..all
+        },
+        StatusParts {
+            refreshed: false,
+            tab_hint: false,
+            ..all
+        },
+        StatusParts {
+            refreshed: false,
+            tab_hint: false,
+            theme: false,
+            ..all
+        },
+        StatusParts {
+            refreshed: false,
+            tab_hint: false,
+            theme: false,
+            shortcuts_word: false,
+        },
+    ];
+    let fits = |(l, r): &(Line, Line)| {
+        let gap = if r.width() > 0 { 2 } else { 0 };
+        l.width() + gap + r.width() <= width
+    };
+    let last = build(steps[steps.len() - 1]);
+    let (left, right) = steps.into_iter().map(build).find(fits).unwrap_or(last);
+    let row = Rect::new(area.x + TEXT_X, area.y, width as u16, 1);
+    // `?` and the view indicator work as the keys they name.
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    let q_w = left.spans.iter().take(2).map(Span::width).sum::<usize>() as u16;
+    state.hits.add(
+        Rect::new(row.x, row.y, q_w.min(row.width), 1),
+        Target::Key(key(KeyCode::Char('?'))),
+    );
+    let view_x = left
+        .spans
+        .iter()
+        .take_while(|s| s.content != "\u{25b8}\u{25b8}")
+        .map(Span::width)
+        .sum::<usize>() as u16;
+    let view_w = (left.width() as u16).saturating_sub(view_x);
+    if view_x < row.width && state.settings.is_none() && !state.detail_open {
+        state.hits.add(
+            Rect::new(row.x + view_x, row.y, view_w.min(row.width - view_x), 1),
+            Target::Key(key(KeyCode::Tab)),
+        );
+    }
+    frame.render_widget(Paragraph::new(left), row);
+    frame.render_widget(Paragraph::new(right.right_aligned()), row);
+}
