@@ -31,6 +31,8 @@ minijinja = "2"
 aws-sdk-s3 = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 zip = { version = "0.6", default-features = false, features = ["deflate"] }
+# zip's "deflate" pulls in miniz_oxide; zlib-rs takes precedence in flate2 and keeps zlib's two-distance-codes rule.
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 ureq = { version = "2", features = ["json"] }
 sha2 = "0.10"
 hex = "0.4"
