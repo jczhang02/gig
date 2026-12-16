@@ -1,117 +1,118 @@
 # gig tui spec
 
-Status: agreed design, 2026-09-29 (grilled with JC). Implementation follows this file.
+Status: agreed design, 2026-12-16 (grilled with JC; decisions after round 2 taken by the agent on JC's instruction). Replaces the 2026-09-29 spec, which stays in git history. Why: [ADR 0004](../adr/0004-tui-redesign-on-ratatui.md). Appearance: [TUI-DESIGN.md](TUI-DESIGN.md). Work items: `.scratch/tui-redesign/`.
 
 ## 1. What it is
 
-A terminal dashboard for JC, the one human interface to gig. Agents keep using the JSON CLI; the TUI is for what JC does by hand: see who owes money and what comes next, record payments and notes, score orders, register orders and drafts, send packages the agent has built. It never touches project files beyond what `gig new` already does.
+A terminal dashboard for JC, the one human interface to gig. Agents keep using the JSON CLI; the dashboard is for what JC does by hand: see who owes money and what comes next, record payments and notes, score orders, register orders and quote drafts, send packages the agent has built. It never touches project files beyond what `gig new` already does.
 
-- Crate `gig-tui` (Rust, ratatui + crossterm), calling `gig-core` directly. Same state machine, same rules as the CLI.
-- Entry: `gig` with no subcommand launches the dashboard; `gig tui` stays as an alias. Bare `gig` starts the dashboard only when stdin and stdout are terminals; otherwise (agents, pipes) it behaves exactly as before: clap's missing-subcommand error, exit 2. It is the second non-JSON command after `gig completion`. Flags (on bare `gig` and on `gig tui`): `--theme <name>`, `--light` (alias of `--theme gig-light`; giving both is a usage error), `--no-icons`, `--refresh <seconds>` (default 2, 0 disables), `--list-themes` (prints the theme names, one per line, and exits).
-- Runs anywhere; inside a project directory it preselects that order.
+- Crate `gig-tui` (Rust, ratatui 0.30 + crossterm 0.29, `ratatui-textarea` for multi-line fields), calling `gig-core` directly. Same state machine, same rules as the CLI.
+- Reference: Claude Code's terminal UI (input box, `/` command menu, numbered dialogs, status line, result lines), adapted to a full-screen dashboard. Full screen (alternate screen), because the data refreshes every `--refresh` seconds.
+- Entry: `gig` with no subcommand launches the dashboard when stdin and stdout are terminals; otherwise clap's missing-subcommand error, exit 2. `gig tui` stays as an alias.
+- Flags (on bare `gig` and on `gig tui`): `--theme <name|auto>`, `--refresh <seconds>` (default 2, 0 disables), `--mouse` / `--no-mouse`, `--no-icons` (text labels without Nerd Font glyphs), `--list-themes` (prints the theme names, one per line, and exits). Removed: `--light`. The dashboard is drawn for a Nerd Font (JC uses JetBrainsMono Nerd Font Mono).
+- Inside a project directory it preselects that **Order**.
 
-## 2. Views
+## 2. Screen
 
-Keys in the whole app: `?` help, `q` quit, `r` refresh, `1..4` jump to a view, `Tab` next view, `/` filter the current list, `T` theme picker, `,` settings (section 8.1), `M` mouse on/off (section 8.2), `Esc` close a popup or clear the filter.
+One frame, top to bottom: the header row; the body of the current view; the bottom dock. The dock holds, top to bottom: the activity line (results and the upload spinner, only when there is something to show), then either the input box or one docked panel (command menu under the input box, dialog, form, shortcuts, theme picker), then the status line. Nothing floats over the body.
 
-### 2.1 Orders (default)
+Views: **Orders** (home), **Money**, **History**. `Tab` / `Shift+Tab` cycle them, `1`..`3` jump. The status line names the current view (`▸▸ orders · tab to switch`). **Settings** (`,`) and **Detail** (`Enter` on an order) are full-screen views that `Esc` leaves. Below 60x16 the dashboard shows only a size notice.
 
-Left: the active orders, one line each: icon for project type, slug, status chip, next action (at 160 columns and wider; below that it repeats the status and is shown for the selected row only), days in status, price, title, grouped under headings with counts and totals. The selected row expands to a second line with the latest JOB.md status entry, or, without one, the next action and the last sent link (TUI-DESIGN.md section 8). `a` toggles archived and cancelled orders in. Sorting: unpaid first, then in warranty, then in progress, then queued; within a group by days descending.
+Focus is in one of three places: the list (default), the input box, or a docked panel. With the list focused, single keys act (section 5). With the input box or a panel focused, keys go to it; `Esc` returns focus to the list.
 
-Right (when at least 110 columns; exact column budgets in TUI-DESIGN.md section 6): the selected order's detail. Below that width the list is full width and `Enter` opens the detail full screen.
+## 3. Views
 
-Detail sections: header (title, slug, type, platform, price and cut, warranty end), Next action, Packages (id, kind, status, channel, sent date, short link), Latest status (last 3 entries of JOB.md "Status"), Client questions (unanswered ones from JOB.md), Requirement changes, Notes (last 5), Scorecard.
+### 3.1 Orders
 
-Actions from Orders or Detail (each shows an error verbatim and refreshes when gig-core refuses, e.g. `invalid_state`):
+- Tiles (when the terminal has at least 24 rows): **Owed** (delivered, not paid: total, order count, take-home), **Received in <month>**, **Received in <year>** (total, take-home).
+- One list, grouped in this order: Owed (delivered), In warranty (paid; includes paid orders waiting for archive), In progress, Queued, Quote drafts (open drafts). Each group heading shows its count and total. Sorting inside a group: days in status, descending. Archived and cancelled orders are in History only (the `a` toggle is removed).
+- A row: slug, status chip, days in status, price, title. A quote draft row: slug, chip `draft`, age, title.
+- The selected row expands in place to at most 5 lines: next action with the keys that apply, up to two **Client Packages** (kind, status, channel and date, **Short Link** or **Pan Share**), the latest JOB.md status entry, open client questions (count). A selected quote draft shows its material path and the last NOTES.md line.
+- Recent: the rows left below the list show recent activity across active orders, newest first: lifecycle dates (created, started, delivered, paid, received), package sends with channel, the events `check_rejected`, `preview_sent`, `warranty_start`, `payout_received`, and stamped notes. Hidden when fewer than 4 rows are left.
+- `Enter` opens Detail; on a quote draft, Detail shows NOTES.md.
 
-| Key | Action | gig-core call | Confirmation |
+### 3.2 Detail
+
+Full screen, one column, the order's sections as trees: header (title, slug, type, platform, price and cut, warranty end), Next action, Client Packages, Delivery Artifacts, Latest status (last 3 JOB.md entries), Client questions, Requirement changes, Notes (last 5), Scorecard. `↑` `↓` move a focus marker over the actionable items (each package, each artifact, each link); `Enter` on an item opens its numbered dialog (upload, mark sent, copy link). The order's single keys (section 5) work here too. `Esc` returns to the list with the same row selected.
+
+### 3.3 Money
+
+Tiles as in Orders; a bar chart of money received per month, last 12 months, current month in the accent; the outstanding list (slug, price, days since delivery). Clicking a bar or pressing `←` `→` selects a month and lists the orders paid out in it under the chart; `Enter` on such a row or on an outstanding row jumps to that order in Orders (History when it is archived).
+
+### 3.4 History
+
+All orders including archived and cancelled, newest first, with status chip, price, scorecard score and warranty end. Typing in the input box filters it. `Enter` opens Detail.
+
+## 4. Input box and command menu
+
+- `/` focuses the input box with `/` typed: the command menu opens under it. `f` focuses it empty: the text filters the current list live (slug, title, platform; case-insensitive substring). `Enter` in filter mode keeps the filter and returns focus to the list; `Esc` clears it.
+- The command menu lists every command of section 5 as `/name` plus a one-line description that names its target (`Record a payment for lake-sediment-paper-opt`). Typing narrows it by fuzzy match on name and description; `↑` `↓` move; `Tab` completes the name; `Enter` runs. Commands that do not apply to the selected order stay listed, dimmed, with the reason (`needs a delivered order`), and `Enter` on one shows that reason as a result line.
+- Placeholder with the list focused: `/ commands · f filter · ? shortcuts`.
+
+## 5. Commands
+
+Each command has a name in the menu and, where listed, a single key that works with the list or Detail focused. Every write goes through the gig-core function named; a refusal (`invalid_state`, `needs_check`, `secrets`, ...) is shown verbatim as a red result line and the view refreshes; nothing retries.
+
+| Key | Command | gig-core call | Flow |
 |---|---|---|---|
-| `s` | start | `orders::start` | none |
-| `p` | paid | form: date (default today), amount (default recorded price) -> `orders::paid` | none |
-| `$` | price | form: amount, reason -> `orders::price` | none |
-| `c` | change | form: description ($EDITOR), price delta -> `orders::change` | none |
-| `n` | note | $EDITOR -> `orders::note` | none |
-| `k` | scorecard | form: 4 counts + score 1..5 + note -> `orders::scorecard` | none |
-| `x` | cancel | form: reason -> `orders::cancel(yes=true)` | yes, typed `y` in a popup |
-| `A` | archive preview | `archive::archive(yes=false)`: shows blockers, dirty files, large files, unsent packages. No execution; the popup says to have the agent archive. | n/a |
-| `u` | upload package | pick one checked package -> confirm popup (id, kind, size, resulting state, uploader; `Tab` switches the uploader among `baidupcs` (offered when it is `delivery.uploader`, `[delivery.baidupcs]` differs from the defaults, or `baidupcs-go` resolves on PATH) and each `s3:<name>`, starting at `delivery.uploader`) -> `packages::upload(yes=true)` through that uploader with a progress bar showing the bytes the uploader reports (S3 per part, baidupcs per baidupcs-go progress line; a spinner until the first report); on success the short link (or the Pan Share link, with its `pwd` on the next line) is shown and copied to the clipboard | yes |
-| `m` | mark sent | pick a checked package, channel phone/other, note -> `packages::sent(yes=true)` | yes |
-| `U` | upload artifact | path field ($EDITOR-less, single line) -> confirm popup with the uploader as for `u` (`Tab` switches it) -> `artifacts::upload(yes=true)` | yes |
-| `e` | edit JOB.md | `$EDITOR <dev_path>/.gig/JOB.md`, TUI suspended | n/a |
-| `y` | copy link | latest short link (or url) of the selected order to the clipboard | n/a |
-| `N` | new order | form: slug, title, price, type, material path, platform, client words ($EDITOR), from draft (toggle) -> `orders::new` with scaffold | none; the result popup lists created files and says the next step is grill |
+| `s` | `/start` | `orders::start` | dialog: 1 Start, 2 No |
+| `p` | `/paid` | `orders::paid` | dialog: 1 Yes (recorded price, received today), 2 Change the amount or date (form), 3 No |
+| `$` | `/price` | `orders::price` | form: amount, reason |
+| `c` | `/change` | `orders::change` | form: description (multi-line), price delta |
+| `n` | `/note` | `orders::note` | form: text (multi-line) |
+| `k` | `/score` | `orders::scorecard` | form: 4 counts, score 1..5, note |
+| `x` | `/cancel` | `orders::cancel(yes=true)` | form: reason; then dialog: 1 Cancel the order, 2 Keep it |
+| `A` | `/archive` | `archive::archive(yes=false)` | dialog listing blockers, dirty files, large files, unsent packages; 1 OK. The dialog says to have the agent archive. |
+| `u` | `/upload` | `packages::upload(yes=true)` | pick a checked package (numbered), then dialog: id, kind, size, resulting state; 1 Upload with `<delivery.uploader>`, 2..n each other uploader on offer (`baidupcs` when configured or on PATH, each `s3:<name>`, each `folder:<name>`), last No |
+| `m` | `/sent` | `packages::sent(yes=true)` | pick a checked package, then dialog: 1 Phone, 2 Other, 3 No; then an optional note |
+| `U` | `/artifact` | `artifacts::upload(yes=true)` | form: path; then the uploader dialog as for `u` |
+| `e` | `/edit` | `$EDITOR <dev_path>/.gig/JOB.md` | the dashboard suspends and resumes |
+| `y` | `/copy` | | copies the latest Short Link (or URL, or Pan Share with its code) to the clipboard |
+| `N` | `/new` | `orders::new` with scaffold | form: slug, title, price, type, material path, platform, client words (multi-line), from draft; the result line lists created files and says the next step is grill |
+| `D` | `/draft` | `drafts::new` | form: slug, title, material path, type |
+| `P` | `/promote` | `orders::new` from the draft | the `/new` form with `from_draft` set and the slug fixed |
+| `T` | `/theme` | config write `tui.theme*` | theme picker (section 7) |
+| `,` | `/settings` | | Settings view |
+| `r` | `/refresh` | | reload now |
+| `M` | `/mouse` | | toggle mouse capture, for native text selection |
+| `?` | `/help` | | shortcuts panel in the dock |
+| `q` | `/quit` | | |
 
-Uploads are synchronous: the UI blocks with a progress bar (S3 multipart progress from gig-core; single PUT shows an indeterminate spinner). One upload at a time.
+Dialogs: options are numbered; a digit chooses and confirms at once; `↑` `↓` and `Enter` also work; `Esc` is the last option (No or Cancel). Forms: one row per field; `Tab` / `↓` next, `Shift+Tab` / `↑` previous; `Enter` on the last field or `Ctrl+S` submits; `Ctrl+E` in a multi-line field opens `$EDITOR` with its text; a refused value shows the gig-core error under its field; `Esc` on a changed form opens a dialog: 1 Discard, 2 Keep editing.
 
-### 2.2 Drafts
+Result lines: each finished action leaves one line in the activity line (`●` green done, red refused, amber warning), replaced by the next result and cleared after 8 s. No result blocks input.
 
-List of open drafts (slug, title, material path, age). `Enter` shows the tail of NOTES.md. `N` new draft (slug, title, material path, type). `P` promote: opens the New order form with `from_draft` set and the slug fixed. No drop from the TUI (deletion stays on the CLI).
+## 6. Data and concurrency
 
-### 2.3 Money
+- Reads go through gig-core; the view refreshes every `--refresh` seconds, after every action and on `r`.
+- Uploads run on a worker thread with its own `Ctx` (its own SQLite connection). The activity line shows the spinner, bytes sent of total from the uploader's progress, and elapsed time; the dashboard stays interactive. One upload at a time: a second request is refused with a result line. On success the result line shows the Short Link (or the Pan Share link and its code) and copies it to the clipboard.
+- The dashboard never runs `git` itself, never deletes files, never moves directories. Exception, as before: `/archive` calls `archive::archive(yes=false)`, which runs a read-only `git status`.
+- Clipboard: `arboard` (Wayland data control); when unavailable, OSC 52; when both fail the result line says so and shows the link.
 
-- Header numbers: outstanding (delivered, unpaid) total; received this month; received this year; and for each the take-home (price x cut_ratio).
-- Bar chart: received per month, last 12 months, in major units.
-- Outstanding list sorted by days since delivery, with slug, price, days.
+## 7. Themes
 
-### 2.4 History
+- `tui.theme = "auto"` (the default) follows the terminal background. The dashboard sends an OSC 11 query and reads the reply straight from the tty (150 ms timeout; no reply means dark) at three points where crossterm is not reading input: at start, on `r`, and on return from `$EDITOR`. It does not switch by itself while running: crossterm 0.29 drops DEC mode 2031 reports and would turn a stray OSC 11 reply into key events. Dark uses `tui.theme_dark` (default `gig-dark`), light uses `tui.theme_light` (default `gig-light`). Any other value pins one theme.
+- `T` opens the theme picker in the dock: built-ins, then user files, a five-swatch strip per row, live preview while moving, `Enter` keeps, `Esc` restores. In auto mode it writes the slot of the current appearance (`theme_dark` or `theme_light`); otherwise `theme`. `c` copies the highlighted built-in to `<config_dir>/themes/<name>-copy.toml` and opens it in `$EDITOR`.
+- User theme files and hot reload as before; the file format gains the slot `active` (TUI-DESIGN.md section 14.2).
 
-All orders including archived and cancelled, newest first, with scorecard score and warranty end; `Enter` opens the detail. This is the same list as Orders with `a` on, kept as its own view so `1` always means "what needs me now".
+## 8. Config
 
-## 3. Look
+`[tui]` keys, all optional: `theme = "auto"`, `theme_dark = "gig-dark"`, `theme_light = "gig-light"`, `icons = true`, `refresh_seconds = 2`, `mouse = true`. Removed: `light`; when present it is ignored and the dashboard shows one amber result line naming it. Flags override config; env overrides both: `GIG_TUI_THEME`, `GIG_TUI_THEME_DARK`, `GIG_TUI_THEME_LIGHT`, `GIG_TUI_ICONS`, `GIG_TUI_REFRESH_SECONDS`, `GIG_TUI_MOUSE`.
 
-The complete design system (colour roles, typography, spacing, glyphs, width classes, every view's anatomy, popups, chart, themes with hex values and contrast, mockups, and the file-by-file change list) is [TUI-DESIGN.md](TUI-DESIGN.md). It is binding for appearance. The summary below is kept for orientation; where it and TUI-DESIGN.md differ, TUI-DESIGN.md wins.
+Settings view: schema-driven as before (gig-core's settings schema); editable keys `tui.theme`, `tui.theme_dark`, `tui.theme_light`, `tui.icons`, `tui.refresh_seconds` (0..60), `tui.mouse`, `general.warranty_days` (0..365), `general.default_currency`, `general.default_cut_ratio` (0..1). Every accepted change is written to `config.toml` at once through gig-core with `toml_edit`.
 
-- Reference: yazi's layout discipline (whitespace and colour instead of borders), btop's rounded boxes for popups. The bar chart is not boxed (TUI-DESIGN.md section 11.2).
-- Colours: truecolor themes, `gig-dark` by default; eight built-ins and user theme files (section 5). Status colours are fixed roles in every theme: unpaid red, warranty amber, in progress default foreground, queued blue, archived and cancelled grey. Selection is a subtle background band plus an accent marker, not reverse video.
-- Icons: Nerd Font glyphs for project type and status, with text next to them; `--no-icons` replaces glyphs with nothing and keeps the text.
-- Density: one line per order, the selected one expands to two; details in the right pane.
-- Motion: only the upload progress bar and a spinner; no transitions.
-- Width: adaptive; under 110 columns the detail pane is hidden and `Enter` opens it full screen (tmux popup friendly). Below 60x16 the dashboard shows only a size notice.
-- Text: titles may be Chinese; layout uses display width (unicode-width) so columns stay aligned; titles take the remaining width and are truncated with an ellipsis.
+## 9. Mouse
 
-## 4. Data and concurrency
+On by default; `M` toggles capture. Click a row: select; double-click: Detail. Wheel: scroll the pane under the pointer. Click a command in the menu, an option in a dialog, a field in a form: same as choosing it by key. Click a link: copy it, with a result line (never opens a browser). Click outside the dock while a panel is open: `Esc`. Money: click a bar to select its month. No hover effects, no drag, no context menus.
 
-- Reads go through gig-core repos; the view refreshes every `--refresh` seconds and on every keypress that returns from an action.
-- Writes call the same service functions the CLI uses, so all state checks apply. A refusal (`invalid_state`, `needs_check`, `secrets`, ...) is shown in a popup verbatim and the list refreshes; nothing is retried automatically.
-- The TUI never runs `git` itself, never deletes files, never moves directories. `gig new` from the TUI scaffolds exactly as the CLI does. One exception, decided 2026-09-29 while implementing: the `A` archive preview calls `archive::archive(yes=false)`, which runs a read-only `git status` in the project to list dirty files (2.1 asks for them).
-- Clipboard: `arboard`; when unavailable the link is shown in the popup only.
+## 10. Tests
 
-## 5. Config
+- View models: grouping, sorting, Recent assembly, money aggregation, width-aware truncation of Chinese titles, command availability per order state, fuzzy matching.
+- Render tests with ratatui's `TestBackend` for every view and dock state at 60x16, 80x24, 120x36 and 200x50, for every built-in theme: no cell outside the frame, no panic, key texts present.
+- Snapshot artifact: `cargo test -p gig-tui --test shots` renders the fixture database at 80x24 and 120x36 in gig-dark and gig-light, every view and dock state, and writes SVG files to `target/tui-shots/`. The same files go into PR descriptions.
+- Action tests through gig-core in a temp `GIG_HOME`: each dialog option, each form submit and refusal; uploads through a `folder:` uploader (**Folder Copy**, a real filesystem target) on the worker thread.
+- Theme tests: contrast thresholds over every built-in, chip colours, OSC 11 reply parsing (`rgb:1e1e/1e1e/2e2e` and short forms, BEL and ST terminators), the dark/light split by relative luminance, the timeout path.
 
-`[tui]` section in config.toml, all optional: `theme = "gig-dark"`, `light = false` (alias: `theme = "gig-light"` when `theme` is unset), `icons = true`, `refresh_seconds = 2`, `mouse = true`. Flags override config; `GIG_TUI_*` env overrides both (`GIG_TUI_THEME`, `GIG_TUI_LIGHT`, `GIG_TUI_ICONS`, `GIG_TUI_REFRESH_SECONDS`, `GIG_TUI_MOUSE`). The Settings view and `gig config set` check the schema's types and ranges (section 8.1: refresh 0..60, warranty days 0..365, cut ratio 0..1, currency a three-letter code); a hand-edited file, a flag or a variable is taken as given, so `--refresh 120` still works. Decided 2026-09-29: the ranges guard the two writers only, and are documented in the README.
+## 11. Out of scope
 
-Themes: built-in `gig-dark`, `gig-light`, `catppuccin-mocha`, `catppuccin-latte`, `tokyonight`, `gruvbox-dark`, `nord`, `dracula`. User themes are TOML files in the themes directory, `$XDG_CONFIG_HOME/gig/themes/<name>.toml` (`$GIG_HOME/config/themes/` under `GIG_HOME`), with the same keys as the built-ins, selectable by name; a user file shadows a built-in of the same name. An unknown or invalid theme falls back to `gig-dark` with a warning and never blocks startup. `T` opens the theme picker, whose Enter writes `tui.theme` (section 8.1); theme files are reloaded when they change. Format and rules: TUI-DESIGN.md sections 14 and 15.
-
-## 6. Tests
-
-- Unit tests for the view models (sorting, grouping, money aggregation by month, width-aware truncation of Chinese titles).
-- A headless render test with ratatui's `TestBackend` for the Orders view at 80x24 and 200x50, checking that key elements are present and nothing overflows.
-- Action tests through gig-core in a temp GIG_HOME: paid form -> state paid; cancel without confirmation does nothing.
-
-## 7. Out of scope
-
-Package building (files and manifest are the agent's job), archive execution, deleting anything, browser opening, launching agents, theme detection from the terminal background (OSC 11). (Hot reload of theme files moved into scope with section 8.1.)
-
-## 8. In-app settings and mouse (added 2026-09-29)
-
-Decided by the agent on JC's instruction after a shortened grill; every point follows the agent's recommendation.
-
-### 8.1 Settings
-
-- Entry: `,` opens Settings as a full-screen overlay (not a banner tab); Esc closes it. `?` lists it.
-- Data-driven: gig-core exposes a settings schema, one entry per editable key: key path, label, type (toggle | integer with range | select with options | text), one line of help, section. The view renders whatever the schema holds; adding a key is one schema line.
-- Editable keys: `tui.theme` (select), `tui.icons` (toggle), `tui.refresh_seconds` (integer 0..60), `tui.mouse` (toggle, new), `general.warranty_days` (integer 0..365), `general.default_currency` (a three-letter currency code, stored upper case; it is a column header in the views), `general.default_cut_ratio` (number 0..1). The default currency applies to new orders; totals are labelled with the currency most orders are recorded in. Paths, the uploader, endpoints and secrets are not editable in the app.
-- Editing in place: toggles flip with Space or Enter; integers with `+`/`-` or typed; selects open a picker popup; text a single-line field. Each row shows the key path, the current value and its help line.
-- Persistence: every accepted change is written to `config.toml` immediately through gig-core, which now edits the file in place with `toml_edit` (comments and key order preserved; `gig config set` uses the same path). A refused value shows the gig-core error under the row and writes nothing.
-- Theme picker (`T` and the `tui.theme` row): popup list, built-ins first then user files, current one marked, a five-swatch strip per row (bg, text, accent, unpaid, warranty). Moving the cursor previews the whole screen live; Enter keeps it and writes `tui.theme`; Esc restores. Files that fail to load are listed dimmed with the error. `c` copies the highlighted built-in to `<config_dir>/themes/<name>-copy.toml` and opens it in `$EDITOR`. `T` no longer cycles blindly.
-- Hot reload: theme files are re-read when their mtime changes, checked on the refresh tick (and on `r`); with `refresh_seconds = 0` only `r` checks.
-- Implemented 2026-09-29; the anatomy and the interpretations made while implementing are TUI-DESIGN.md section 12.5.
-
-### 8.2 Mouse
-
-- On by default (`tui.mouse`, `--mouse`/`--no-mouse`); `M` toggles capture at runtime for native text selection, with a toast.
-- Clicks: a list row selects it; double-click opens the detail; a banner tab switches views; a popup's Confirm/Cancel buttons act as their keys; a click outside a popup closes it (cancel for confirms, discard for forms, same as Esc); footer key hints are buttons that run the key with the same confirmations; a short link copies it to the clipboard with a toast (never opens a browser).
-- Wheel scrolls whatever pane the pointer is over (list, detail, popup body, settings).
-- Money: clicking a bar selects that month and lists its paid orders under the chart; clicking an outstanding row jumps to that order in Orders. History: click selects, double-click opens the detail.
-- No hover effects, no drag-resize, no context menus.
-- Implemented 2026-09-29; the full click, double-click and wheel table, the month drill-down anatomy and the interpretations made while implementing are TUI-DESIGN.md sections 11.4 and 12.6. In short: double-click is `Enter` except that an Orders row opens the full-screen detail at every width; the wheel over a list moves its selection; a drill-down row jumps to Orders, or to History when the order is archived; the upload result's link is not clickable.
+Package building, archive execution, deleting anything, opening a browser, launching agents, inline (non-alternate-screen) rendering, a GUI. CLI human output (ADR 0003) follows this look in a second phase, tracked in `.scratch/tui-redesign/`.
