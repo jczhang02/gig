@@ -2051,6 +2051,7 @@ mod tests {
                 current,
                 "tui.theme",
                 crate::theme::ColorMode::TrueColor,
+                None,
             )),
             ..sample()
         }
@@ -2101,5 +2102,30 @@ mod tests {
         // Closing restores (the app's theme was never changed).
         state.picker = None;
         assert_eq!(render(80, 24, &state, true)[(0, 0)].bg, Theme::DARK.bg);
+    }
+
+    #[test]
+    fn the_auto_row_heads_the_picker_and_previews_its_theme() {
+        let catalog = crate::themes::Catalog::load(std::path::Path::new("/nonexistent"));
+        let state = UiState {
+            picker: Some(crate::picker::Picker::new(
+                &catalog,
+                "auto",
+                "tui.theme",
+                crate::theme::ColorMode::TrueColor,
+                Some(&Theme::LIGHT),
+            )),
+            ..sample()
+        };
+        let buf = render(80, 24, &state, true);
+        let text = all(&buf);
+        if std::env::var_os("GIG_PRINT").is_some() {
+            println!("{text}");
+        }
+        let (auto, l) = line_of(&text, " auto ").unwrap();
+        assert!(l.contains("current") && !l.contains("file"), "{l}");
+        let (dark, l) = line_of(&text, " gig-dark ").unwrap();
+        assert!(auto + 1 == dark && !l.contains("current"), "{l}");
+        assert_eq!(buf[(0, 0)].bg, Theme::LIGHT.bg, "the screen previews it");
     }
 }

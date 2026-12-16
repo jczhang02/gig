@@ -1209,8 +1209,9 @@ fn dashboard_on_a_terminal(args: &[&str], background: Option<&str>) -> (String, 
     (String::from_utf8_lossy(&out).into_owned(), asked)
 }
 
-// README, Dashboard: `--theme auto` asks the terminal for its background
-// at start and takes the dark or the light theme; a name pins one.
+// README, Dashboard: the dashboard asks the terminal for its background at
+// start; `--theme auto` takes the dark or the light theme, a name pins one
+// (asked all the same, so choosing auto later takes the right slot).
 #[cfg(unix)]
 #[test]
 fn theme_auto_follows_the_terminal_background() {
@@ -1231,7 +1232,7 @@ fn theme_auto_follows_the_terminal_background() {
             &["--theme", "nord"][..],
             Some("ffff/ffff/ffff"),
             "48;2;46;52;64",
-            false,
+            true,
         ),
     ] {
         let (screen, asked) = dashboard_on_a_terminal(args, background);

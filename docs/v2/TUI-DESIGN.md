@@ -205,7 +205,7 @@ Replaces the input box. Rounded frame in `border` with the form title in the top
 ### 13.5 Shortcuts panel and theme picker
 
 - Shortcuts (`?`): replaces the input box, no frame, three columns of `key  description` (key bold `key`, description `muted`), grouped `global`, `order`, `package`; the current theme name in the last row; any key closes it.
-- Theme picker (`T`): replaces the input box, rounded frame `accent` with title `theme`, one row per theme: name, then a five-swatch strip (bg, text, accent, unpaid, warranty, 2 cells each); the highlighted row on `sel`; files that failed to load are `dim` with the error. The whole screen previews the highlighted theme.
+- Theme picker (`T`): replaces the input box, rounded frame `accent` with title `theme`, one row per theme: name, then a five-swatch strip (bg, text, accent, unpaid, warranty, 2 cells each); a picker that writes `tui.theme` starts with an `auto` row carrying the swatches of the theme `auto` shows; the highlighted row on `sel`; files that failed to load are `dim` with the error. The whole screen previews the highlighted theme.
 
 ### 13.6 Activity line
 

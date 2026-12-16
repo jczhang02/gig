@@ -291,6 +291,70 @@ fn slot_rows_write_their_key_and_only_the_slot_in_use_shows() {
 }
 
 #[test]
+fn the_auto_row_unpins_the_theme() {
+    let dir = TempDir::new().unwrap();
+    let paths = Paths::under_root(dir.path());
+    let mut app = app_on(dir.path(), &Tui::default(), Appearance::Light);
+    assert_eq!(app.theme, Theme::LIGHT);
+    press(&mut app, KeyCode::Char(','));
+    go_to(&mut app, "tui.theme");
+
+    // Under auto the picker opens on the auto row, previewing the screen
+    // as it is.
+    press(&mut app, KeyCode::Enter);
+    let p = app.ui.picker.as_ref().unwrap();
+    assert_eq!((p.cursor, p.highlighted()), (0, Some("auto")));
+    assert_eq!(p.preview(), Some(&Theme::LIGHT));
+    press(&mut app, KeyCode::End);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.theme, Theme::DRACULA);
+    assert_eq!(app.running.theme, "dracula");
+
+    // Pinned: auto still heads the list, showing the light slot's theme.
+    press(&mut app, KeyCode::Enter);
+    let p = app.ui.picker.as_ref().unwrap();
+    assert_eq!(p.highlighted(), Some("dracula"));
+    assert_eq!(p.rows[0].name, "auto");
+    press(&mut app, KeyCode::Home);
+    assert_eq!(
+        app.ui.picker.as_ref().unwrap().preview(),
+        Some(&Theme::LIGHT)
+    );
+    press(&mut app, KeyCode::Enter);
+
+    assert!(app.ui.picker.is_none());
+    let text = std::fs::read_to_string(&paths.config_file).unwrap();
+    assert_eq!(text, "[tui]\ntheme = \"auto\"\n");
+    assert_eq!(app.running.theme, "auto");
+    assert_eq!(app.theme, Theme::LIGHT, "the slot of the appearance");
+    let s = app.ui.settings.as_ref().unwrap();
+    assert_eq!(s.values[s.cursor], "auto");
+    assert_eq!(
+        app.ui.toast.as_ref().unwrap().text,
+        "saved tui.theme = auto"
+    );
+    // T writes the slot again.
+    press(&mut app, KeyCode::Char('T'));
+    assert_eq!(app.ui.picker.as_ref().unwrap().key, "tui.theme_light");
+    press(&mut app, KeyCode::Esc);
+
+    // T on a pinned theme lists auto too, previewing the slot of the
+    // terminal's appearance.
+    let pinned = Tui {
+        theme: "nord".into(),
+        ..Tui::default()
+    };
+    let dir = TempDir::new().unwrap();
+    let mut app = app_on(dir.path(), &pinned, Appearance::Light);
+    press(&mut app, KeyCode::Char('T'));
+    let p = app.ui.picker.as_ref().unwrap();
+    assert_eq!(p.key, "tui.theme");
+    assert_eq!(p.highlighted(), Some("nord"));
+    assert_eq!(p.rows[0].name, "auto");
+    assert_eq!(p.rows[0].theme.as_ref(), Some(&Theme::LIGHT));
+}
+
+#[test]
 fn a_slot_write_keeps_a_theme_pinned_by_a_flag() {
     let dir = TempDir::new().unwrap();
     // `--theme nord` over a config.toml that says nothing.

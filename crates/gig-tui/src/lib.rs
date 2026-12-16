@@ -151,13 +151,10 @@ pub fn run(opts: Opts) -> Result<()> {
         .and_then(|d| gig_core::context::resolve_for(&ctx.conn, &d).ok().flatten());
     let mut term = terminal::enter()?;
     let _guard = terminal::Guard;
-    // Asked in raw mode, before crossterm reads input; a pinned theme needs
-    // no answer. No answer means dark (TUI-SPEC section 7).
-    let appearance = if settings.theme == THEME_AUTO {
-        terminal::background().unwrap_or(Appearance::Dark)
-    } else {
-        Appearance::Dark
-    };
+    // Asked in raw mode, before crossterm reads input. A pinned theme is
+    // asked too: choosing auto in the session then takes the slot of the
+    // real background. No answer means dark (TUI-SPEC section 7).
+    let appearance = terminal::background().unwrap_or(Appearance::Dark);
     let (theme, warning) = catalog.pick(theme_name(&settings, appearance));
     let mode = theme::ColorMode::detect(|k| std::env::var(k).ok());
     let theme = theme.for_mode(mode);

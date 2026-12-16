@@ -16,7 +16,8 @@ use crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
 };
-use gig_core::config::{Config, Tui};
+use gig_core::config::schema::{self, Kind, SelectSource};
+use gig_core::config::{Config, Tui, THEME_AUTO};
 use gig_core::delivery::uploader_by_name;
 use gig_core::models::Draft;
 use gig_core::services::Ctx;
@@ -845,8 +846,8 @@ pub struct App {
     pub catalog: Catalog,
     /// How this terminal draws colour; applied to every theme.
     pub mode: ColorMode,
-    // Dark when the terminal did not answer or was not asked (a pinned
-    // theme): TUI-SPEC section 7, no reply means dark.
+    // Dark when the terminal did not answer: TUI-SPEC section 7, no reply
+    // means dark.
     pub appearance: Appearance,
     /// The running `[tui]` settings: config, flags and env at start, then
     /// every change accepted in Settings.
@@ -955,17 +956,49 @@ impl App {
     /// The theme picker over the current catalog, writing `key`; `None`
     /// is `T`, which writes the key the theme on screen comes from: under
     /// `auto` the slot of the terminal's appearance, else `tui.theme`
-    /// (TUI-SPEC section 7). The cursor starts on that key's theme.
+    /// (TUI-SPEC section 7). The cursor starts on that key's theme. A key
+    /// that takes `auto` lists it first, previewing the theme `auto` shows
+    /// on this terminal.
     pub fn open_picker(&mut self, key: Option<&'static str>) {
         let in_use = crate::theme_key(&self.running, self.appearance);
         let key = key.unwrap_or(in_use);
+        let auto = self.auto_theme(key);
         if key == in_use {
-            let p = Picker::new(&self.catalog, &self.theme.name, key, self.mode);
+            let p = Picker::new(
+                &self.catalog,
+                &self.theme.name,
+                key,
+                self.mode,
+                auto.as_ref(),
+            );
             self.ui.picker = Some(p.with_in_use(&self.theme));
             return;
         }
         let current = settings::raw_value(&self.running_config(), key);
-        self.ui.picker = Some(Picker::new(&self.catalog, &current, key, self.mode));
+        self.ui.picker = Some(Picker::new(
+            &self.catalog,
+            &current,
+            key,
+            self.mode,
+            auto.as_ref(),
+        ));
+    }
+
+    fn auto_theme(&self, key: &str) -> Option<Theme> {
+        let takes_auto =
+            schema::entry(key).is_some_and(|e| e.kind == Kind::Select(SelectSource::ThemeOrAuto));
+        if !takes_auto {
+            return None;
+        }
+        let auto = Tui {
+            theme: THEME_AUTO.to_string(),
+            ..self.running.clone()
+        };
+        Some(
+            self.catalog
+                .pick(crate::theme_name(&auto, self.appearance))
+                .0,
+        )
     }
 
     /// One settings change: gig-core validates and writes it in place; a
@@ -1051,7 +1084,8 @@ impl App {
             .unwrap_or_default();
         self.reload_themes();
         if let Some(p) = &self.ui.picker {
-            self.ui.picker = Some(p.rebuilt(&self.catalog, &name, self.mode));
+            let auto = self.auto_theme(p.key);
+            self.ui.picker = Some(p.rebuilt(&self.catalog, &name, self.mode, auto.as_ref()));
         }
         if let Some(b) = self.catalog.broken.iter().find(|b| b.name == name) {
             self.ui.toast = Some(Toast::warn(b.reason()));
@@ -1119,7 +1153,8 @@ impl App {
     fn rebuild_picker(&mut self) {
         if let Some(p) = &self.ui.picker {
             let at = p.highlighted().unwrap_or_default().to_string();
-            let p = p.rebuilt(&self.catalog, &at, self.mode);
+            let auto = self.auto_theme(p.key);
+            let p = p.rebuilt(&self.catalog, &at, self.mode, auto.as_ref());
             self.ui.picker = Some(if p.current == self.theme.name {
                 p.with_in_use(&self.theme)
             } else {

@@ -998,6 +998,7 @@ mod events {
             "gig-dark",
             "tui.theme_dark",
             crate::theme::ColorMode::TrueColor,
+            None,
         ));
         click_on(&mut s, 120, 36, "nord", 2, t0);
         assert_eq!(s.picker.as_ref().unwrap().highlighted(), Some("nord"));
@@ -1016,6 +1017,7 @@ mod events {
             "gig-dark",
             "tui.theme",
             crate::theme::ColorMode::TrueColor,
+            None,
         ));
         click_on(&mut s, 120, 36, "dracula", 2, t0);
         assert_eq!(click_xy(&mut s, 120, 36, 0, 35, t0), Outcome::None);
