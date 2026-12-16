@@ -169,9 +169,9 @@ fn project_types() -> Vec<&'static str> {
 /// The draft type select also allows "none".
 const NO_TYPE: &str = "none";
 
-/// Keys of the Orders view and the detail (spec 2.1 table), and of the
-/// Drafts view (2.2). `None` means "not an action key
-/// here", so the caller can pass the key on.
+/// Keys of the Orders view and the detail (TUI-SPEC section 5), quote
+/// draft rows included. `None` means "not an action key here", so the
+/// caller can pass the key on.
 pub fn view_key(ui: &mut UiState, key: KeyEvent) -> Option<Effect> {
     // Ctrl and Alt chords are never action keys (raw mode passes Ctrl+S
     // through); Shift stays allowed for `$`, `A`, `U`, `N`, `P`.
@@ -184,9 +184,6 @@ pub fn view_key(ui: &mut UiState, key: KeyEvent) -> Option<Effect> {
     let KeyCode::Char(c) = key.code else {
         return None;
     };
-    if ui.view == View::Drafts && !ui.detail_open {
-        return drafts_key(ui, c);
-    }
     // Money: `y` copies the link of the selected outstanding order.
     if ui.view == View::Money && !ui.detail_open {
         if c != 'y' {
@@ -200,9 +197,14 @@ pub fn view_key(ui: &mut UiState, key: KeyEvent) -> Option<Effect> {
     if !order_view {
         return None;
     }
-    if c == 'N' {
-        ui.popup = Some(Popup::Form(new_order_form(None)));
-        return Some(Effect::None);
+    match c {
+        'N' => return Some(open(ui, new_order_form(None))),
+        'D' => return Some(open(ui, new_draft_form())),
+        'P' => {
+            let draft = ui.selected_draft()?.clone();
+            return Some(open(ui, new_order_form(Some(&draft))));
+        }
+        _ => {}
     }
     let row = ui.selected_order()?;
     let slug = row.order.slug.clone();
@@ -247,46 +249,14 @@ fn copy_link(ui: &mut UiState, slug: String, link: Option<String>) -> Effect {
     }
 }
 
-fn drafts_key(ui: &mut UiState, c: char) -> Option<Effect> {
-    match c {
-        'N' => {
-            ui.popup = Some(Popup::Form(new_draft_form()));
-            Some(Effect::None)
-        }
-        'P' => {
-            let draft = ui.selected_draft()?.clone();
-            ui.popup = Some(Popup::Form(new_order_form(Some(&draft))));
-            Some(Effect::None)
-        }
-        _ => None,
-    }
-}
-
-/// Lines of NOTES.md shown by `Enter` in Drafts.
+/// Lines of NOTES.md shown by `Enter` on a quote draft.
 pub const NOTES_TAIL: usize = 30;
 
-/// `Enter` in Drafts: the tail of the selected draft's NOTES.md (read only).
-/// With `pane` (Medium and Wide) the tail opens as the right pane
-/// instead of a popup.
-pub fn draft_notes(ui: &mut UiState, pane: bool) {
+/// `Enter` on a quote draft: the tail of its NOTES.md, read only.
+pub fn draft_notes(ui: &mut UiState) {
     let Some(d) = ui.selected_draft() else {
         return;
     };
-    if pane {
-        let lines = match drafts::read_notes(d) {
-            Some(text) => {
-                let all: Vec<&str> = text.lines().collect();
-                let skip = all.len().saturating_sub(NOTES_TAIL);
-                all[skip..].iter().map(|l| l.to_string()).collect()
-            }
-            None => vec![format!("no NOTES.md in {}", d.notes_dir)],
-        };
-        ui.notes_pane = Some(crate::app::NotesPane {
-            draft_id: d.id,
-            lines,
-        });
-        return;
-    }
     let title = format!("notes {}", d.slug);
     ui.popup = Some(match drafts::read_notes(d) {
         Some(text) => {

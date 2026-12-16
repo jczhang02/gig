@@ -391,10 +391,11 @@ impl Theme {
         Style::new().fg(self.accent)
     }
 
-    /// Short links: underlined `text`.
+    /// Links (Short Links, Pan Shares, URLs): underlined `accent`;
+    /// underline means "link" and nothing else (TUI-DESIGN section 3).
     pub fn link(&self) -> Style {
         Style::new()
-            .fg(self.text)
+            .fg(self.accent)
             .add_modifier(Modifier::UNDERLINED)
     }
 

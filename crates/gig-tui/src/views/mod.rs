@@ -5,10 +5,10 @@
 //! stay aligned.
 
 pub mod detail;
-pub mod drafts;
 pub mod history;
 pub mod money;
 pub mod orders;
+pub mod tiles;
 
 use crate::app::View;
 use crate::text;
@@ -25,7 +25,6 @@ use ratatui::Frame;
 pub fn render(frame: &mut Frame, area: Rect, view: View, cx: &RenderCx) {
     match view {
         View::Orders => orders::render(frame, area, cx),
-        View::Drafts => drafts::render(frame, area, cx),
         View::Money => money::render(frame, area, cx),
         View::History => history::render(frame, area, cx),
     }
@@ -34,16 +33,19 @@ pub fn render(frame: &mut Frame, area: Rect, view: View, cx: &RenderCx) {
 /// `3 of 5`: rows the current view's filter keeps, of all its rows.
 pub fn filter_count(state: &crate::app::UiState) -> String {
     let (shown, all) = match state.view {
-        View::Orders => (
-            state.order_list().len(),
-            state.data.active_orders(state.show_closed).len(),
-        ),
+        View::Orders => (state.entries().len(), state.data.orders_list().len()),
         View::History => (state.order_list().len(), state.data.orders.len()),
-        View::Drafts => (state.draft_list().len(), state.data.open_drafts().count()),
         View::Money => (0, 0),
     };
     format!("{shown} of {all}")
 }
+
+// Columns of the 2026-09-29 History and Money bodies, which issue 07
+// rewrites (section 6.3 of that design).
+pub const SLUG: usize = 22;
+pub const STATUS: usize = 13;
+pub const PRICE: usize = 6;
+pub const GAP: usize = 2;
 
 /// First item to draw so that item `selected` (of rows `heights`) is fully
 /// inside `rows` lines. The selection sits as low as needed, never lower.
@@ -120,25 +122,6 @@ pub(crate) fn status_style(cx: &RenderCx, row: &crate::data::OrderRow) -> Style 
         cx.theme.muted()
     } else {
         cx.theme.status(row.order.status)
-    }
-}
-
-/// Days in status: `muted`, bold `unpaid` when a delivered order is
-/// overdue; a `dim` dot when unknown.
-pub(crate) fn days_cell(row: &crate::data::OrderRow, cells: usize, cx: &RenderCx) -> Span<'static> {
-    let t = cx.theme;
-    match row.days_in_status {
-        None => empty_right(cells, t),
-        Some(d) => {
-            let style = if row.group == crate::data::Group::Closed {
-                t.text().fg(t.archived)
-            } else if overdue(row) {
-                t.title().fg(t.unpaid)
-            } else {
-                t.muted()
-            };
-            cell_right(&format!("{d}d"), cells, style)
-        }
     }
 }
 

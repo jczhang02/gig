@@ -1,306 +1,761 @@
-//! Orders view (TUI-DESIGN.md section 8): the active orders under group
-//! headings, one line each, the selected one on the selection band with a
-//! second line.
+//! Orders view (TUI-SPEC 3.1, TUI-DESIGN sections 8 to 10): the money
+//! tiles, one list grouped Owed, In warranty, In progress, Queued and Quote
+//! drafts whose selected row expands in place into a tree, and Recent
+//! activity in the rows the list leaves.
 
-use super::{
-    banded, cell, cell_right, days_cell, empty, gap, highlighted, marker, price_cell, status_chip,
-    status_style, window_start, DOT,
-};
-use crate::data::{day_part, Group, OrderRow};
+use super::{banded, gap, tiles, DOT};
+use crate::actions::latest_link;
+use crate::data::{self, day_part, short_day, Entry, Group, OrderRow};
 use crate::mouse::{span_x, Target};
 use crate::text;
-use crate::ui::{BodyClass, RenderCx, MIN_TITLE};
-use gig_core::models::OrderStatus;
+use crate::theme::{Theme, OVERDUE_DAYS};
+use crate::ui::{tiles_shown, RenderCx, WidthClass};
+use gig_core::models::{Channel, Draft, OrderStatus, Package, PackageStatus};
 use ratatui::layout::Rect;
-use ratatui::style::Modifier;
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
+use std::collections::HashSet;
+use std::ops::Range;
 
-/// Cells of the fixed columns (section 6.3).
-pub const SLUG: usize = 22;
-pub const STATUS: usize = 13;
-pub const NEXT: usize = 15;
-pub const DAYS: usize = 4;
-pub const PRICE: usize = 6;
-/// Between columns.
+pub const MARKER: usize = 2;
 pub const GAP: usize = 2;
+// 25, one more than TUI-DESIGN first said, so the longest next action,
+// `await client confirmation`, stays whole.
+pub const NEXT: usize = 25;
+pub const LABEL: usize = 9;
+pub const TREE_MAX: usize = 5;
+pub const RECENT_MIN: usize = 4;
+pub const RECENT_SLUG: usize = 24;
+// A Pan Share's `?pwd=` code sits in its last 10 cells.
+const LINK_KEEP: usize = 10;
 
-/// Column layout of one list width.
+// Zero means the column is not drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Columns {
-    /// Glyph plus its space: 2, or 0 with `--no-icons`.
+    pub class: WidthClass,
     pub icon: usize,
-    /// The `next` column (Wide only).
-    pub next: bool,
-    /// 0 when the title column is dropped.
+    pub slug: usize,
+    pub chip: usize,
+    pub days: usize,
+    pub price: usize,
     pub title: usize,
+    pub next: usize,
 }
 
 impl Columns {
-    pub fn fit(width: usize, class: BodyClass, icons: bool) -> Self {
-        let icon = if icons { 2 } else { 0 };
-        let next = class == BodyClass::Wide;
-        let mut c = Self {
-            icon,
-            next,
-            title: 0,
+    pub fn of(width: usize, class: WidthClass, icons: bool) -> Self {
+        let (icon, slug, chip, days, price) = match class {
+            WidthClass::Wide => (2, 28, 15, 5, 9),
+            WidthClass::Medium => (2, 26, 15, 5, 9),
+            WidthClass::Narrow => (2, 24, 15, 0, 9),
+            WidthClass::Compact => (0, 22, 10, 0, 8),
         };
-        let title = width.saturating_sub(c.fixed() + GAP);
-        c.title = if title >= MIN_TITLE { title } else { 0 };
+        let mut c = Self {
+            class,
+            icon: if icons { icon } else { 0 },
+            slug,
+            chip: if icons { chip } else { chip - 2 },
+            days,
+            price,
+            title: 0,
+            next: if class == WidthClass::Wide { NEXT } else { 0 },
+        };
+        c.title = width.saturating_sub(c.fixed());
         c
     }
 
-    /// Cells before the slug column: marker, space, glyph, space.
     pub fn indent(&self) -> usize {
-        2 + self.icon
+        MARKER + self.icon
     }
 
-    /// Cells up to the end of the price column.
     pub fn fixed(&self) -> usize {
-        let next = if self.next { NEXT + GAP } else { 0 };
-        self.indent() + SLUG + GAP + STATUS + GAP + next + DAYS + GAP + PRICE
+        let days = if self.days > 0 { self.days + GAP } else { 0 };
+        let next = if self.next > 0 { GAP + self.next } else { 0 };
+        self.indent() + self.slug + GAP + self.chip + GAP + days + self.price + GAP + next
+    }
+
+    pub fn label_x(&self) -> usize {
+        self.indent() + 3
+    }
+
+    pub fn value_x(&self) -> usize {
+        self.label_x() + LABEL
     }
 }
 
-/// One screen row of the list.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Blank,
+    Heading,
+    Row,
+    Tree,
+}
+
+// `above` and `below` count rows, not lines: they are what the user moves
+// through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    pub start: usize,
+    pub end: usize,
+    pub above: usize,
+    pub sticky: bool,
+    pub below: usize,
+}
+
+impl Window {
+    pub fn height(&self) -> usize {
+        usize::from(self.above > 0)
+            + usize::from(self.sticky)
+            + (self.end - self.start)
+            + usize::from(self.below > 0)
+    }
+}
+
+// Hidden rows are counted at each end, so a scrolled list never looks
+// complete. A window cut short ends on a row: a trailing blank line or
+// heading would set the `↓` line apart from the rows it counts.
+pub fn window(kinds: &[Kind], sel: Range<usize>, rows: usize) -> Window {
+    let n = kinds.len();
+    if n <= rows {
+        return Window {
+            start: 0,
+            end: n,
+            above: 0,
+            sticky: false,
+            below: 0,
+        };
+    }
+    let count = |r: &[Kind]| r.iter().filter(|k| **k == Kind::Row).count();
+    let mut start = 0;
+    loop {
+        if kinds[start] == Kind::Blank && start + 1 < n {
+            start += 1;
+            continue;
+        }
+        let above = count(&kinds[..start]);
+        let sticky = start > 0 && kinds[start] != Kind::Heading;
+        let avail = rows.saturating_sub(usize::from(above > 0) + usize::from(sticky));
+        let mut end = (start + avail).min(n);
+        if count(&kinds[end..]) > 0 {
+            end = (start + avail.saturating_sub(1)).min(n);
+            while end > start + 1 && matches!(kinds[end - 1], Kind::Blank | Kind::Heading) {
+                end -= 1;
+            }
+        }
+        if sel.end <= end || start >= sel.start {
+            return Window {
+                start,
+                end,
+                above,
+                sticky,
+                below: count(&kinds[end..]),
+            };
+        }
+        start += 1;
+    }
+}
+
 enum Item<'a> {
     Blank,
-    Heading(Heading),
-    Row(&'a OrderRow),
-    /// The second line of the selected row.
-    Second(&'a OrderRow),
+    Heading(Group),
+    Row(Entry<'a>),
+    Tree(usize),
 }
 
-/// A group heading: its word, and the rows it covers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Heading {
-    group: Group,
-    cancelled: bool,
+impl Item<'_> {
+    fn kind(&self) -> Kind {
+        match self {
+            Item::Blank => Kind::Blank,
+            Item::Heading(_) => Kind::Heading,
+            Item::Row(_) => Kind::Row,
+            Item::Tree(_) => Kind::Tree,
+        }
+    }
 }
 
-impl Heading {
-    fn of(r: &OrderRow) -> Self {
-        Self {
-            group: r.group,
-            cancelled: r.order.status == OrderStatus::Cancelled,
-        }
-    }
-
-    fn word(&self) -> &'static str {
-        match (self.group, self.cancelled) {
-            (Group::Unpaid, _) => "owed",
-            (Group::Warranty, _) => "paid",
-            (Group::InProgress, _) => "in progress",
-            (Group::Queued, _) => "queued",
-            (Group::Closed, false) => "archived",
-            (Group::Closed, true) => "cancelled",
-        }
-    }
+struct TreeLine {
+    line: Line<'static>,
+    link: Option<String>,
+    // The hints and the cell they start at, so clicks find their keys.
+    hints: Option<(usize, Line<'static>)>,
 }
 
 pub fn render(frame: &mut Frame, area: Rect, cx: &RenderCx) {
-    let t = cx.theme;
-    let rows = cx.state.order_list();
-    let class = BodyClass::of(frame.area().width);
-    let cols = Columns::fit(usize::from(area.width), class, cx.icons.enabled);
-    let header = header(cx, &cols);
-    if rows.is_empty() {
-        frame.render_widget(Paragraph::new(header), area);
-        let filter = cx.state.filter();
-        let msg: &[&str] = if !filter.is_empty() {
-            &["no order matches the filter", "Esc clears it"]
-        } else if cx.state.show_closed {
-            &["no orders yet", "N new order"]
-        } else {
-            &["nothing needs you", "N new order"]
-        };
-        let body = Rect {
-            y: area.y + 2,
-            height: area.height.saturating_sub(2),
-            ..area
-        };
-        empty(frame, body, t, msg);
+    let term = frame.area();
+    let mut y = area.y;
+    if tiles_shown(cx.state, term) && area.height > tiles::ROWS {
+        tiles::render(frame, Rect::new(area.x, y, area.width, tiles::ROWS), cx);
+        y += tiles::ROWS + 1;
+    }
+    let list = Rect::new(area.x, y, area.width, area.bottom().saturating_sub(y));
+    if list.height == 0 {
         return;
     }
-    let selected_id = cx.state.selected_order().map(|r| r.order.id);
-    let mut items = Vec::new();
-    let mut last: Option<Heading> = None;
-    let mut target = 0;
-    for r in &rows {
-        let h = Heading::of(r);
-        if last != Some(h) {
-            items.push(Item::Blank);
-            items.push(Item::Heading(h));
-            last = Some(h);
-        }
-        items.push(Item::Row(r));
-        target = if Some(r.order.id) == selected_id {
-            if has_second_line(r, &cols) {
-                items.push(Item::Second(r));
-            }
-            items.len() - 1
+    let t = cx.theme;
+    let entries = cx.state.entries();
+    if entries.is_empty() {
+        let msg = if cx.state.filter().trim().is_empty() {
+            "no orders yet \u{b7} /new registers one"
         } else {
-            target
+            "no order matches the filter \u{b7} esc clears it"
         };
+        let line = Line::from(Span::styled(
+            text::truncate(msg, usize::from(list.width)),
+            t.muted(),
+        ));
+        frame.render_widget(Paragraph::new(line), Rect { height: 1, ..list });
+        return;
     }
-    let body_rows = area.height.saturating_sub(1);
-    let heights = vec![1; items.len()];
-    let mut start = window_start(&heights, target, body_rows);
-    let mut lines = vec![header];
-    // Sticky heading: a scrolled list names the group of its first row.
-    if matches!(items.get(start), Some(Item::Row(_) | Item::Second(_))) {
-        start = window_start(&heights, target, body_rows.saturating_sub(1));
-        if let Some(Item::Row(r) | Item::Second(r)) = items.get(start) {
-            lines.push(heading_line(cx, &cols, Heading::of(r), &rows));
+    let class = WidthClass::of(term.width);
+    let cols = Columns::of(usize::from(list.width), class, cx.icons.enabled);
+    let width = usize::from(list.width);
+    let selected = cx.state.selected_entry();
+    let tree = selected.map_or_else(Vec::new, |e| tree(cx, &cols, e, width));
+    let mut items: Vec<Item> = Vec::new();
+    let mut sel = 0..0;
+    let mut last: Option<Group> = None;
+    for e in &entries {
+        if last != Some(e.group()) {
+            if last.is_some() {
+                items.push(Item::Blank);
+            }
+            items.push(Item::Heading(e.group()));
+            last = Some(e.group());
+        }
+        let at = items.len();
+        items.push(Item::Row(*e));
+        if Some(e.key()) == selected.map(|s| s.key()) {
+            items.extend((0..tree.len()).map(Item::Tree));
+            sel = at..items.len();
         }
     }
-    let width = area.width;
+    let kinds: Vec<Kind> = items.iter().map(Item::kind).collect();
+    let rows = usize::from(list.height);
+    let win = window(&kinds, sel, rows);
     let hits = &cx.state.hits;
-    for item in items.iter().skip(start) {
-        if lines.len() >= usize::from(area.height) {
-            break;
+    let mut lines: Vec<Line> = Vec::new();
+    let mut row_y = list.y;
+    let more = |arrow: &str, n: usize| {
+        Line::from(vec![
+            gap(cols.indent()),
+            Span::styled(format!("{arrow} {n} more"), t.muted()),
+        ])
+    };
+    if win.above > 0 {
+        lines.push(more("\u{2191}", win.above));
+        row_y += 1;
+    }
+    if win.sticky {
+        let g = items[..win.start].iter().rev().find_map(group_of);
+        if let Some(g) = g {
+            lines.push(heading(cx, g, &entries));
+            row_y += 1;
         }
-        // Mouse: both lines of a row select its order; the link copies.
-        let y = area.y + lines.len() as u16;
-        if let Item::Row(r) | Item::Second(r) = item {
-            hits.add(Rect::new(area.x, y, width, 1), Target::Order(r.order.id));
-        }
-        if let Item::Second(r) = item {
-            let line = second_line(cx, &cols, r, width);
-            if let (Some((dx, w)), Some((_, Some(link)))) = (span_x(&line, t.link()), last_sent(r))
-            {
-                hits.add(
-                    Rect::new(area.x + dx, y, w, 1),
-                    Target::Link(link.to_string()),
-                );
-            }
-        }
-        lines.push(match item {
+    }
+    let row_target = |e: &Entry| match e {
+        Entry::Order(r) => Target::Order(r.order.id),
+        Entry::Draft(d) => Target::Draft(d.id),
+    };
+    for item in &items[win.start..win.end] {
+        let rect = Rect::new(list.x, row_y, list.width, 1);
+        let line = match item {
             Item::Blank => Line::raw(""),
-            Item::Heading(h) => heading_line(cx, &cols, *h, &rows),
-            Item::Row(r) if Some(r.order.id) == selected_id => {
-                banded(row_line(cx, &cols, r, true), width, t)
+            Item::Heading(g) => heading(cx, *g, &entries),
+            Item::Row(e) => {
+                hits.add(rect, row_target(e));
+                let on = Some(e.key()) == selected.map(|s| s.key());
+                let line = row(cx, &cols, *e, on);
+                if on {
+                    banded(line, list.width, t)
+                } else {
+                    line
+                }
             }
-            Item::Row(r) => row_line(cx, &cols, r, false),
-            Item::Second(r) => banded(second_line(cx, &cols, r, width), width, t),
-        });
+            Item::Tree(i) => {
+                let tl = &tree[*i];
+                if let Some(e) = selected {
+                    hits.add(rect, row_target(&e));
+                }
+                if let (Some(url), Some((dx, w))) = (&tl.link, span_x(&tl.line, t.link())) {
+                    hits.add(
+                        Rect::new(list.x + dx, row_y, w, 1),
+                        Target::Link(url.clone()),
+                    );
+                }
+                if let Some((dx, hint)) = &tl.hints {
+                    hits.hints(list.x + *dx as u16, row_y, hint, list.right());
+                }
+                banded(tl.line.clone(), list.width, t)
+            }
+        };
+        lines.push(line);
+        row_y += 1;
     }
-    frame.render_widget(Paragraph::new(lines), area);
+    if win.below > 0 {
+        lines.push(more("\u{2193}", win.below));
+    }
+    let used = lines.len();
+    frame.render_widget(Paragraph::new(lines), list);
+    let free = rows.saturating_sub(used);
+    if win.below == 0 && free >= RECENT_MIN {
+        let r = Rect::new(
+            list.x,
+            list.y + used as u16 + 1,
+            list.width,
+            free as u16 - 1,
+        );
+        recent(frame, r, cx, &entries);
+    }
 }
 
-/// Row 2: the column names, aligned with the columns, all `muted`.
-fn header(cx: &RenderCx, c: &Columns) -> Line<'static> {
-    let m = cx.theme.muted();
-    let mut spans = vec![
-        gap(c.indent()),
-        cell("order", SLUG, m),
-        gap(GAP),
-        cell("status", STATUS, m),
-        gap(GAP),
-    ];
-    if c.next {
-        spans.push(cell("next", NEXT, m));
-        spans.push(gap(GAP));
+fn group_of(item: &Item) -> Option<Group> {
+    match item {
+        Item::Heading(g) => Some(*g),
+        Item::Row(e) => Some(e.group()),
+        _ => None,
     }
-    spans.extend([
-        cell_right("days", DAYS, m),
-        gap(GAP),
-        cell_right(cx.state.data.currency(), PRICE, m),
-    ]);
-    if c.title > 0 {
-        spans.push(gap(GAP));
-        spans.push(Span::styled("title", m));
-    }
-    Line::from(spans)
 }
 
-/// `  owed  2` with the group's money total right-aligned in the price
-/// column, all `muted`.
-fn heading_line(cx: &RenderCx, c: &Columns, h: Heading, rows: &[&OrderRow]) -> Line<'static> {
-    let m = cx.theme.muted();
-    let members: Vec<&&OrderRow> = rows.iter().filter(|r| Heading::of(r) == h).collect();
-    let total: i64 = members.iter().filter_map(|r| r.order.price_minor).sum();
-    let lead = format!("  {}  {}", h.word(), members.len());
-    let total = text::money(total);
-    let pad = c
-        .fixed()
-        .saturating_sub(text::width(&lead) + text::width(&total));
+pub fn group_hue(t: &Theme, g: Group) -> Color {
+    match g {
+        Group::Unpaid => t.unpaid,
+        Group::Warranty => t.warranty,
+        Group::InProgress => t.active,
+        Group::Queued => t.queued,
+        Group::Drafts | Group::Closed => t.archived,
+    }
+}
+
+// Quote drafts have no price, so their heading shows a count only.
+fn heading(cx: &RenderCx, g: Group, entries: &[Entry]) -> Line<'static> {
+    let t = cx.theme;
+    let members: Vec<&Entry> = entries.iter().filter(|e| e.group() == g).collect();
+    let mut summary = members.len().to_string();
+    if g != Group::Drafts {
+        let total: i64 = members
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Order(r) => r.order.price_minor,
+                Entry::Draft(_) => None,
+            })
+            .sum();
+        summary.push_str(&format!(
+            " {DOT} {} {}",
+            text::money(total),
+            cx.state.data.currency()
+        ));
+    }
     Line::from(vec![
-        Span::styled(lead, m),
-        gap(pad),
-        Span::styled(total, m),
+        Span::styled("\u{25cf}", Style::new().fg(group_hue(t, g))),
+        Span::raw(" "),
+        Span::styled(g.label(), t.title()),
+        Span::raw("  "),
+        Span::styled(summary, t.muted()),
     ])
 }
 
-/// `warranty until 2026-10-05` shortened to `until 10-05` for the column,
-/// `await client confirmation` to `await confirm`.
-fn next_short(next: &str) -> String {
+fn chip_word(cx: &RenderCx, cols: &Columns, e: &Entry) -> (&'static str, &'static str) {
+    let short = cols.class == WidthClass::Compact;
+    match e {
+        Entry::Draft(_) => ("draft", cx.icons.draft()),
+        Entry::Order(r) => {
+            let s = r.order.status;
+            let word = match (s, short) {
+                (OrderStatus::Delivered, true) => "owed",
+                (OrderStatus::InProgress, true) => "doing",
+                (OrderStatus::Archived | OrderStatus::Cancelled, true) => "closed",
+                _ => super::status_word(s),
+            };
+            (word, cx.icons.status(s))
+        }
+    }
+}
+
+// A paid order past its warranty waits for the archive: amber means "in
+// warranty", so it takes the archived chip.
+fn chip_colours(t: &Theme, e: &Entry) -> (Color, Color) {
+    match e {
+        Entry::Draft(_) => t.chip(OrderStatus::Archived),
+        Entry::Order(r) if r.order.status == OrderStatus::Paid && r.next_action == "archive" => {
+            t.chip(OrderStatus::Archived)
+        }
+        Entry::Order(r) => t.chip(r.order.status),
+    }
+}
+
+// Under NO_COLOR a fill shows nothing, so brackets mark the chip.
+fn chip(cx: &RenderCx, cols: &Columns, e: &Entry) -> Vec<Span<'static>> {
+    let t = cx.theme;
+    let (word, icon) = chip_word(cx, cols, e);
+    let label = cx.icons.label(icon, word);
+    let (body, style) = if t.no_color() {
+        (format!("[{label}]"), Style::new())
+    } else {
+        let (fg, fill) = chip_colours(t, e);
+        (format!(" {label} "), Style::new().fg(fg).bg(fill))
+    };
+    let body = text::truncate(&body, cols.chip);
+    let pad = cols.chip.saturating_sub(text::width(&body));
+    vec![Span::styled(body, style), gap(pad)]
+}
+
+fn right(s: &str, cells: usize, style: Style) -> Span<'static> {
+    let s = text::truncate(s, cells);
+    let pad = cells.saturating_sub(text::width(&s));
+    Span::styled(format!("{}{s}", " ".repeat(pad)), style)
+}
+
+fn overdue(e: &Entry) -> bool {
+    matches!(e, Entry::Order(r) if r.order.status == OrderStatus::Delivered
+        && r.days_in_status.is_some_and(|d| d >= OVERDUE_DAYS))
+}
+
+fn days_style(t: &Theme, e: &Entry) -> Style {
+    if overdue(e) {
+        t.title().fg(t.unpaid)
+    } else {
+        t.muted()
+    }
+}
+
+// The year is the current one or the next; the column has no room for it.
+pub fn next_text(next: &str) -> String {
     match next.strip_prefix("warranty until ") {
-        Some(d) => format!("until {}", d.get(5..).unwrap_or(d)),
-        None if next == "await client confirmation" => "await confirm".into(),
+        Some(d) => format!("warranty until {}", short_day(d)),
         None => next.to_string(),
     }
 }
 
-fn row_line(cx: &RenderCx, c: &Columns, r: &OrderRow, selected: bool) -> Line<'static> {
+pub fn row(cx: &RenderCx, cols: &Columns, e: Entry, selected: bool) -> Line<'static> {
     let t = cx.theme;
-    let o = &r.order;
-    let closed = r.group == Group::Closed;
-    let ink = if closed {
-        t.text().fg(t.archived)
+    let today = &cx.state.data.today;
+    let mut spans = if selected {
+        vec![
+            Span::styled("\u{276f}", t.accent().add_modifier(Modifier::BOLD)),
+            Span::raw(" "),
+        ]
     } else {
-        t.text()
+        vec![gap(MARKER)]
     };
-    let icon_style = if closed { ink } else { t.muted() };
-    let mut spans: Vec<Span<'static>> = marker(selected, t).into();
-    if c.icon > 0 {
-        spans.push(Span::styled(
-            cx.icons.project_type(o.project_type),
-            icon_style,
-        ));
+    if cols.icon > 0 {
+        let icon = match e {
+            Entry::Order(r) => cx.icons.project_type(r.order.project_type),
+            Entry::Draft(_) => cx.icons.draft(),
+        };
+        spans.push(Span::styled(icon, t.muted()));
         spans.push(Span::raw(" "));
     }
-    let slug_style = if selected {
-        ink.add_modifier(Modifier::BOLD)
-    } else {
-        ink
-    };
-    spans.extend(highlighted(&o.slug, SLUG, cx.state.filter(), slug_style));
+    let slug = if selected { t.title() } else { t.text() };
+    spans.push(Span::styled(text::fit(e.slug(), cols.slug), slug));
     spans.push(gap(GAP));
-    let chip = if closed { ink } else { status_style(cx, r) };
-    spans.push(cell(&status_chip(cx, o.status), STATUS, chip));
+    spans.extend(chip(cx, cols, &e));
     spans.push(gap(GAP));
-    if c.next {
-        // Closed orders have no next step: an empty dim `·`, not `none`.
-        if closed {
-            spans.push(cell(DOT, NEXT, t.dim()));
-        } else {
-            spans.push(cell(&next_short(&r.next_action), NEXT, ink));
-        }
+    if cols.days > 0 {
+        spans.push(match e.days(today) {
+            Some(d) => right(&format!("{d}d"), cols.days, days_style(t, &e)),
+            None => right(DOT, cols.days, t.dim()),
+        });
         spans.push(gap(GAP));
     }
-    spans.push(days_cell(r, DAYS, cx));
-    spans.push(gap(GAP));
-    spans.push(price_cell(o.price_minor, PRICE, ink, t));
-    if c.title > 0 {
+    let price = match e {
+        Entry::Order(r) => r.order.price_minor,
+        Entry::Draft(_) => None,
+    };
+    spans.push(match price {
+        Some(p) => right(&text::money(p), cols.price, t.text()),
+        None => right(DOT, cols.price, t.dim()),
+    });
+    if cols.title > 0 {
         spans.push(gap(GAP));
-        spans.push(cell(&o.title, c.title, ink));
+        let title = if selected { t.text() } else { t.muted() };
+        spans.push(Span::styled(
+            text::fit(&text::flatten(e.title()), cols.title),
+            title,
+        ));
+    }
+    if cols.next > 0 {
+        spans.push(gap(GAP));
+        spans.push(match e {
+            Entry::Order(r) => {
+                Span::styled(text::fit(&next_text(&r.next_action), cols.next), t.muted())
+            }
+            Entry::Draft(_) => Span::styled(text::fit(DOT, cols.next), t.dim()),
+        });
     }
     Line::from(spans)
 }
 
-/// The newest sent package: its sent date and link.
-fn last_sent(r: &OrderRow) -> Option<(&str, Option<&str>)> {
-    r.packages
+pub fn clip(spans: Vec<Span<'static>>, room: usize) -> Vec<Span<'static>> {
+    let mut out = Vec::new();
+    let mut used = 0;
+    for s in spans {
+        let w = text::width(&s.content);
+        if used + w <= room {
+            used += w;
+            out.push(s);
+            continue;
+        }
+        let left = room - used;
+        if left > 0 {
+            out.push(Span::styled(text::truncate(&s.content, left), s.style));
+        }
+        break;
+    }
+    out
+}
+
+fn spans_width(spans: &[Span]) -> usize {
+    spans.iter().map(|s| text::width(&s.content)).sum()
+}
+
+fn tree_prefix(cx: &RenderCx, cols: &Columns, first: bool, label: &str) -> Vec<Span<'static>> {
+    let t = cx.theme;
+    let branch = if first { "\u{2514}" } else { " " };
+    vec![
+        gap(cols.indent()),
+        Span::styled(branch, t.dim()),
+        gap(2),
+        Span::styled(text::fit(label, LABEL), t.muted()),
+    ]
+}
+
+fn hint_spans(cx: &RenderCx, hints: &[(&'static str, &'static str)]) -> Vec<Span<'static>> {
+    let t = cx.theme;
+    let mut out = Vec::new();
+    for (i, (k, l)) in hints.iter().enumerate() {
+        if i > 0 {
+            out.push(gap(2));
+        }
+        out.push(Span::styled(*k, t.key()));
+        out.push(Span::styled(format!(" {l}"), t.muted()));
+    }
+    out
+}
+
+// The value says something (the days moved there at Narrow and Compact),
+// the hints repeat `?`: hints go first, the last one first, until the
+// value fits; only then is the value cut.
+fn hinted(
+    cx: &RenderCx,
+    prefix: Vec<Span<'static>>,
+    value: Vec<Span<'static>>,
+    mut hints: Vec<(&'static str, &'static str)>,
+    width: usize,
+) -> TreeLine {
+    let lead = spans_width(&prefix);
+    let value_w = spans_width(&value);
+    let room = |hints: &[(&'static str, &'static str)]| {
+        let h = spans_width(&hint_spans(cx, hints));
+        width.saturating_sub(lead + if h > 0 { h + 2 } else { 0 })
+    };
+    while !hints.is_empty() && room(&hints) < value_w {
+        hints.pop();
+    }
+    let value = clip(value, room(&hints));
+    let hint = hint_spans(cx, &hints);
+    let pad = width.saturating_sub(lead + spans_width(&value) + spans_width(&hint));
+    let mut spans = prefix;
+    spans.extend(value);
+    let at = spans_width(&spans) + pad;
+    spans.push(gap(pad));
+    spans.extend(hint.iter().cloned());
+    TreeLine {
+        line: Line::from(spans),
+        link: None,
+        hints: (!hints.is_empty()).then(|| (at, Line::from(hint))),
+    }
+}
+
+fn plain(prefix: Vec<Span<'static>>, value: Vec<Span<'static>>, width: usize) -> TreeLine {
+    let room = width.saturating_sub(spans_width(&prefix));
+    let mut spans = prefix;
+    spans.extend(clip(value, room));
+    TreeLine {
+        line: Line::from(spans),
+        link: None,
+        hints: None,
+    }
+}
+
+fn days_suffix(cx: &RenderCx, cols: &Columns, e: &Entry) -> Vec<Span<'static>> {
+    let t = cx.theme;
+    let days = e.days(&cx.state.data.today);
+    match days {
+        Some(d) if cols.days == 0 => vec![
+            Span::styled(format!(" {DOT} "), t.dim()),
+            Span::styled(format!("{d}d"), days_style(t, e)),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+pub fn order_hints(r: &OrderRow) -> Vec<(&'static str, &'static str)> {
+    let link = latest_link(r).is_some();
+    let checked = r
+        .packages
         .iter()
-        .filter_map(|p| {
-            let at = p.sent_at.as_deref()?;
-            let link = p.short_url.as_deref().or(p.remote_url.as_deref());
-            Some((at, link))
-        })
-        .max_by(|a, b| a.0.cmp(b.0))
+        .any(|p| p.status == PackageStatus::Checked);
+    let mut out = Vec::new();
+    match r.order.status {
+        OrderStatus::Queued => out.push(("s", "start")),
+        OrderStatus::InProgress if checked => out.push(("u", "upload")),
+        OrderStatus::Delivered => out.push(("p", "paid")),
+        OrderStatus::Paid if r.next_action == "archive" => out.push(("A", "archive")),
+        OrderStatus::Paid if r.scorecard.is_none() => out.push(("k", "score")),
+        _ => {}
+    }
+    if link && matches!(r.order.status, OrderStatus::Delivered | OrderStatus::Paid) {
+        out.push(("y", "copy link"));
+    }
+    out.push(("n", "note"));
+    if r.order.status == OrderStatus::InProgress && r.order.dev_path.is_some() {
+        out.push(("e", "JOB.md"));
+    }
+    out
+}
+
+fn tree(cx: &RenderCx, cols: &Columns, e: Entry, width: usize) -> Vec<TreeLine> {
+    let mut lines = match e {
+        Entry::Order(r) => order_tree(cx, cols, &e, r, width),
+        Entry::Draft(d) => draft_tree(cx, cols, &e, d, width),
+    };
+    lines.truncate(TREE_MAX);
+    lines
+}
+
+fn order_tree(
+    cx: &RenderCx,
+    cols: &Columns,
+    e: &Entry,
+    r: &OrderRow,
+    width: usize,
+) -> Vec<TreeLine> {
+    let t = cx.theme;
+    let mut value = vec![Span::styled(next_text(&r.next_action), t.text())];
+    value.extend(days_suffix(cx, cols, e));
+    let mut out = vec![hinted(
+        cx,
+        tree_prefix(cx, cols, true, "Next"),
+        value,
+        order_hints(r),
+        width,
+    )];
+    let mut packages: Vec<&Package> = r
+        .packages
+        .iter()
+        .filter(|p| p.status != PackageStatus::Legacy)
+        .collect();
+    packages.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    for p in packages.into_iter().take(2) {
+        out.push(package_line(cx, cols, p, width));
+    }
+    if let Some(entry) = r.job.latest_status() {
+        out.push(plain(
+            tree_prefix(cx, cols, false, "Latest"),
+            dated(t, entry),
+            width,
+        ));
+    }
+    let open = r.job.open_questions.len();
+    if open > 0 {
+        let noun = if open == 1 { "question" } else { "questions" };
+        let value = vec![
+            Span::styled(open.to_string(), t.text().fg(t.warranty)),
+            Span::styled(format!(" open {noun}"), t.text()),
+        ];
+        out.push(plain(tree_prefix(cx, cols, false, "Client"), value, width));
+    }
+    out
+}
+
+fn package_line(cx: &RenderCx, cols: &Columns, p: &Package, width: usize) -> TreeLine {
+    let t = cx.theme;
+    let mut value = Vec::new();
+    let icon = cx.icons.package();
+    if !icon.is_empty() {
+        value.push(Span::styled(icon, t.muted()));
+        value.push(Span::raw(" "));
+    }
+    let status = if p.status == PackageStatus::Checked {
+        t.text().fg(t.queued)
+    } else {
+        t.text()
+    };
+    value.push(Span::styled(p.kind.as_str(), t.text()));
+    value.push(Span::styled(format!(" {DOT} "), t.dim()));
+    value.push(Span::styled(p.status.as_str(), status));
+    if let Some(c) = p.channel {
+        let day = p.sent_at.as_deref().and_then(day_part).map(short_day);
+        let sent = match day {
+            Some(d) => format!("{c} {d}"),
+            None => c.to_string(),
+        };
+        value.push(Span::styled(format!(" {DOT} "), t.dim()));
+        value.push(Span::styled(sent, t.text()));
+    }
+    let prefix = tree_prefix(cx, cols, false, "Package");
+    let lead = spans_width(&prefix) + spans_width(&value);
+    let url = p.short_url.as_deref().or(p.remote_url.as_deref());
+    // A Folder Copy holds a path: no link, nothing to copy (CONTEXT.md).
+    let folder = p.channel == Some(Channel::Folder) && p.short_url.is_none();
+    let link_icon = cx.icons.link();
+    let icon_w = if link_icon.is_empty() || folder { 0 } else { 2 };
+    let room = width.saturating_sub(lead + 2 + icon_w);
+    let mut line = plain(prefix, value, width);
+    let Some(url) = url.filter(|_| room >= LINK_KEEP + 2) else {
+        return line;
+    };
+    let shown = text::truncate_middle(text::strip_scheme(url), room, LINK_KEEP);
+    line.line.spans.push(gap(2));
+    if folder {
+        line.line.spans.push(Span::styled(shown, t.muted()));
+        return line;
+    }
+    if icon_w > 0 {
+        line.line.spans.push(Span::styled(link_icon, t.accent()));
+        line.line.spans.push(Span::raw(" "));
+    }
+    line.line.spans.push(Span::styled(shown, t.link()));
+    line.link = Some(url.to_string());
+    line
+}
+
+fn draft_tree(cx: &RenderCx, cols: &Columns, e: &Entry, d: &Draft, width: usize) -> Vec<TreeLine> {
+    let t = cx.theme;
+    let mut value = match d.material_path.as_deref() {
+        Some(m) => vec![Span::styled(text::flatten(m), t.text())],
+        None => vec![Span::styled(DOT, t.dim())],
+    };
+    value.extend(days_suffix(cx, cols, e));
+    let hints = vec![("P", "promote"), ("enter", "NOTES.md")];
+    let mut out = vec![hinted(
+        cx,
+        tree_prefix(cx, cols, true, "Material"),
+        value,
+        hints,
+        width,
+    )];
+    if let Some(last) = cx.state.data.last_notes_line.get(&d.id) {
+        let item = last.trim_start_matches(['-', '*', ' ']);
+        out.push(plain(
+            tree_prefix(cx, cols, false, "Notes"),
+            dated(t, item),
+            width,
+        ));
+    }
+    out
+}
+
+fn dated(t: &Theme, entry: &str) -> Vec<Span<'static>> {
+    let (day, rest) = split_dated(entry);
+    let mut value = Vec::new();
+    if let Some(d) = day {
+        value.push(Span::styled(format!("{d}  "), t.muted()));
+    }
+    value.push(Span::styled(text::flatten(rest), t.text()));
+    value
 }
 
 /// `2026-09-20: text` split into `MM-DD` and the text.
@@ -315,138 +770,140 @@ pub(crate) fn split_dated(entry: &str) -> (Option<&str>, &str) {
     }
 }
 
-/// What the second line says besides the title (section 8.3).
-fn second_items(cx: &RenderCx, r: &OrderRow) -> Vec<Span<'static>> {
+// Only the orders the list shows, so a filter narrows Recent too.
+fn recent(frame: &mut Frame, area: Rect, cx: &RenderCx, entries: &[Entry]) {
     let t = cx.theme;
-    if let Some(entry) = r.job.latest_status() {
-        let (day, rest) = split_dated(entry);
-        let mut out = Vec::new();
-        if let Some(d) = day {
-            out.push(Span::styled(format!("{d}  "), t.muted()));
-        }
-        out.push(Span::styled(text::flatten(rest), t.muted()));
-        return out;
+    let shown: HashSet<i64> = entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Order(r) => Some(r.order.id),
+            Entry::Draft(_) => None,
+        })
+        .collect();
+    let items: Vec<data::RecentItem> = data::recent(&cx.state.data)
+        .into_iter()
+        .filter(|i| shown.contains(&i.order_id))
+        .collect();
+    if items.is_empty() || area.height < 2 {
+        return;
     }
-    if r.group == Group::Closed {
-        return Vec::new();
+    let width = usize::from(area.width);
+    let what_x = 2 + 5 + 2 + RECENT_SLUG + 2;
+    let mut lines = vec![Line::from(Span::styled("Recent", t.title()))];
+    for (k, item) in items.iter().take(usize::from(area.height) - 1).enumerate() {
+        let y = area.y + 1 + k as u16;
+        cx.state.hits.add(
+            Rect::new(area.x, y, area.width, 1),
+            Target::Order(item.order_id),
+        );
+        let spans = vec![
+            Span::styled("\u{25cf}", t.dim()),
+            Span::raw(" "),
+            Span::styled(short_day(&item.at).to_string(), t.muted()),
+            gap(2),
+            Span::styled(text::fit(&item.slug, RECENT_SLUG), t.text()),
+            gap(2),
+            Span::styled(
+                text::truncate(&item.what, width.saturating_sub(what_x)),
+                t.muted(),
+            ),
+        ];
+        lines.push(Line::from(clip(spans, width)));
     }
-    let mut out = vec![Span::styled(r.next_action.clone(), t.muted())];
-    if let Some((at, link)) = last_sent(r) {
-        let day = day_part(at).and_then(|d| d.get(5..)).unwrap_or("");
-        out.push(Span::raw("  "));
-        out.push(Span::styled(DOT, t.dim()));
-        out.push(Span::styled(format!("  sent {day}"), t.muted()));
-        if let Some(link) = link {
-            out.push(Span::raw("  "));
-            out.push(Span::styled(text::strip_scheme(link).to_string(), t.link()));
-        }
-    }
-    out
-}
-
-fn has_second_line(r: &OrderRow, c: &Columns) -> bool {
-    c.title == 0 || r.job.latest_status().is_some() || r.group != Group::Closed
-}
-
-/// The selected row's second line, indented to the slug column and cut
-/// at the list width.
-fn second_line(cx: &RenderCx, c: &Columns, r: &OrderRow, width: u16) -> Line<'static> {
-    let t = cx.theme;
-    let mut spans: Vec<Span<'static>> = marker(true, t).into();
-    spans.push(gap(c.icon));
-    let mut body = Vec::new();
-    let items = second_items(cx, r);
-    if c.title == 0 {
-        body.push(Span::styled(text::flatten(&r.order.title), t.text()));
-        if !items.is_empty() {
-            body.push(Span::raw("  "));
-            body.push(Span::styled(DOT, t.dim()));
-            body.push(Span::raw("  "));
-        }
-    }
-    body.extend(items);
-    let room = usize::from(width).saturating_sub(c.indent() + 1);
-    spans.extend(clip(body, room));
-    Line::from(spans)
-}
-
-/// Spans cut to `room` cells in total, the last one with an ellipsis.
-pub(crate) fn clip(spans: Vec<Span<'static>>, room: usize) -> Vec<Span<'static>> {
-    let mut out = Vec::new();
-    let mut used = 0;
-    for s in spans {
-        let w = text::width(&s.content);
-        if used + w <= room {
-            used += w;
-            out.push(s);
-        } else {
-            let left = room - used;
-            if left > 0 {
-                out.push(Span::styled(text::truncate(&s.content, left), s.style));
-            }
-            break;
-        }
-    }
-    out
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::UiState;
-    use crate::data::tests::sample_snapshot;
-    use crate::icons::Icons;
-    use crate::theme::Theme;
+    use Kind::{Blank as B, Heading as H, Row as R, Tree as T};
 
     #[test]
-    fn column_budget_matches_the_design() {
-        let icons = |w, class| Columns::fit(w, class, true);
-        // 6.3: 80 columns (list 78) leave 21 for the title.
-        assert_eq!(icons(78, BodyClass::Narrow).title, 21);
-        assert_eq!(Columns::fit(78, BodyClass::Narrow, false).title, 23);
-        assert_eq!(icons(76, BodyClass::Medium).title, 19);
-        assert_eq!(icons(55, BodyClass::Medium).title, 0);
-        let wide = icons(114, BodyClass::Wide);
-        assert!(wide.next);
-        assert_eq!(wide.title, 40);
-        assert_eq!(icons(78, BodyClass::Narrow).fixed(), 55);
-        assert_eq!(wide.fixed(), 72);
+    fn columns_follow_the_width_classes() {
+        // 80 columns, inner 78: 2 + 2 + 24 + 2 + 15 + 2 + 9 + 2 = 58.
+        let narrow = Columns::of(78, WidthClass::Narrow, true);
+        assert_eq!((narrow.days, narrow.title, narrow.next), (0, 20, 0));
+        assert_eq!(Columns::of(78, WidthClass::Narrow, false).title, 24);
+        let medium = Columns::of(118, WidthClass::Medium, true);
+        assert_eq!((medium.slug, medium.days, medium.title), (26, 5, 51));
+        let wide = Columns::of(138, WidthClass::Wide, true);
+        assert_eq!((wide.slug, wide.title, wide.next), (28, 42, NEXT));
+        let compact = Columns::of(58, WidthClass::Compact, true);
+        assert_eq!(
+            (
+                compact.icon,
+                compact.slug,
+                compact.chip,
+                compact.price,
+                compact.title
+            ),
+            (0, 22, 10, 8, 10)
+        );
+        assert_eq!(Columns::of(58, WidthClass::Compact, false).chip, 8);
+        for (w, class) in [
+            (58, WidthClass::Compact),
+            (78, WidthClass::Narrow),
+            (98, WidthClass::Medium),
+            (138, WidthClass::Wide),
+        ] {
+            for icons in [true, false] {
+                let c = Columns::of(w, class, icons);
+                assert_eq!(c.fixed() + c.title, w, "{class:?}");
+            }
+        }
+        assert_eq!(narrow.label_x(), 7);
+        assert_eq!(narrow.value_x(), 16);
     }
 
     #[test]
-    fn rows_never_exceed_the_width() {
-        let mut data = sample_snapshot("2026-09-29");
-        data.orders[0].order.title = "图像去噪与超分辨率批处理工具开发".repeat(4);
-        data.orders[3].order.slug = "a-rather-long-slug-for-a-row".into();
-        let state = UiState {
-            data,
-            ..UiState::default()
-        };
-        for icons in [true, false] {
-            let icons = Icons::new(icons);
-            let cx = RenderCx {
-                state: &state,
-                theme: &Theme::DARK,
-                icons: &icons,
-                now: std::time::Instant::now(),
-            };
-            let rows = state.order_list();
-            for width in 55..=250usize {
-                for class in [BodyClass::Narrow, BodyClass::Medium, BodyClass::Wide] {
-                    let cols = Columns::fit(width, class, icons.enabled);
-                    if cols.fixed() > width {
-                        continue;
-                    }
-                    for r in &rows {
-                        let w = row_line(&cx, &cols, r, true).width();
-                        assert!(w <= width, "{w} > {width}");
-                        let s = second_line(&cx, &cols, r, width as u16).width();
-                        assert!(s <= width, "second line {s} > {width}");
-                    }
-                    assert!(header(&cx, &cols).width() <= width);
-                }
+    fn a_list_that_fits_is_not_scrolled() {
+        let kinds = [H, R, R, T, T, B, H, R];
+        let w = window(&kinds, 2..5, 8);
+        assert_eq!(
+            w,
+            Window {
+                start: 0,
+                end: 8,
+                above: 0,
+                sticky: false,
+                below: 0
+            }
+        );
+        assert_eq!(w.height(), 8);
+    }
+
+    #[test]
+    fn the_window_keeps_the_selection_and_marks_hidden_rows() {
+        let kinds = [H, R, T, T, R, B, H, R, R, B, H, R, R];
+        // The selection on top: the rest is cut and counted, and the cut
+        // ends on a row, not on the blank line or heading after it.
+        let w = window(&kinds, 1..4, 7);
+        assert_eq!((w.start, w.end, w.above, w.below), (0, 5, 0, 4));
+        assert_eq!(w.height(), 6);
+        // From 5 rows every selection here fits with its markers.
+        for rows in 5..kinds.len() {
+            for sel in [1..4, 4..5, 7..8, 8..9, 11..12, 12..13] {
+                let w = window(&kinds, sel.clone(), rows);
+                assert!(w.height() <= rows, "{rows} {sel:?}: {w:?}");
+                assert!(
+                    w.start <= sel.start && sel.end <= w.end,
+                    "{rows} {sel:?}: {w:?}"
+                );
+                assert_ne!(kinds[w.start], B, "{rows} {sel:?}");
+                assert!(matches!(kinds[w.end - 1], R | T), "{rows} {sel:?}: {w:?}");
+                assert_eq!(w.sticky, w.start > 0 && kinds[w.start] != H);
+                let rows_of = |r: &[Kind]| r.iter().filter(|k| **k == R).count();
+                assert_eq!(w.above, rows_of(&kinds[..w.start]));
+                assert_eq!(w.below, rows_of(&kinds[w.end..]));
             }
         }
+        // The last row: nothing below, no marker.
+        let w = window(&kinds, 12..13, 6);
+        assert_eq!((w.end, w.below), (13, 0));
+        assert_eq!(w.above, 4);
+        // A selection taller than the window starts at its row.
+        let w = window(&kinds, 1..4, 2);
+        assert_eq!(w.start, 1);
     }
 
     #[test]
@@ -456,7 +913,30 @@ mod tests {
             (Some("09-20"), "预览已发送")
         );
         assert_eq!(split_dated("no date"), (None, "no date"));
-        assert_eq!(next_short("warranty until 2026-10-05"), "until 10-05");
-        assert_eq!(next_short("await client confirmation"), "await confirm");
+        assert_eq!(
+            next_text("warranty until 2026-10-05"),
+            "warranty until 10-05"
+        );
+        assert_eq!(
+            next_text("await client confirmation"),
+            "await client confirmation"
+        );
+    }
+
+    #[test]
+    fn hints_follow_the_state() {
+        use crate::data::tests::sample_snapshot;
+        let s = sample_snapshot("2026-09-29");
+        let keys = |id: i64| -> Vec<&str> {
+            order_hints(s.order(id).unwrap())
+                .into_iter()
+                .map(|(k, _)| k)
+                .collect()
+        };
+        assert_eq!(keys(7), ["p", "n"], "delivered, no link");
+        assert_eq!(keys(1), ["s", "n"], "queued");
+        assert_eq!(keys(4), ["A", "n"], "paid, warranty over");
+        assert_eq!(keys(3), ["k", "n"], "paid, in warranty");
+        assert_eq!(keys(5), ["n"], "in progress, nothing checked");
     }
 }

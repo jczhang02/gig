@@ -18,7 +18,7 @@ const GLOBAL: &[Pair] = &[
     ("/", "commands"),
     ("f", "filter"),
     ("tab", "next view"),
-    ("1-4", "jump to a view"),
+    ("1-3", "jump to a view"),
     ("enter", "open"),
     ("esc", "back, clear"),
     ("\u{2191}\u{2193}", "select"),
@@ -41,7 +41,6 @@ const ORDER: &[Pair] = &[
     ("e", "edit JOB.md"),
     ("y", "copy link"),
     ("N", "new order"),
-    ("a", "show archived"),
 ];
 
 const PACKAGE: &[Pair] = &[
@@ -50,7 +49,8 @@ const PACKAGE: &[Pair] = &[
     ("U", "upload artifact"),
 ];
 
-const DRAFTS: &[Pair] = &[("enter", "NOTES.md"), ("N", "new draft"), ("P", "promote")];
+// Quote drafts are rows of Orders; `enter` on one shows its NOTES.md.
+const DRAFT: &[Pair] = &[("D", "new draft"), ("P", "promote")];
 
 const MONEY: &[Pair] = &[
     ("enter", "open order"),
@@ -83,8 +83,12 @@ pub fn groups(state: &UiState) -> Vec<(&'static str, &'static [Pair])> {
         return vec![("global", GLOBAL), ("order", ORDER), ("package", PACKAGE)];
     }
     match state.view {
-        View::Orders => vec![("global", GLOBAL), ("order", ORDER), ("package", PACKAGE)],
-        View::Drafts => vec![("global", GLOBAL), ("drafts", DRAFTS)],
+        View::Orders => vec![
+            ("global", GLOBAL),
+            ("order", ORDER),
+            ("package", PACKAGE),
+            ("draft", DRAFT),
+        ],
         View::Money => vec![("global", GLOBAL), ("money", MONEY)],
         View::History => vec![("global", GLOBAL), ("history", HISTORY)],
     }
@@ -214,9 +218,9 @@ mod tests {
             let want: usize = groups(&state).iter().map(|(_, k)| k.len()).sum();
             assert_eq!(keys, want, "every key shown once");
         }
-        // Orders: 3 headings and 27 keys fit 10 rows plus the theme row.
+        // Orders: 4 headings and 28 keys fit 11 rows plus the theme row.
         let orders = UiState::default();
         assert_eq!(grid(&orders)[0].first(), Some(&Cell::Heading("global")));
-        assert_eq!(panel_height(&orders), 11);
+        assert_eq!(panel_height(&orders), 12);
     }
 }

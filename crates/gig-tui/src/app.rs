@@ -1,7 +1,7 @@
 //! Application state, global key routing (spec section 2), and the event loop.
 
 use crate::actions::{self, Action, Effect};
-use crate::data::{JobCache, OrderRow, Snapshot};
+use crate::data::{Entry, EntryKey, JobCache, OrderRow, Snapshot};
 use crate::dock::{Busy, Focus, InputMode, Panel, ResultLine};
 use crate::icons::Icons;
 use crate::mouse::{self, Click, Hits, Pane, Target};
@@ -11,7 +11,7 @@ use crate::settings::{self, Cmd, Settings};
 use crate::terminal::{self, Term};
 use crate::theme::{Appearance, ColorMode, Theme};
 use crate::themes::{Catalog, Stamps};
-use crate::ui::{self, BodyClass};
+use crate::ui;
 use crate::upload::{self, UploadJob};
 use crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
@@ -25,30 +25,29 @@ use gig_core::services::Ctx;
 use gig_core::Result;
 use std::time::{Duration, Instant};
 
+// Quote drafts are the last group of Orders (TUI-SPEC 3.1), so there is
+// no Drafts view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum View {
     Orders,
-    Drafts,
     Money,
     History,
 }
 
 impl View {
-    pub const ALL: [View; 4] = [View::Orders, View::Drafts, View::Money, View::History];
+    pub const ALL: [View; 3] = [View::Orders, View::Money, View::History];
 
     pub fn index(self) -> usize {
         match self {
             View::Orders => 0,
-            View::Drafts => 1,
-            View::Money => 2,
-            View::History => 3,
+            View::Money => 1,
+            View::History => 2,
         }
     }
 
     pub fn title(self) -> &'static str {
         match self {
             View::Orders => "Orders",
-            View::Drafts => "Drafts",
             View::Money => "Money",
             View::History => "History",
         }
@@ -57,13 +56,12 @@ impl View {
     pub fn name(self) -> &'static str {
         match self {
             View::Orders => "orders",
-            View::Drafts => "drafts",
             View::Money => "money",
             View::History => "history",
         }
     }
 
-    /// `1`..`4`.
+    /// `1`..`3`.
     pub fn from_digit(c: char) -> Option<View> {
         let n = c.to_digit(10)? as usize;
         n.checked_sub(1).and_then(|i| View::ALL.get(i).copied())
@@ -78,18 +76,20 @@ impl View {
     }
 }
 
-/// The NOTES.md tail shown by `Enter` in Drafts at Medium and Wide.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NotesPane {
-    pub draft_id: i64,
-    pub lines: Vec<String>,
-}
-
 /// Case-insensitive substring match of `filter` in any of `fields`; an
 /// empty filter matches everything.
 pub fn matches_filter(filter: &str, fields: &[&str]) -> bool {
     let needle = filter.trim().to_lowercase();
     needle.is_empty() || fields.iter().any(|f| f.to_lowercase().contains(&needle))
+}
+
+// TUI-SPEC section 4: slug, title, platform.
+fn order_matches(filter: &str, r: &OrderRow) -> bool {
+    let o = &r.order;
+    matches_filter(
+        filter,
+        &[&o.slug, &o.title, o.platform.as_deref().unwrap_or("")],
+    )
 }
 
 /// Everything the renderer needs. Kept apart from `Ctx` so drawing can be
@@ -99,9 +99,9 @@ pub struct UiState {
     pub view: View,
     pub focus: Focus,
     // Per view, so each list keeps its own filter (TUI-SPEC section 4).
-    pub filters: [String; 4],
+    pub filters: [String; 3],
     pub command: String,
-    /// Full-screen detail (narrow terminals, and History `Enter`).
+    /// Full-screen Detail (`Enter` on an order).
     pub detail_open: bool,
     /// Last refresh error, shown in the activity line until the next success.
     pub error: Option<String>,
@@ -110,8 +110,6 @@ pub struct UiState {
     pub refreshed_at: Option<Instant>,
     pub theme_auto: bool,
     pub mouse_on: bool,
-    /// Drafts `Enter` at Medium and Wide: the NOTES.md tail pane.
-    pub notes_pane: Option<NotesPane>,
     pub data: Snapshot,
     /// Open action popup (form, confirmation, result, refusal). Takes every
     /// key while open.
@@ -120,11 +118,10 @@ pub struct UiState {
     /// row index so the selection survives re-sorting on refresh; `None` or a
     /// vanished id means the first row.
     pub selected: Option<i64>,
-    /// Selected draft id in the Drafts view, same rules as `selected`.
+    /// The quote draft selected in Orders. While it is in the list it is
+    /// the selection there, over `selected`; selecting an order clears it.
     pub selected_draft: Option<i64>,
-    /// `a` in Orders: include archived and cancelled orders.
-    pub show_closed: bool,
-    /// Scroll of the order detail (pane or full screen): PgUp/PgDn/Home/End.
+    /// Scroll of the full-screen Detail: PgUp/PgDn/Home/End.
     /// Back to the top whenever the selection or the view changes.
     pub detail_scroll: Scroll,
     /// The last submitted form while its call is pending or was refused:
@@ -158,12 +155,10 @@ impl Default for UiState {
             refreshed_at: None,
             theme_auto: false,
             mouse_on: true,
-            notes_pane: None,
             data: Snapshot::default(),
             popup: None,
             selected: None,
             selected_draft: None,
-            show_closed: false,
             detail_scroll: Scroll::default(),
             last_form: None,
             settings: None,
@@ -208,7 +203,7 @@ pub enum Outcome {
 
 // `/name` runs the key of that command until issue 04 brings the command
 // registry and its menu (TUI-SPEC section 5).
-const COMMAND_KEYS: [(&str, char); 20] = [
+const COMMAND_KEYS: [(&str, char); 22] = [
     ("start", 's'),
     ("paid", 'p'),
     ("price", '$'),
@@ -223,6 +218,8 @@ const COMMAND_KEYS: [(&str, char); 20] = [
     ("edit", 'e'),
     ("copy", 'y'),
     ("new", 'N'),
+    ("draft", 'D'),
+    ("promote", 'P'),
     ("theme", 'T'),
     ("settings", ','),
     ("refresh", 'r'),
@@ -247,32 +244,59 @@ impl UiState {
             }
             self.view = view;
             self.detail_open = false;
-            self.notes_pane = None;
             self.detail_scroll.offset = 0;
         }
     }
 
-    /// The order list the selection moves in: History in History, else the
-    /// Orders list (with closed orders when `show_closed`).
-    /// The views draw exactly this list, filtered by the view's `/` text, so
-    /// actions always target a visible row.
+    /// The orders of the current view's list: History in History, else
+    /// the active orders, filtered by the view's text, so actions always
+    /// target a visible row. Orders also lists quote drafts (`entries`).
     pub fn order_list(&self) -> Vec<&OrderRow> {
         let list = if self.view == View::History {
             self.data.history()
         } else {
-            self.data.active_orders(self.show_closed)
+            self.data.active_orders()
         };
         let f = self.filter();
-        list.into_iter()
-            .filter(|r| {
-                let o = &r.order;
-                matches_filter(f, &[&o.slug, &o.title, o.platform.as_deref().unwrap_or("")])
+        list.into_iter().filter(|r| order_matches(f, r)).collect()
+    }
+
+    pub fn entries(&self) -> Vec<Entry<'_>> {
+        let f = &self.filters[View::Orders.index()];
+        self.data
+            .orders_list()
+            .into_iter()
+            .filter(|e| match e {
+                Entry::Order(r) => order_matches(f, r),
+                Entry::Draft(d) => matches_filter(f, &[&d.slug, d.title.as_deref().unwrap_or("")]),
             })
             .collect()
     }
 
+    pub fn selected_entry(&self) -> Option<Entry<'_>> {
+        let list = self.entries();
+        let wanted = self
+            .selected_draft
+            .map(EntryKey::Draft)
+            .into_iter()
+            .chain(self.selected.map(EntryKey::Order));
+        for key in wanted {
+            if let Some(e) = list.iter().find(|e| e.key() == key) {
+                return Some(*e);
+            }
+        }
+        list.first().copied()
+    }
+
     /// The order actions apply to: the selected one, else the first row.
+    /// `None` in Orders while a quote draft is selected.
     pub fn selected_order(&self) -> Option<&OrderRow> {
+        if self.view == View::Orders {
+            return match self.selected_entry()? {
+                Entry::Order(r) => Some(r),
+                Entry::Draft(_) => None,
+            };
+        }
         let list = self.order_list();
         self.selected
             .and_then(|id| list.iter().find(|r| r.order.id == id))
@@ -280,64 +304,85 @@ impl UiState {
             .copied()
     }
 
-    /// The Drafts view list: open drafts matching the Drafts filter.
-    pub fn draft_list(&self) -> Vec<&Draft> {
-        let f = &self.filters[View::Drafts.index()];
-        self.data
-            .open_drafts()
-            .filter(|d| matches_filter(f, &[&d.slug, d.title.as_deref().unwrap_or("")]))
-            .collect()
+    /// The quote draft `P` promotes and `Enter` shows: the selected row of
+    /// Orders when it is a draft.
+    pub fn selected_draft(&self) -> Option<&Draft> {
+        if self.view != View::Orders {
+            return None;
+        }
+        match self.selected_entry()? {
+            Entry::Draft(d) => Some(d),
+            Entry::Order(_) => None,
+        }
     }
 
-    /// The open draft `P` promotes: the selected one, else the first.
-    pub fn selected_draft(&self) -> Option<&Draft> {
-        let list = self.draft_list();
-        self.selected_draft
-            .and_then(|id| list.iter().find(|d| d.id == id))
-            .or(list.first())
-            .copied()
+    pub fn select(&mut self, key: EntryKey) {
+        match key {
+            EntryKey::Order(id) => {
+                self.selected = Some(id);
+                self.selected_draft = None;
+            }
+            EntryKey::Draft(id) => self.selected_draft = Some(id),
+        }
     }
 
     /// Select order `id` at start-up (spec 1: inside a project directory the
-    /// TUI preselects that order). A closed order turns the `a` toggle on so
-    /// the selection is visible rather than falling back to the first row.
+    /// dashboard preselects that order). A closed order is shown where it
+    /// lives, in History.
     pub fn preselect(&mut self, id: i64) {
         if let Some(row) = self.data.order(id) {
-            if row.group == crate::data::Group::Closed {
-                self.show_closed = true;
-            }
-            self.selected = Some(id);
+            let view = if row.group == crate::data::Group::Closed {
+                View::History
+            } else {
+                View::Orders
+            };
+            self.switch(view);
+            self.select(EntryKey::Order(id));
             self.detail_scroll.offset = 0;
         }
     }
 
-    /// New snapshot. When the selected order left the list (cancelled,
-    /// archived), the selection moves to its nearest neighbour that is
-    /// still there instead of jumping to the first row.
+    // What the selection moves through in the current view; Money moves
+    // through its outstanding rows but keeps the order list here, as the
+    // neighbour rule of `replace_data` has always used it.
+    fn list_keys(&self) -> Vec<EntryKey> {
+        if self.view == View::Orders {
+            return self.entries().iter().map(Entry::key).collect();
+        }
+        self.order_list()
+            .iter()
+            .map(|r| EntryKey::Order(r.order.id))
+            .collect()
+    }
+
+    fn selected_key(&self) -> Option<EntryKey> {
+        if self.view == View::Orders {
+            return self.selected_entry().map(|e| e.key());
+        }
+        self.selected.map(EntryKey::Order)
+    }
+
+    /// New snapshot. When the selected row left the list (cancelled,
+    /// archived, promoted), the selection moves to its nearest neighbour
+    /// that is still there instead of jumping to the first row.
     pub fn replace_data(&mut self, data: Snapshot) {
-        let before: Vec<i64> = self.order_list().iter().map(|r| r.order.id).collect();
+        let before = self.list_keys();
         let at = self
-            .selected
-            .and_then(|id| before.iter().position(|&x| x == id));
+            .selected_key()
+            .and_then(|k| before.iter().position(|&x| x == k));
         self.data = data;
         let Some(at) = at else { return };
-        let now: Vec<i64> = self.order_list().iter().map(|r| r.order.id).collect();
+        let now = self.list_keys();
         if now.contains(&before[at]) {
             return;
         }
         let next = before[at + 1..]
             .iter()
             .chain(before[..at].iter().rev())
-            .find(|id| now.contains(id));
-        if let Some(&id) = next {
-            self.selected = Some(id);
+            .find(|k| now.contains(k));
+        if let Some(&k) = next {
+            self.select(k);
         }
-    }
-
-    /// True when the order detail is on screen: full screen, or the right
-    /// pane of Orders at `width` columns.
-    pub fn detail_shown(&self, width: u16) -> bool {
-        self.detail_open || (self.view == View::Orders && BodyClass::of(width) != BodyClass::Narrow)
     }
 
     /// Delivered, unpaid orders of the Money view, longest waiting first.
@@ -356,7 +401,7 @@ impl UiState {
     /// Up/Down in the current list, clamped at both ends.
     fn move_selection(&mut self, delta: isize) {
         self.detail_scroll.offset = 0;
-        fn step(ids: &[i64], current: Option<i64>, delta: isize) -> Option<i64> {
+        fn step<K: Copy + PartialEq>(ids: &[K], current: Option<K>, delta: isize) -> Option<K> {
             let at = current
                 .and_then(|id| ids.iter().position(|&x| x == id))
                 .unwrap_or(0) as isize;
@@ -364,24 +409,26 @@ impl UiState {
             ids.get((at + delta).clamp(0, last) as usize).copied()
         }
         match self.view {
-            View::Orders | View::History => {
+            View::Orders => {
+                let keys: Vec<EntryKey> = self.entries().iter().map(Entry::key).collect();
+                let cur = self.selected_entry().map(|e| e.key());
+                if let Some(k) = step(&keys, cur, delta) {
+                    self.select(k);
+                }
+            }
+            View::History => {
                 let ids: Vec<i64> = self.order_list().iter().map(|r| r.order.id).collect();
                 let cur = self.selected_order().map(|r| r.order.id);
-                self.selected = step(&ids, cur, delta);
-            }
-            View::Drafts => {
-                let ids: Vec<i64> = self.draft_list().iter().map(|d| d.id).collect();
-                let cur = self.selected_draft().map(|d| d.id);
-                self.selected_draft = step(&ids, cur, delta);
-                // The notes pane follows the selection.
-                if self.notes_pane.is_some() {
-                    actions::draft_notes(self, true);
+                if let Some(id) = step(&ids, cur, delta) {
+                    self.select(EntryKey::Order(id));
                 }
             }
             View::Money => {
                 let ids = self.owed_ids();
                 let cur = self.selected_owed();
-                self.selected = step(&ids, cur, delta);
+                if let Some(id) = step(&ids, cur, delta) {
+                    self.select(EntryKey::Order(id));
+                }
             }
         }
     }
@@ -497,7 +544,7 @@ impl UiState {
             KeyCode::Char('r') => Outcome::Refresh,
             KeyCode::Char('T') => Outcome::OpenPicker(None),
             KeyCode::Char(',') => Outcome::OpenSettings,
-            KeyCode::Char(c @ '1'..='4') => {
+            KeyCode::Char(c @ '1'..='3') => {
                 if let Some(v) = View::from_digit(c) {
                     self.switch(v);
                 }
@@ -525,8 +572,6 @@ impl UiState {
                 if self.detail_open {
                     self.detail_open = false;
                     self.detail_scroll.offset = 0;
-                } else if self.notes_pane.is_some() {
-                    self.notes_pane = None;
                 } else if self.view == View::Money && self.money_month.is_some() {
                     self.money_month = None;
                 } else {
@@ -534,10 +579,20 @@ impl UiState {
                 }
                 Outcome::None
             }
-            KeyCode::Enter
-                if (self.view == View::Orders && BodyClass::of(width) == BodyClass::Narrow)
-                    || self.view == View::History =>
-            {
+            // A quote draft shows its NOTES.md (until issue 07 gives it a
+            // Detail), an order its Detail.
+            KeyCode::Enter if self.view == View::Orders && !self.detail_open => {
+                match self.selected_entry() {
+                    Some(Entry::Draft(_)) => actions::draft_notes(self),
+                    Some(Entry::Order(_)) => {
+                        self.detail_open = true;
+                        self.detail_scroll.offset = 0;
+                    }
+                    None => {}
+                }
+                Outcome::None
+            }
+            KeyCode::Enter if self.view == View::History => {
                 self.detail_open = true;
                 self.detail_scroll.offset = 0;
                 Outcome::None
@@ -545,24 +600,16 @@ impl UiState {
             // Money: the selected outstanding order, full screen.
             KeyCode::Enter if self.view == View::Money => {
                 if let Some(id) = self.selected_owed() {
-                    self.selected = Some(id);
+                    self.select(EntryKey::Order(id));
                     self.detail_open = true;
                     self.detail_scroll.offset = 0;
                 }
                 Outcome::None
             }
             KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End
-                if self.detail_shown(width) =>
+                if self.detail_open =>
             {
                 self.detail_scroll.key(key.code);
-                Outcome::None
-            }
-            KeyCode::Enter if self.view == View::Drafts => {
-                if self.notes_pane.is_some() {
-                    self.notes_pane = None;
-                } else {
-                    actions::draft_notes(self, BodyClass::of(width) != BodyClass::Narrow);
-                }
                 Outcome::None
             }
             KeyCode::Up => {
@@ -571,11 +618,6 @@ impl UiState {
             }
             KeyCode::Down => {
                 self.move_selection(1);
-                Outcome::None
-            }
-            KeyCode::Char('a') if self.view == View::Orders && !self.detail_open => {
-                self.show_closed = !self.show_closed;
-                self.detail_scroll.offset = 0;
                 Outcome::None
             }
             _ => match actions::view_key(self, key) {
@@ -730,8 +772,8 @@ impl UiState {
                 };
             }
             Target::Order(id) => {
-                if self.selected != Some(id) {
-                    self.selected = Some(id);
+                if self.selected != Some(id) || self.selected_draft.is_some() {
+                    self.select(EntryKey::Order(id));
                     self.detail_scroll.offset = 0;
                 }
                 if double {
@@ -740,14 +782,12 @@ impl UiState {
                 }
             }
             Target::Draft(id) => {
-                self.selected_draft = Some(id);
-                if double && self.notes_pane.is_none() {
-                    actions::draft_notes(self, BodyClass::of(width) != BodyClass::Narrow);
-                } else if self.notes_pane.is_some() {
-                    // The notes pane follows the selection.
-                    actions::draft_notes(self, true);
+                self.select(EntryKey::Draft(id));
+                if double {
+                    actions::draft_notes(self);
                 }
             }
+            Target::View(view) => self.switch(view),
             Target::Owed(id) | Target::Paid(id) => self.jump(id),
             // A double-click would pick the month and drop it again.
             Target::Month(_) if double => {}
@@ -861,16 +901,12 @@ impl UiState {
     /// (an outstanding row or a drill-down row was clicked). A filter that
     /// would hide it is cleared.
     fn jump(&mut self, id: i64) {
-        let open = self
-            .data
-            .active_orders(false)
-            .iter()
-            .any(|r| r.order.id == id);
+        let open = self.data.active_orders().iter().any(|r| r.order.id == id);
         self.switch(if open { View::Orders } else { View::History });
         if !self.order_list().iter().any(|r| r.order.id == id) {
             self.filter_mut().clear();
         }
-        self.selected = Some(id);
+        self.select(EntryKey::Order(id));
         self.detail_scroll.offset = 0;
     }
 }
@@ -1631,7 +1667,7 @@ mod tests {
     fn digits_and_tab_switch_views() {
         let mut s = UiState::default();
         assert_eq!(s.view, View::Orders);
-        press(&mut s, KeyCode::Char('3'));
+        press(&mut s, KeyCode::Char('2'));
         assert_eq!(s.view, View::Money);
         press(&mut s, KeyCode::Tab);
         assert_eq!(s.view, View::History);
@@ -1639,7 +1675,11 @@ mod tests {
         assert_eq!(s.view, View::Orders);
         press(&mut s, KeyCode::BackTab);
         assert_eq!(s.view, View::History);
-        assert_eq!(View::from_digit('5'), None);
+        press(&mut s, KeyCode::Char('1'));
+        assert_eq!(s.view, View::Orders);
+        // Three views: no Drafts view, so `4` is no key.
+        assert_eq!(View::from_digit('3'), Some(View::History));
+        assert_eq!(View::from_digit('4'), None);
         assert_eq!(View::from_digit('0'), None);
     }
 
@@ -1688,7 +1728,7 @@ mod tests {
         assert_eq!(s.filter(), "o7");
         assert_eq!(s.view, View::Orders);
         // Filters are per view.
-        press(&mut s, KeyCode::Char('4'));
+        press(&mut s, KeyCode::Char('3'));
         assert_eq!(s.filter(), "");
         press(&mut s, KeyCode::Char('1'));
         assert_eq!(s.filter(), "o7");
@@ -1701,7 +1741,7 @@ mod tests {
         press(&mut s, KeyCode::Esc);
         assert_eq!((s.filter(), s.focus), ("", Focus::List));
         // Money has no list: `f` does nothing there.
-        press(&mut s, KeyCode::Char('3'));
+        press(&mut s, KeyCode::Char('2'));
         press(&mut s, KeyCode::Char('f'));
         assert_eq!(s.focus, Focus::List);
     }
@@ -1750,7 +1790,7 @@ mod tests {
             press(&mut s, KeyCode::Char(c));
         }
         assert_eq!(press(&mut s, KeyCode::Enter), Outcome::Quit);
-        press(&mut s, KeyCode::Char('3'));
+        press(&mut s, KeyCode::Char('2'));
         press(&mut s, KeyCode::Char('/'));
         for c in "start".chars() {
             press(&mut s, KeyCode::Char(c));
@@ -1776,18 +1816,97 @@ mod tests {
     }
 
     #[test]
-    fn enter_opens_detail_only_when_narrow() {
-        let mut s = UiState::default();
+    fn enter_opens_detail_at_every_width_and_a_draft_its_notes() {
         let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-        assert!(matches!(s.handle_key(enter, 200), Outcome::Unhandled(_)));
-        assert!(!s.detail_open);
-        s.handle_key(enter, 80);
-        assert!(s.detail_open);
-        press(&mut s, KeyCode::Esc);
-        assert!(!s.detail_open);
-        press(&mut s, KeyCode::Char('4'));
+        let mut s = UiState::default();
+        assert_eq!(s.handle_key(enter, 200), Outcome::None);
+        assert!(!s.detail_open, "nothing to open");
+        let mut s = with_orders();
+        for w in [60, 80, 120, 200] {
+            s.handle_key(enter, w);
+            assert!(s.detail_open, "{w}");
+            press(&mut s, KeyCode::Esc);
+            assert!(!s.detail_open);
+        }
+        press(&mut s, KeyCode::Char('3'));
         s.handle_key(enter, 200);
         assert!(s.detail_open);
+        // A quote draft has no Detail yet: Enter shows its NOTES.md.
+        let mut s = with_drafts();
+        s.selected_draft = Some(21);
+        s.handle_key(enter, 200);
+        assert!(!s.detail_open);
+        let r = s.result.clone().expect("no NOTES.md here");
+        assert!(r.text.starts_with("notes dr-a: no NOTES.md"), "{}", r.text);
+    }
+
+    // Draft 21 is older than 22, so it sorts first.
+    fn with_drafts() -> UiState {
+        use crate::data::tests::draft;
+        let mut s = with_orders();
+        s.data.drafts = vec![
+            draft(22, "dr-b", "2026-09-20T00:00:00Z"),
+            draft(21, "dr-a", "2026-09-10T00:00:00Z"),
+        ];
+        s
+    }
+
+    #[test]
+    fn the_selection_moves_through_orders_into_drafts() {
+        let mut s = with_drafts();
+        let keys: Vec<EntryKey> = s.entries().iter().map(Entry::key).collect();
+        assert_eq!(keys.len(), 10);
+        assert_eq!(keys[8..], [EntryKey::Draft(21), EntryKey::Draft(22)]);
+        s.selected = Some(2); // the last order
+        press(&mut s, KeyCode::Down);
+        assert_eq!(s.selected_draft().map(|d| d.id), Some(21));
+        assert_eq!(s.selected_order(), None);
+        // Order keys do nothing on a draft; `P` promotes it.
+        assert!(matches!(
+            press(&mut s, KeyCode::Char('p')),
+            Outcome::Unhandled(_)
+        ));
+        assert_eq!(
+            press(&mut s, KeyCode::Char('P')),
+            Outcome::Act(Effect::None)
+        );
+        match &s.popup {
+            Some(crate::popup::Popup::Form(f)) => assert_eq!(f.get("slug"), "dr-a"),
+            other => panic!("new order form expected, got {other:?}"),
+        }
+        s.popup = None;
+        press(&mut s, KeyCode::Down);
+        press(&mut s, KeyCode::Down);
+        assert_eq!(
+            s.selected_draft().map(|d| d.id),
+            Some(22),
+            "clamped at the end"
+        );
+        press(&mut s, KeyCode::Up);
+        press(&mut s, KeyCode::Up);
+        assert_eq!((s.selected, s.selected_draft), (Some(2), None));
+        assert_eq!(s.selected_order().map(|r| r.order.id), Some(2));
+        // `P` on an order is no key; `D` opens the new draft form anywhere.
+        assert!(matches!(
+            press(&mut s, KeyCode::Char('P')),
+            Outcome::Unhandled(_)
+        ));
+        assert_eq!(
+            press(&mut s, KeyCode::Char('D')),
+            Outcome::Act(Effect::None)
+        );
+        match &s.popup {
+            Some(crate::popup::Popup::Form(f)) => {
+                assert!(f.title.starts_with("new draft"), "{}", f.title)
+            }
+            other => panic!("new draft form expected, got {other:?}"),
+        }
+        // The filter narrows drafts by slug and title too.
+        s.popup = None;
+        s.filters[0] = "dr-b".into();
+        let keys: Vec<EntryKey> = s.entries().iter().map(Entry::key).collect();
+        assert_eq!(keys, [EntryKey::Draft(22)]);
+        assert_eq!(crate::views::filter_count(&s), "1 of 10");
     }
 
     fn with_orders() -> UiState {
@@ -1825,8 +1944,12 @@ mod tests {
             let alt = KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
             assert!(matches!(s.handle_key(alt, 200), Outcome::Unhandled(_)));
         }
-        assert!(!s.show_closed);
         assert_eq!(s.popup, None);
+        // `a` toggled archived orders in; History holds them now.
+        assert!(matches!(
+            press(&mut s, KeyCode::Char('a')),
+            Outcome::Unhandled(_)
+        ));
         // Shift stays allowed: `N` opens the new order form.
         let shift_n = KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT);
         assert_eq!(s.handle_key(shift_n, 200), Outcome::Act(Effect::None));
@@ -1834,16 +1957,17 @@ mod tests {
     }
 
     #[test]
-    fn preselect_shows_closed_orders() {
-        let mut s = with_orders();
+    fn preselect_shows_closed_orders_in_history() {
+        let mut s = with_drafts();
+        s.selected_draft = Some(21);
         s.preselect(5);
+        assert_eq!(s.view, View::Orders);
         assert_eq!(s.selected_order().unwrap().order.id, 5);
-        assert!(!s.show_closed);
         s.preselect(8); // archived
-        assert!(s.show_closed);
+        assert_eq!(s.view, View::History);
         assert_eq!(s.selected_order().unwrap().order.id, 8);
         s.preselect(999);
-        assert_eq!(s.selected, Some(8));
+        assert_eq!((s.view, s.selected), (View::History, Some(8)));
     }
 
     #[test]
@@ -1872,6 +1996,13 @@ mod tests {
         assert_eq!(s.selected, Some(before[before.len() - 2]));
         let ctrl_l = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL);
         assert_eq!(s.handle_key(ctrl_l, 80), Outcome::Redraw);
+        // A promoted draft leaves the list: its neighbour takes over.
+        let mut s = with_drafts();
+        s.selected_draft = Some(21);
+        let mut data = s.data.clone();
+        data.drafts.retain(|d| d.id != 21);
+        s.replace_data(data);
+        assert_eq!(s.selected_draft().map(|d| d.id), Some(22));
     }
 
     #[test]
@@ -1879,7 +2010,9 @@ mod tests {
         let mut s = with_orders();
         assert_eq!(press(&mut s, KeyCode::Char('T')), Outcome::OpenPicker(None));
         assert_eq!(press(&mut s, KeyCode::Char(',')), Outcome::OpenSettings);
-        press(&mut s, KeyCode::Char('3'));
+        s.data.drafts = with_drafts().data.drafts;
+        s.selected_draft = Some(21);
+        press(&mut s, KeyCode::Char('2'));
         // Owed: o7 (59 days), o6 (1 day), o10 (unknown).
         assert_eq!(s.selected_owed(), Some(7));
         press(&mut s, KeyCode::Down);
@@ -1890,6 +2023,13 @@ mod tests {
         press(&mut s, KeyCode::Esc);
         assert!(!s.detail_open);
         assert_eq!(s.view, View::Money);
+        // Back in Orders the order opened from Money is the selection, not
+        // the draft selected before.
+        press(&mut s, KeyCode::Char('1'));
+        assert_eq!(
+            s.selected_entry().map(|e| e.key()),
+            Some(EntryKey::Order(6))
+        );
     }
 
     #[test]

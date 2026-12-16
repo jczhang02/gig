@@ -35,7 +35,7 @@ Sixteen slots per theme (values in section 14.3). Usage, exhaustive:
 | `warranty` | paid inside the warranty: chip, group dot; warning result lines; open client questions count | |
 | `active` | in progress: chip, group dot; success result-line bullet | |
 | `queued` | queued: chip, group dot; package status `checked` | |
-| `archived` | archived and cancelled chips; quote-draft chip and group dot | |
+| `archived` | archived and cancelled chips; quote-draft chip and group dot; the chip of a paid order past its warranty | |
 | `bar` | chart bars of past months | text |
 | `bar_now` | chart bar of the current month | text |
 
@@ -85,6 +85,7 @@ Every glyph below is in JetBrainsMono Nerd Font Mono (checked with `fc-list :cha
 | frames | `╭╮╰╯─│` | | `border`, or `accent` when focused |
 | chart | `▁▂▃▄▅▆▇█`, `─`, `┈` | | `bar`, `bar_now`, `border`, `dim` |
 | separators, truncation | `·` U+00B7, `…` U+2026 | | `dim` |
+| hidden rows of a scrolled list (`↓ 3 more`, `↑ 2 more`) | `↓` `↑` | U+2193, U+2191 | `muted` |
 
 Nerd Font icons (decided by JC, 2026-12-16): the dashboard is drawn for a Nerd Font. Icons come from the Font Awesome BMP range (U+F000..U+F2E0), stable in Nerd Fonts v2 and v3 and already proven in JC's tmux; each is 1 cell.
 
@@ -132,12 +133,12 @@ Minimum 60x16. Below it the screen is `bg` with one centred `muted` line `gig ne
 
 | class | W | tiles | Orders row columns |
 |---|---|---|---|
-| Wide | >= 140 | 3 side by side | marker 2, type icon 2, slug 28, chip 15, days 5, price 9, title rest, next action 24 (right of the title) |
+| Wide | >= 140 | 3 side by side | marker 2, type icon 2, slug 28, chip 15, days 5, price 9, title rest, next action 25 (right of the title) |
 | Medium | 100 .. 139 | 3 side by side | marker 2, type icon 2, slug 26, chip 15, days 5, price 9, title rest |
 | Narrow | 80 .. 99 | 3 side by side | marker 2, type icon 2, slug 24, chip 15, price 9, title rest; days move to the expansion's `Next` line |
 | Compact | 60 .. 79 | collapsed into the header (section 7) | marker 2, slug 22, short chip 10, price 8, title rest (no type icon) |
 
-Chip widths include the status icon and its space; with `--no-icons` they are 2 cells narrower, the type icon column goes, and the title gets the cells.
+Columns are 2 cells apart (section 4); the widths above leave the gaps out. Chip widths include the status icon and its space; with `--no-icons` they are 2 cells narrower, the type icon column goes, and the title gets the cells. The next action column is 25 cells so the longest next action, `await client confirmation`, stays whole (24 cut it by one cell, issue 03); `warranty until 2026-12-31` reads `warranty until 12-31` there and on the `Next` line.
 
 Short chip words (Compact only): `owed`, `paid`, `doing`, `queued`, `draft`, `closed`. When not `TallEnough`, tiles collapse into the header at every width.
 
@@ -145,7 +146,7 @@ Short chip words (Compact only): `owed`, `paid`, `doing`, `queued`, `draft`, `cl
 
 Row 0: ` ` (margin), `✶` (`accent`), 1 space, `gig` (bold `text`), 2 cells, the view name (`muted`: `orders`, `money`, `history`, `settings`, or the slug in Detail). When no tiles are on screen (tiles collapsed, or a view without tiles: History, Detail, Settings), the right side shows the owed chip (` owed 2,600 `, `unpaid` chip colours, bold, 1 cell of padding inside) then, 2 cells on, `Dec 0 · 2026 44,700 CNY` in `muted`, and the 1-cell margin. Otherwise the right side is empty. Nothing owed: `owed 0` in `muted`, no chip. NO_COLOR: `[owed 2,600]`.
 
-When the row is short, the right side drops ` CNY`, then the year, then the month, keeping the whole view name. If even the chip alone does not fit beside the whole name, the chip stays and the name is cut with `…`, down to 12 cells; below that the chip goes. Until issue 03 gives Orders its tiles, only Money draws them, so Orders shows the summary too.
+When the row is short, the right side drops ` CNY`, then the year, then the month, keeping the whole view name. If even the chip alone does not fit beside the whole name, the chip stays and the name is cut with `…`, down to 12 cells; below that the chip goes.
 
 ## 8. Tiles
 
@@ -155,12 +156,12 @@ Three tiles: **Owed**, **Received in <Mon>**, **Received in <year>**. Width `(W 
 - row 2: value with ` CNY`, bold; `unpaid` for Owed when > 0, else `text`;
 - row 3: note, `muted`: `2 orders · take-home 1,560`, `take-home 0`, `take-home 26,820 · 9 months`.
 
-Clicking the Owed tile selects the first Owed row; the other tiles open Money.
+The label has the money icon before it (section 5). Text keeps 1 cell clear of the tile's right edge. A note too long for its tile drops its parts from the end, whole (`2 orders` at 80 columns), and only a lone part is cut with `…`. Clicking the Owed tile selects the first Owed row; the other tiles open Money.
 
 ## 9. Orders list
 
-- Group heading: `●` in the group's hue, 1 space, label bold `text`, 2 spaces, `2 · 2,600 CNY` in `muted`. Groups and their hues: Owed `unpaid`, In warranty `warranty`, In progress `active`, Queued `queued`, Quote drafts `archived`. Empty groups are not drawn. With no orders at all: one `muted` line `no orders yet · /new registers one`.
-- Row: columns of section 6.2. Slug `text`; chip as section 2; days `muted` (bold `unpaid` when overdue); price `text` right-aligned, `·` in `dim` when unset; title `muted`, truncated with `…`.
+- Group heading: `●` in the group's hue, 1 space, label bold `text`, 2 spaces, `2 · 2,600 CNY` in `muted`. Groups and their hues: Owed `unpaid`, In warranty `warranty`, In progress `active`, Queued `queued`, Quote drafts `archived`. A quote draft has no price, so its heading shows the count alone (`Quote drafts  1`). Counts and totals are of the rows shown, so a filter changes them. Empty groups are not drawn. The `●` sits in the marker column. With no orders at all: one `muted` line `no orders yet · /new registers one`; when a filter hides every row, `no order matches the filter · esc clears it`.
+- Row: columns of section 6.2. Slug `text`; chip as section 2; days `muted` (bold `unpaid` when overdue); price `text` right-aligned, `·` in `dim` when unset; title `muted`, truncated with `…`. A paid order whose warranty has ended (next action `archive`) keeps the word `paid` with the `archived` chip colours: `warranty` means "inside the warranty". A quote draft row: pencil type icon, slug, chip `draft` (pencil, `archived` colours), age in days, price `·`, title; at Wide its next action cell is `·` in `dim`.
 - Selected row: `sel` band across the full inner width on every line of the row and its expansion; `❯` bold `accent` in the marker column; slug bold; title `text`.
 - Expansion (selected row only), one tree:
 
@@ -172,12 +173,15 @@ Clicking the Owed tile selects the first Owed row; the other tiles open Money.
       Client   2 open questions
 ```
 
-  Labels `muted`, values `text`, links underlined `accent`, key hints right-aligned on the `Next` line (key bold `key`, label `muted`, 2 cells between hints). Lines without data are left out; at most 5 lines. A Pan Share shows its `?pwd=` link whole when it fits, else truncated in the middle keeping the last 10 cells.
-- Scrolling: the list scrolls to keep the selected row and its expansion visible; a `↓ 3 more` line in `muted` marks hidden rows.
+  Labels `muted`, values `text`, links underlined `accent`, key hints right-aligned on the `Next` line (key bold `key`, label `muted`, 2 cells between hints). The hints are the keys that apply in the order's state (`s start`; `u upload` with a checked package; `p paid`; `A archive` or `k score`; `y copy link` when there is a link; `n note`; `e JOB.md` in progress with a project directory). When the value would not fit whole, hints go, the last first, before the value is cut. Lines without data are left out; at most 5 lines, the two newest packages (legacy ones left out). A Package line reads `kind · status · channel MM-DD`, `checked` in `queued`; the file-archive icon before it, the link icon (`accent`) before its link. A Pan Share shows its `?pwd=` link whole when it fits, else truncated in the middle keeping the last 10 cells; a Short Link is cut the same way. A Folder Copy has a path, no link: the path in `muted`, no link icon, not clickable. Where the row has no days column (Narrow, Compact) the days follow the `Next` value as ` · 26d`, styled as in the column. Open client questions: the count in `warranty`, the words `text`.
+- A selected quote draft expands to `Material` (its material path, `·` in `dim` when none; the age follows at Narrow and Compact) with the hints `P promote  enter NOTES.md`, and `Notes` with the last non-blank line of its NOTES.md, a leading `- ` dropped and a leading date shown as `MM-DD` like the `Latest` line.
+- Scrolling: the list scrolls as little as keeps the selected row and its expansion visible. A `↓ 3 more` line in `muted`, at the slug column, counts the rows hidden below and sits right under the last row shown (a trailing blank line or heading is left off). Rows hidden above are counted the same way by a `↑ 2 more` line at the top (issue 03: a list scrolled past the Owed group otherwise looked complete). A window that starts inside a group repeats that group's heading under the `↑` line; it never starts on a blank line. A selection taller than the rows available shows its row and as much of its tree as fits.
 
 ## 10. Recent
 
-Heading `Recent` bold `text`, then one row per item, newest first, while rows remain above the dock: `●` `dim`, date `MM-DD` `muted`, 2 cells, slug `text` (24 cells), 2 cells, what happened `muted`, truncated. What happened, by source: `created`, `started`, `delivered`, `paid 1,600`, `received 1,600`, `sent full via pan`, `check rejected: <detail>`, `preview sent`, `warranty until 12-31`, a note's first line. Not drawn with fewer than 4 free rows.
+Heading `Recent` bold `text`, then one row per item, newest first, while rows remain above the dock: `●` `dim`, date `MM-DD` `muted`, 2 cells, slug `text` (24 cells), 2 cells, what happened `muted`, truncated. What happened, by source: `created`, `started`, `delivered`, `paid 1,600`, `received 1,600`, `sent full via pan`, `check rejected: <detail>`, `preview sent`, `warranty until 12-31`, a note's first line. Not drawn with fewer than 4 free rows (the blank row before it, the heading and 2 items), nor while the list is scrolled.
+
+Cases decided in issue 03: Recent lists only the orders the list shows, so a filter narrows it too; a click on an item selects its order. Items sort on their stamp as text, so a bare date (`paid_at`, `received_at`) counts as the start of its day; items at the same instant keep source order (dates, sends, events, notes). A `preview_sent` event whose preview package has a send is not listed again (the send names the channel); a `payout_received` event whose date equals `received_at` is not either. Only the latest `warranty_start` set the warranty end on record, so it reads `warranty until <end>`; earlier ones read `warranty from <start>`. A price-less order reads `paid`, `received`.
 
 ## 11. Detail
 
@@ -208,7 +212,7 @@ Replaces the input box. Rounded frame in `border` with the form title in the top
 
 ### 13.5 Shortcuts panel and theme picker
 
-- Shortcuts (`?`): replaces the input box, no frame, three columns of `key  description` (key bold `key` in a column as wide as the widest key, 2 cells, description `muted`), grouped `global`, `order`, `package`; the current theme name in the last row (`theme gig-dark (auto)`, `muted`); any key closes it and does nothing else. The groups flow down the columns, column after column, as short as 3 columns allow; a heading (bold `text`) never ends a column. Columns start at column 3, like the dock's other text. Views without order keys show their own group instead of `order` and `package`: `drafts`, `money`, `history`; Settings shows `settings` and the global keys it honours. A click outside the dock closes it.
+- Shortcuts (`?`): replaces the input box, no frame, three columns of `key  description` (key bold `key` in a column as wide as the widest key, 2 cells, description `muted`), grouped `global`, `order`, `package`; the current theme name in the last row (`theme gig-dark (auto)`, `muted`); any key closes it and does nothing else. The groups flow down the columns, column after column, as short as 3 columns allow; a heading (bold `text`) never ends a column. Columns start at column 3, like the dock's other text. Orders adds a `draft` group (`D` new draft, `P` promote); views without order keys show their own group instead of `order` and `package`: `money`, `history`; Settings shows `settings` and the global keys it honours. A click outside the dock closes it.
 - Theme picker (`T`): replaces the input box, rounded frame `accent` with title `theme`, one row per theme: name, then a five-swatch strip (bg, text, accent, unpaid, warranty, 2 cells each); a picker that writes `tui.theme` starts with an `auto` row carrying the swatches of the theme `auto` shows; the highlighted row on `sel`; files that failed to load are `dim` with the error. The whole screen previews the highlighted theme.
 
 ### 13.6 Activity line

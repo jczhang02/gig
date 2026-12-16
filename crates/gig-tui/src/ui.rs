@@ -1,6 +1,7 @@
 //! The frame (TUI-SPEC section 2, TUI-DESIGN sections 6 and 7): the header
 //! on row 0, the view body from row 2, and the bottom dock (`dock.rs`).
-//! The 2026-09-29 view bodies draw inside it until they are rewritten.
+//! Money, History, Detail and Settings keep their 2026-09-29 bodies inside
+//! it until issue 07 rewrites them.
 
 use crate::app::{UiState, View};
 use crate::dock;
@@ -52,8 +53,8 @@ pub fn tall_enough(height: u16) -> bool {
     height >= TALL_ENOUGH
 }
 
-// The 2026-09-29 bodies keep their own breakpoints (detail pane from 110
-// columns, `next` column from 160) until issues 03 and 07 replace them.
+// The 2026-09-29 History and Money bodies keep their own breakpoints
+// until issue 07 replaces them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BodyClass {
     Narrow,
@@ -75,46 +76,14 @@ impl BodyClass {
 pub const MIN_WIDTH: u16 = 60;
 pub const MIN_HEIGHT: u16 = 16;
 
-/// Orders cells before the title column, gap included (section 6.3).
-const FIXED: i32 = 57;
-/// The same with the Wide `next` column.
-const FIXED_WIDE: i32 = 72;
 /// Narrowest title column worth drawing.
 pub const MIN_TITLE: usize = 10;
-
-/// List and pane widths at terminal width `width` (section 6.3 arithmetic;
-/// margins 1 + 1, gutter 2). The pane is 0 at Narrow.
-pub fn split(width: u16) -> (u16, u16) {
-    let w = i32::from(width);
-    let (l, p) = match BodyClass::of(width) {
-        BodyClass::Narrow => (w - 2, 0),
-        BodyClass::Medium => {
-            let p = (w - 4 - FIXED - 20).clamp(40, 64);
-            let l = w - 4 - p;
-            if l - FIXED < MIN_TITLE as i32 {
-                // No room for a title: the list keeps its columns and the
-                // pane takes the rest.
-                (FIXED - 2, w - 4 - (FIXED - 2))
-            } else {
-                (l, p)
-            }
-        }
-        BodyClass::Wide => {
-            let title = (w - 4 - FIXED_WIDE - 2 - 60).clamp(24, 40);
-            let l = FIXED_WIDE + 2 + title;
-            (l, w - 4 - l)
-        }
-    };
-    (l.max(0) as u16, p.max(0) as u16)
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shell {
     pub header: Rect,
-    /// The view body (the list when a pane is open), inside the margins.
+    /// The view body, inside the margins.
     pub body: Rect,
-    /// The right pane: Orders detail, or the Drafts notes tail.
-    pub pane: Option<Rect>,
     pub dock: dock::Dock,
 }
 
@@ -122,32 +91,16 @@ pub fn shell(area: Rect, state: &UiState) -> Shell {
     let dock = dock::layout(area, state);
     let body_h = dock.activity.y.saturating_sub(area.y + 2);
     let inner_w = area.width.saturating_sub(2);
-    let class = BodyClass::of(area.width);
-    let has_pane = class != BodyClass::Narrow
-        && !state.detail_open
-        && state.settings.is_none()
-        && match state.view {
-            View::Orders => true,
-            View::Drafts => state.notes_pane.is_some(),
-            _ => false,
-        };
-    let (body, pane) = if state.detail_open && state.settings.is_none() {
+    let body = if state.detail_open && state.settings.is_none() {
         // Full-screen detail: left margin 2, prose measure 76.
         let w = area.width.saturating_sub(4).min(76);
-        (Rect::new(area.x + 2, area.y + 2, w, body_h), None)
-    } else if has_pane {
-        let (l, p) = split(area.width);
-        (
-            Rect::new(area.x + 1, area.y + 2, l, body_h),
-            Some(Rect::new(area.x + 1 + l + 2, area.y + 2, p, body_h)),
-        )
+        Rect::new(area.x + 2, area.y + 2, w, body_h)
     } else {
-        (Rect::new(area.x + 1, area.y + 2, inner_w, body_h), None)
+        Rect::new(area.x + 1, area.y + 2, inner_w, body_h)
     };
     Shell {
         header: Rect::new(area.x, area.y, area.width, 1),
         body,
-        pane,
         dock,
     }
 }
@@ -203,16 +156,6 @@ fn draw_frame(frame: &mut Frame, cx: &RenderCx) {
         Pane::List
     };
     hits.pane(s.body, body_pane);
-    if let Some(pane) = s.pane {
-        // The NOTES.md pane follows the draft selection, so the wheel over
-        // it moves the selection (12.6); the order detail scrolls.
-        let kind = if cx.state.view == View::Drafts {
-            Pane::List
-        } else {
-            Pane::Detail
-        };
-        hits.pane(pane, kind);
-    }
     if s.body.height > 0 {
         if let Some(settings) = &cx.state.settings {
             crate::settings::render(frame, s.body, cx, settings);
@@ -220,12 +163,6 @@ fn draw_frame(frame: &mut Frame, cx: &RenderCx) {
             views::detail::render(frame, s.body, cx, true);
         } else {
             views::render(frame, s.body, cx.state.view, cx);
-        }
-        if let Some(pane) = s.pane {
-            match cx.state.view {
-                View::Drafts => views::drafts::render_notes(frame, pane, cx),
-                _ => views::detail::render(frame, pane, cx, false),
-            }
         }
     }
     dock::render(frame, &s.dock, cx);
@@ -286,10 +223,11 @@ pub fn month_name(date: &str) -> &'static str {
         .unwrap_or("Month")
 }
 
-// Until issue 03 gives Orders its tiles, only the 2026-09-29 Money body
-// draws them; every other view shows the money summary in the header.
+// Orders and Money draw the tiles (Money its 2026-09-29 ones until issue
+// 07); every other view, and these two at Compact or under 24 rows, shows
+// the money summary in the header instead.
 pub fn tiles_shown(state: &UiState, area: Rect) -> bool {
-    state.view == View::Money
+    matches!(state.view, View::Orders | View::Money)
         && !state.detail_open
         && state.settings.is_none()
         && WidthClass::of(area.width) != WidthClass::Compact
@@ -512,36 +450,28 @@ mod tests {
     }
 
     #[test]
-    fn shell_at_80x24_hides_detail() {
+    fn an_empty_dashboard_says_how_to_start() {
         let state = UiState::default();
-        let buf = render(80, 24, &state, false);
-        let text = all(&buf);
-        assert!(text.contains("nothing needs you"), "{text}");
-        assert!(text.contains("N new order"), "{text}");
-        assert!(!text.contains("no order selected"), "no detail pane");
-        assert!(shell(buf.area, &state).pane.is_none());
-    }
-
-    #[test]
-    fn shell_at_200x50_shows_detail_and_money() {
-        let state = UiState::default();
-        let buf = render(200, 50, &state, true);
-        let top = row(&buf, 0);
-        assert!(top.contains("orders"));
-        assert!(top.contains("owed"));
-        let s = shell(buf.area, &state);
-        let detail = s.pane.expect("detail pane at 200 columns");
-        assert!(detail.x > s.body.x + s.body.width);
-        // Beside an empty list the pane is blank.
-        assert!(!all(&buf).contains("no order selected"));
-        // Pane layout stays inside the frame and above the dock.
-        assert!(detail.right() <= 200 && detail.bottom() <= s.dock.activity.y);
-        assert_eq!(s.dock.status.bottom(), 50);
+        for (w, h) in [(60, 16), (80, 24), (200, 50)] {
+            let buf = render(w, h, &state, false);
+            let text = all(&buf);
+            assert!(
+                text.contains("no orders yet \u{b7} /new registers one"),
+                "{text}"
+            );
+            assert!(!text.contains("Recent"), "{text}");
+            let s = shell(buf.area, &state);
+            assert_eq!((s.body.x, s.body.width), (1, w - 2), "full width");
+            assert_eq!(s.dock.status.bottom(), h);
+        }
     }
 
     #[test]
     fn header_shows_the_money_summary_when_no_tiles_are_drawn() {
-        let mut state = UiState::default();
+        let mut state = UiState {
+            view: View::History,
+            ..UiState::default()
+        };
         state.data.money.outstanding.gross = 130000;
         state.data.money.month.gross = 80050;
         state.data.money.year.gross = 1_200_000;
@@ -565,13 +495,15 @@ mod tests {
         let x = col_of(&buf, 0, "owed 0");
         assert_eq!(buf[(x, 0)].fg, Theme::DARK.muted);
         assert_eq!(buf[(x, 0)].bg, Theme::DARK.bg);
-        // Money draws its own tiles: the header's right side is empty, until
-        // the tiles collapse (Compact, or under 24 rows).
-        state.view = View::Money;
-        let top = row(&render(120, 36, &state, true), 0);
-        assert_eq!(top.trim_end(), " \u{2736} gig  money");
-        assert!(row(&render(79, 36, &state, true), 0).contains("owed 0"));
-        assert!(row(&render(120, 23, &state, true), 0).contains("owed 0"));
+        // Orders and Money draw tiles: the header's right side is empty,
+        // until the tiles collapse (Compact, or under 24 rows).
+        for (view, name) in [(View::Orders, "orders"), (View::Money, "money")] {
+            state.view = view;
+            let top = row(&render(120, 36, &state, true), 0);
+            assert_eq!(top.trim_end(), format!(" \u{2736} gig  {name}"));
+            assert!(row(&render(79, 36, &state, true), 0).contains("owed 0"));
+            assert!(row(&render(120, 23, &state, true), 0).contains("owed 0"));
+        }
         // Detail names the slug, Settings itself.
         let mut d = sample();
         d.detail_open = true;
@@ -585,7 +517,7 @@ mod tests {
         state.data.money.month.gross = 234_567_800;
         state.data.money.year.gross = 987_654_321;
         state.data.today = "2026-09-29".into();
-        let top = row(&render(80, 24, &state, true), 0);
+        let top = row(&render(80, 23, &state, true), 0);
         assert!(
             top.ends_with(" owed 1,234,567   Sep 2,345,678 \u{b7} 2026 9,876,543.21 CNY "),
             "{top}"
@@ -622,7 +554,7 @@ mod tests {
     }
 
     #[test]
-    fn width_classes_and_split() {
+    fn width_classes() {
         assert_eq!(WidthClass::of(60), WidthClass::Compact);
         assert_eq!(WidthClass::of(79), WidthClass::Compact);
         assert_eq!(WidthClass::of(80), WidthClass::Narrow);
@@ -634,20 +566,6 @@ mod tests {
         assert_eq!(BodyClass::of(109), BodyClass::Narrow);
         assert_eq!(BodyClass::of(110), BodyClass::Medium);
         assert_eq!(BodyClass::of(160), BodyClass::Wide);
-        assert_eq!(split(80), (78, 0));
-        assert_eq!(split(110), (55, 51));
-        assert_eq!(split(120), (76, 40));
-        assert_eq!(split(139), (77, 58));
-        assert_eq!(split(159), (91, 64));
-        assert_eq!(split(160), (98, 58));
-        assert_eq!(split(200), (114, 82));
-        for w in 60..300 {
-            let (l, p) = split(w);
-            if p > 0 {
-                assert_eq!(l + p, w - 4, "{w}");
-                assert!(p >= 40, "{w}");
-            }
-        }
     }
 
     #[test]
@@ -757,43 +675,15 @@ mod tests {
 
     #[test]
     fn other_views_are_full_width() {
-        for (v, head) in [
-            (View::Drafts, "draft"),
-            (View::Money, "outstanding"),
-            (View::History, "warranty"),
-        ] {
+        for (v, head) in [(View::Money, "outstanding"), (View::History, "warranty")] {
             let state = UiState {
                 view: v,
                 ..UiState::default()
             };
             let buf = render(200, 50, &state, true);
-            assert!(shell(buf.area, &state).pane.is_none());
+            assert_eq!(shell(buf.area, &state).body.width, 198);
             assert!(row(&buf, 2).contains(head), "{v:?}: {}", row(&buf, 2));
         }
-    }
-
-    #[test]
-    fn empty_list_leaves_the_pane_blank() {
-        for w in [120, 200] {
-            let text = all(&render(w, 36, &UiState::default(), true));
-            assert!(text.contains("nothing needs you"), "{text}");
-            assert!(!text.contains("no order selected"), "{text}");
-        }
-    }
-
-    #[test]
-    fn closed_orders_have_an_empty_next_cell() {
-        let mut state = sample();
-        state.show_closed = true;
-        let buf = render(200, 50, &state, true);
-        let text = all(&buf);
-        for slug in ["o8", "o9"] {
-            let (y, line) = line_of(&text, &format!(" {slug} ")).unwrap();
-            assert!(!line.contains("none"), "{line}");
-            let x = crate::text::width(&line[..line.find("\u{b7}").unwrap()]) as u16;
-            assert_eq!(buf[(x, y as u16)].fg, Theme::DARK.dim, "{line}");
-        }
-        assert!(text.contains("archive"), "open rows keep their next step");
     }
 
     #[test]
@@ -1020,70 +910,93 @@ mod tests {
         text.lines().enumerate().find(|(_, l)| l.contains(needle))
     }
 
+    fn body_rows(buf: &Buffer, state: &UiState) -> Vec<String> {
+        let body = shell(buf.area, state).body;
+        (0..buf.area.height)
+            .map(|y| span_text(buf, y, body.x..body.right()))
+            .collect()
+    }
+
     #[test]
-    fn orders_rows_at_80x24_120x36_and_200x50() {
+    fn orders_rows_groups_and_the_selected_tree() {
         let state = sample();
         for (w, h, icons) in [
             (80, 24, false),
+            (80, 24, true),
             (120, 36, true),
             (200, 50, true),
-            (80, 24, true),
         ] {
             let buf = render(w, h, &state, icons);
             let body = shell(buf.area, &state).body;
-            let list: Vec<String> = (0..h)
-                .map(|y| span_text(&buf, y, body.x..body.right()))
-                .collect();
+            let list = body_rows(&buf, &state);
             let find = |needle: &str| list.iter().position(|l| l.contains(needle));
-            // The selected row: marker, bold slug, chip, overdue days,
-            // price; the JOB.md status entry on the next line.
+            // The selected row: `❯`, chip, price; days in their column from
+            // Medium on, else on the `Next` line.
             let y = find("tk-denoise").expect("selected row");
             let row7 = &list[y];
-            assert!(row7.starts_with("\u{258e} "), "{w}x{h}: {row7:?}");
-            for part in ["delivered", "59d", "0.01"] {
-                assert!(row7.contains(part), "{w}x{h}: {part:?} in {row7:?}");
+            assert!(row7.starts_with("\u{276f} "), "{w}x{h}: {row7:?}");
+            assert!(
+                row7.contains("delivered") && row7.contains("0.01"),
+                "{row7:?}"
+            );
+            let next = &list[y + 1];
+            assert!(
+                next.contains("\u{2514}  Next     await client confirmation"),
+                "{next:?}"
+            );
+            assert_eq!(row7.contains("59d"), w >= 100, "{w}: {row7:?}");
+            assert_eq!(next.contains("\u{b7} 59d"), w < 100, "{w}: {next:?}");
+            assert!(next.trim_end().ends_with("p paid  n note"), "{next:?}");
+            assert!(
+                list[y + 2].contains("Latest   09-20  预览已发送"),
+                "{:?}",
+                list[y + 2]
+            );
+            // The tree starts under the slug's first cell.
+            let slug_x = crate::text::width(&row7[..row7.find("tk-denoise").unwrap()]);
+            let branch_x = crate::text::width(&next[..next.find('\u{2514}').unwrap()]);
+            assert_eq!(slug_x, branch_x, "{w}x{h}");
+            // Groups in the spec order, a blank row between them.
+            if h >= 36 {
+                let owed = find("\u{25cf} Owed  3 \u{b7} 0.03 CNY").expect("owed heading");
+                let warranty = find("\u{25cf} In warranty  2").unwrap();
+                let progress = find("\u{25cf} In progress  1").unwrap();
+                let queued = find("\u{25cf} Queued  2").unwrap();
+                assert!(owed < y && y < warranty && warranty < progress && progress < queued);
+                assert!(list[warranty - 1].trim().is_empty());
+                assert!(!list
+                    .iter()
+                    .any(|l| l.contains(" o8 ") || l.contains(" o9 ")));
+                let dot = &buf[(body.x, owed as u16)];
+                assert_eq!(dot.fg, Theme::DARK.unpaid, "the dot in the group's hue");
+                assert_eq!(buf[(body.x, progress as u16)].fg, Theme::DARK.active);
+                let label = &buf[(body.x + 2, owed as u16)];
+                assert!(label.modifier.contains(Modifier::BOLD));
             }
-            assert_eq!(row7.contains("await confirm"), w >= 160, "{w}: next column");
-            let below = &list[y + 1];
-            assert!(below.contains("09-20  预览已发送"), "{w}x{h}: {below:?}");
-            assert!(!list.iter().any(|l| l.contains("(no status entry")));
-            // Groups in the spec order, each under its heading.
-            let owed = find("  owed  3").expect("owed heading");
-            let paid = find("  paid  2").expect("paid heading");
-            let prog = find("  in progress  1").expect("in progress heading");
-            let queued = find("  queued  2").expect("queued heading");
-            assert!(
-                owed < y && y < paid && paid < prog && prog < queued,
-                "{w}x{h}"
-            );
-            assert!(
-                list[owed - 1].trim().is_empty(),
-                "a blank row above a group"
-            );
-            // Archived orders are hidden until `a`.
-            assert!(find(" o8 ").is_none());
-            // Styles: marker accent, band behind the row, bold slug,
-            // unpaid chip, overdue days bold unpaid.
-            let y = y as u16;
-            let at = |needle: &str| {
-                let l = &list[usize::from(y)];
+            // Styles: marker bold accent, band across the list on every
+            // line of the row and its tree, bold slug, tinted chip,
+            // overdue days bold `unpaid`.
+            let yy = y as u16;
+            let at = |line: usize, needle: &str| {
+                let l = &list[line];
                 body.x + crate::text::width(&l[..l.find(needle).unwrap()]) as u16
             };
-            assert_eq!(buf[(body.x, y)].fg, Theme::DARK.accent);
-            let slug = &buf[(at("tk-denoise"), y)];
+            let marker = &buf[(body.x, yy)];
+            assert_eq!(marker.fg, Theme::DARK.accent);
+            assert!(marker.modifier.contains(Modifier::BOLD));
+            let slug = &buf[(at(y, "tk-denoise"), yy)];
             assert_eq!(slug.bg, Theme::DARK.sel);
             assert!(slug.modifier.contains(Modifier::BOLD));
-            assert!(!slug.modifier.contains(Modifier::REVERSED));
-            assert_eq!(
-                buf[(body.right() - 1, y)].bg,
-                Theme::DARK.sel,
-                "band to the list edge"
-            );
-            assert_eq!(buf[(at("delivered"), y)].fg, Theme::DARK.unpaid);
-            let days = &buf[(at("59d"), y)];
+            for dy in 0..3 {
+                assert_eq!(buf[(body.right() - 1, yy + dy)].bg, Theme::DARK.sel, "{dy}");
+            }
+            assert_ne!(buf[(body.right() - 1, yy + 3)].bg, Theme::DARK.sel);
+            let chip = &buf[(at(y, "delivered"), yy)];
+            assert_eq!((chip.fg, chip.bg), Theme::DARK.chip(OrderStatus::Delivered));
+            let (dl, dn) = if w >= 100 { (y, "59d") } else { (y + 1, "59d") };
+            let days = &buf[(at(dl, dn), dl as u16)];
             assert_eq!(days.fg, Theme::DARK.unpaid);
             assert!(days.modifier.contains(Modifier::BOLD));
-            // Unselected rows are not bold.
             let (y6, l6) = list
                 .iter()
                 .enumerate()
@@ -1091,7 +1004,291 @@ mod tests {
                 .unwrap();
             let x6 = body.x + crate::text::width(&l6[..l6.find("o6").unwrap()]) as u16;
             assert!(!buf[(x6, y6 as u16)].modifier.contains(Modifier::BOLD));
+            assert_ne!(buf[(x6, y6 as u16)].bg, Theme::DARK.sel);
         }
+    }
+
+    fn long_titles() -> UiState {
+        let mut state = sample();
+        for r in &mut state.data.orders {
+            r.order.title = format!(
+                "{} 号订单: 图像去噪与超分辨率批处理工具开发及交付",
+                r.order.id
+            );
+        }
+        state
+    }
+
+    #[test]
+    fn rows_at_80x24_show_18_cells_of_title() {
+        let state = long_titles();
+        for icons in [true, false] {
+            let buf = render(80, 24, &state, icons);
+            let list = body_rows(&buf, &state);
+            let mut seen = 0;
+            for r in state.order_list() {
+                let slug = format!(" {} ", r.order.slug);
+                let Some(l) = list.iter().find(|l| l.contains(&slug)) else {
+                    continue;
+                };
+                let start = l.find(&format!("{} 号订单", r.order.id)).expect("title");
+                let shown = l[start..].trim_end();
+                assert!(crate::text::width(shown) >= 18, "{icons}: {l:?}");
+                assert!(shown.ends_with('\u{2026}'), "{l:?}");
+                seen += 1;
+            }
+            assert!(seen >= 3, "{seen} rows on screen");
+        }
+    }
+
+    #[test]
+    fn chinese_titles_are_cut_by_width() {
+        let state = sample();
+        for (w, h, title) in [(80, 24, 20), (120, 36, 51)] {
+            let buf = render(w, h, &state, true);
+            let list = body_rows(&buf, &state);
+            let l = list.iter().find(|l| l.contains("tk-denoise")).unwrap();
+            let shown = &l[l.find("图像去噪").expect("title shown")..];
+            assert!(shown.contains('\u{2026}'), "cut with an ellipsis: {l}");
+            let cells = crate::text::width(shown.trim_end());
+            assert!(
+                cells <= title && cells >= title - 1,
+                "{w}: {shown:?} in {title} cells"
+            );
+        }
+        // Wide has room for the whole title and the next action after it.
+        let list = body_rows(&render(200, 50, &state, true), &state);
+        let l = list.iter().find(|l| l.contains("tk-denoise")).unwrap();
+        assert!(l.contains("使用说明和演示视频  "), "{l}");
+        assert!(l.trim_end().ends_with("  await client confirmation"), "{l}");
+    }
+
+    #[test]
+    fn the_expansion_holds_at_most_5_lines() {
+        let mut state = rich();
+        for r in &mut state.data.orders {
+            if r.order.id == 7 {
+                let p = r.packages[0].clone();
+                r.packages = (0..3)
+                    .map(|i| gig_core::models::Package {
+                        id: i,
+                        package_id: format!("p{i}"),
+                        created_at: format!("2026-08-2{i}T10:00:00Z"),
+                        ..p.clone()
+                    })
+                    .collect();
+            }
+        }
+        for (w, h) in [(80, 24), (120, 36), (200, 50)] {
+            let buf = render(w, h, &state, true);
+            let body = shell(buf.area, &state).body;
+            let list = body_rows(&buf, &state);
+            let y = list.iter().position(|l| l.contains("tk-denoise")).unwrap();
+            let banded = (y..list.len())
+                .take_while(|&k| buf[(body.right() - 1, k as u16)].bg == Theme::DARK.sel)
+                .count();
+            assert_eq!(banded, 1 + 5, "{w}x{h}: the row and 5 tree lines");
+            let tree = &list[y + 1..y + 6];
+            let labels: Vec<&str> = tree
+                .iter()
+                .map(|l| {
+                    l.trim_start()
+                        .trim_start_matches('\u{2514}')
+                        .split_whitespace()
+                        .next()
+                        .unwrap()
+                })
+                .collect();
+            assert_eq!(
+                labels,
+                ["Next", "Package", "Package", "Latest", "Client"],
+                "{w}"
+            );
+            // The two newest packages; links underlined `accent`.
+            assert!(
+                tree[1].contains("full \u{b7} sent \u{b7} oss 08-26"),
+                "{:?}",
+                tree[1]
+            );
+            let lx =
+                body.x + crate::text::width(&tree[1][..tree[1].find("go.jczhang").unwrap()]) as u16;
+            let link = &buf[(lx, (y + 2) as u16)];
+            assert_eq!(link.fg, Theme::DARK.accent);
+            assert!(link.modifier.contains(Modifier::UNDERLINED));
+            assert!(tree[4].contains("1 open question"), "{:?}", tree[4]);
+        }
+    }
+
+    #[test]
+    fn tiles_show_from_80x24_and_collapse_at_79_columns_or_23_rows() {
+        let mut state = sample();
+        state.data.money.outstanding = crate::data::money::Amount {
+            gross: 260_000,
+            take_home: 156_000,
+        };
+        let buf = render(80, 24, &state, true);
+        let top = row(&buf, 0);
+        assert_eq!(
+            top.trim_end(),
+            " \u{2736} gig  orders",
+            "the header leaves the money to the tiles"
+        );
+        assert!(row(&buf, 2).contains("\u{f0d6} Owed"), "{}", row(&buf, 2));
+        assert!(row(&buf, 2).contains("\u{f0d6} Received in Sep"));
+        assert!(row(&buf, 2).contains("\u{f0d6} Received in 2026"));
+        assert!(row(&buf, 3).contains("2,600 CNY"));
+        // A narrow tile drops `take-home 1,560` whole rather than cut it.
+        assert!(
+            row(&buf, 4).starts_with("   3 orders  "),
+            "{}",
+            row(&buf, 4)
+        );
+        let wide = render(120, 36, &state, true);
+        assert!(
+            row(&wide, 4).contains("3 orders \u{b7} take-home 1,560"),
+            "{}",
+            row(&wide, 4)
+        );
+        // Fill `surface`, 2 cells padding, the owed value bold `unpaid`.
+        assert_eq!(buf[(1, 2)].bg, Theme::DARK.surface);
+        assert_eq!(buf[(24, 4)].bg, Theme::DARK.surface);
+        assert_eq!(buf[(25, 3)].bg, Theme::DARK.bg, "2 cells between tiles");
+        assert_eq!(col_of(&buf, 3, "2,600"), 3);
+        assert_eq!(buf[(3, 3)].fg, Theme::DARK.unpaid);
+        assert!(buf[(3, 3)].modifier.contains(Modifier::BOLD));
+        assert!(
+            row(&buf, 5).trim().is_empty(),
+            "a blank row before the list"
+        );
+        assert!(row(&buf, 6).contains("Owed  3"), "{}", row(&buf, 6));
+        // No icons: the words stay.
+        let plain = render(80, 24, &state, false);
+        assert!(row(&plain, 2).starts_with("   Owed"), "{}", row(&plain, 2));
+        for (w, h) in [(79, 24), (80, 23), (60, 16)] {
+            let buf = render(w, h, &state, true);
+            assert!(!all(&buf).contains("Received in"), "{w}x{h}");
+            assert!(row(&buf, 0).contains("owed 2,600"), "{w}x{h}");
+            assert!(
+                row(&buf, 2).contains("Owed  3"),
+                "{w}x{h}: {}",
+                row(&buf, 2)
+            );
+        }
+    }
+
+    #[test]
+    fn compact_rows_use_short_chip_words_and_no_type_icon() {
+        let state = sample();
+        for (w, h) in [(79, 24), (60, 16)] {
+            let buf = render(w, h, &state, true);
+            let list = body_rows(&buf, &state);
+            let find = |slug: &str| {
+                list.iter()
+                    .find(|l| l.contains(&format!(" {slug} ")))
+                    .unwrap_or_else(|| panic!("{w}x{h}: {slug}\n{}", list.join("\n")))
+                    .clone()
+            };
+            let selected = list.iter().find(|l| l.contains("tk-denoise")).unwrap();
+            assert!(
+                selected.starts_with("\u{276f} tk-denoise"),
+                "no type icon: {selected:?}"
+            );
+            assert!(selected.contains(" \u{f06a} owed "), "{selected:?}");
+            assert!(!selected.contains("delivered"), "{selected:?}");
+            assert!(find("o6").starts_with("  o6 "), "slug in column 3");
+            if h >= 24 {
+                assert!(find("o5").contains(" \u{f013} doing "));
+                assert!(find("o3").contains(" \u{f132} paid "));
+            }
+            // Days go to the Next line, the title keeps the rest.
+            let next = list.iter().find(|l| l.contains("Next")).unwrap();
+            assert!(next.contains("\u{b7} 59d"), "{next:?}");
+            for l in &list {
+                assert!(crate::text::width(l) <= usize::from(w) - 2, "{l:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn recent_takes_the_rows_left_when_4_or_more() {
+        let state = sample();
+        // 17 list lines (Owed 3 + tree 2, In warranty 2, In progress 1,
+        // Queued 2, headings, 3 blank rows) under the tiles: at 120xH the
+        // list has H - 11 rows, so H - 28 are left.
+        for h in 24..=40u16 {
+            let buf = render(120, h, &state, true);
+            let list = body_rows(&buf, &state);
+            let free = i32::from(h) - 28;
+            let at = list.iter().position(|l| l.starts_with("Recent"));
+            assert_eq!(at.is_some(), free >= 4, "120x{h}");
+            let Some(at) = at else { continue };
+            assert!(list[at - 1].trim().is_empty(), "a blank row before Recent");
+            let dock = shell(buf.area, &state).dock.activity.y;
+            let items = (at + 1..usize::from(dock))
+                .filter(|&k| list[k].starts_with('\u{25cf}'))
+                .count();
+            assert_eq!(items as i32, free - 2, "120x{h}: one item per row left");
+            let first = &list[at + 1];
+            assert!(first.starts_with("\u{25cf} 09-28  o6"), "{first:?}");
+            assert_eq!(buf[(1, at as u16 + 1)].fg, Theme::DARK.dim);
+            assert!(buf[(1, at as u16)].modifier.contains(Modifier::BOLD));
+        }
+    }
+
+    #[test]
+    fn a_quote_draft_is_the_last_group() {
+        let mut state = sample();
+        state.data.drafts.push(gig_core::models::Draft {
+            material_path: Some("/mnt/m/ocr".into()),
+            title: Some("发票识别".into()),
+            ..crate::data::tests::draft(31, "dr-ocr", "2026-09-19T00:00:00Z")
+        });
+        state
+            .data
+            .last_notes_line
+            .insert(31, "- 2026-09-20: 报价 800, 等客户回复".into());
+        let buf = render(120, 40, &state, true);
+        let list = body_rows(&buf, &state);
+        let head = list
+            .iter()
+            .position(|l| l.starts_with("\u{25cf} Quote drafts  1"))
+            .unwrap();
+        assert!(
+            list[head].trim_end().ends_with("Quote drafts  1"),
+            "no money total"
+        );
+        assert_eq!(buf[(1, head as u16)].fg, Theme::DARK.archived);
+        let r = &list[head + 1];
+        assert!(r.contains("\u{f040} dr-ocr"), "{r}");
+        assert!(
+            r.contains("\u{f040} draft") && r.contains("10d") && r.contains("发票识别"),
+            "{r}"
+        );
+        let x = crate::text::width(&r[..r.find("\u{f040} draft").unwrap()]) as u16 + 1;
+        let chip = &buf[(x, head as u16 + 1)];
+        assert_eq!((chip.fg, chip.bg), Theme::DARK.chip(OrderStatus::Archived));
+        // Selected: the material path, the last NOTES.md line, its keys.
+        state.selected_draft = Some(31);
+        let list = body_rows(&render(120, 40, &state, true), &state);
+        let y = list.iter().position(|l| l.contains("dr-ocr")).unwrap();
+        assert!(list[y].starts_with("\u{276f} "), "{:?}", list[y]);
+        assert!(
+            list[y + 1].contains("Material /mnt/m/ocr"),
+            "{:?}",
+            list[y + 1]
+        );
+        assert!(list[y + 1]
+            .trim_end()
+            .ends_with("P promote  enter NOTES.md"));
+        assert!(
+            list[y + 2].contains("Notes    09-20  报价 800, 等客户回复"),
+            "{:?}",
+            list[y + 2]
+        );
+        assert!(
+            !list.iter().any(|l| l.contains("\u{2514}  Next")),
+            "the order is not expanded"
+        );
     }
 
     #[test]
@@ -1109,39 +1306,6 @@ mod tests {
         };
         assert_eq!(col(true), col(false) + 2);
         assert_eq!(col(true), 5);
-    }
-
-    #[test]
-    fn chinese_titles_are_cut_by_width() {
-        let state = sample();
-        for (w, h, title) in [(80, 24, 21), (120, 36, 19), (200, 50, 40)] {
-            let buf = render(w, h, &state, true);
-            let body = shell(buf.area, &state).body;
-            let (y, list_part) = (0..h)
-                .map(|y| (y, span_text(&buf, y, body.x..body.right())))
-                .find(|(_, l)| l.contains("tk-denoise"))
-                .unwrap();
-            let start = list_part.find("图像去噪").expect("title shown");
-            let shown = &list_part[start..];
-            assert!(
-                shown.contains('\u{2026}'),
-                "cut with an ellipsis: {list_part}"
-            );
-            assert!(
-                crate::text::width(shown.trim_end()) <= title,
-                "{w}: {shown:?} in {title} cells"
-            );
-            assert!(crate::text::width(shown.trim_end()) >= title - 1);
-            // Nothing of the list row spills into the gutter.
-            if let Some(pane) = shell(buf.area, &state).pane {
-                for x in body.right()..pane.x {
-                    assert_eq!(buf[(x, y)].symbol(), " ", "gutter at {x}");
-                }
-            }
-        }
-        // The full title is in the detail pane header.
-        let text = all(&render(200, 50, &state, true));
-        assert!(text.contains("图像去噪与超分辨率批处理工具开发及交付, 含批量脚本"));
     }
 
     /// `sample()` with a sent package, a client question and a long
@@ -1190,9 +1354,12 @@ mod tests {
 
     #[test]
     fn detail_sections_are_drawn() {
-        let state = rich();
+        let state = UiState {
+            detail_open: true,
+            ..rich()
+        };
         let buf = render(200, 50, &state, true);
-        let pane = shell(buf.area, &state).pane.unwrap();
+        let pane = shell(buf.area, &state).body;
         let rows: Vec<String> = (0..50)
             .map(|y| {
                 span_text(&buf, y, pane.x..pane.right())
@@ -1251,7 +1418,10 @@ mod tests {
         let sx = pane.x + crate::text::width(&l[..l.find("59 days").unwrap()]) as u16;
         assert_eq!(buf[(sx, sy as u16)].fg, Theme::DARK.unpaid);
         // The empty sections are named once, together.
-        let state = sample();
+        let state = UiState {
+            detail_open: true,
+            ..sample()
+        };
         let text = all(&render(200, 50, &state, true));
         assert!(
             text.contains("no packages \u{b7} no client questions \u{b7} no requirement changes"),
@@ -1265,44 +1435,6 @@ mod tests {
         };
         let text = all(&render(80, 24, &narrow, false));
         assert!(text.contains("tk-denoise") && text.contains("Next"));
-    }
-
-    #[test]
-    fn pane_at_120x36_keeps_links_whole_and_titles_long() {
-        let state = rich();
-        let buf = render(120, 36, &state, true);
-        let s = shell(buf.area, &state);
-        let pane = s.pane.unwrap();
-        assert_eq!((s.body.width, pane.width), (76, 40));
-        let rows: Vec<String> = (pane.y..pane.bottom())
-            .map(|y| span_text(&buf, y, pane.x..pane.right()).trim().to_string())
-            .collect();
-        for r in &rows {
-            assert!(crate::text::width(r) != 1, "a one-character row: {rows:?}");
-        }
-        assert!(
-            rows.iter().any(|r| r == "go.jczhang.cc/0a1b2c3d"),
-            "{rows:?}"
-        );
-        // Pane entries are capped at 2 rows, the second ending in an ellipsis.
-        let at = rows.iter().position(|r| r.starts_with("08-21")).unwrap();
-        assert!(rows[at + 1].ends_with('\u{2026}'), "{rows:?}");
-        // Every unselected order row shows at least 18 cells of its title.
-        for r in state.order_list() {
-            if r.order.id == 7 {
-                continue;
-            }
-            let slug = format!(" {} ", r.order.slug);
-            let l = (0..36)
-                .map(|y| span_text(&buf, y, s.body.x..s.body.right()))
-                .find(|l| l.contains(&slug))
-                .unwrap();
-            let title = l[l.find("Order ").unwrap()..].trim_end();
-            assert!(
-                crate::text::width(title) >= 18 || title == r.order.title,
-                "{l:?}"
-            );
-        }
     }
 
     #[test]
@@ -1353,35 +1485,41 @@ mod tests {
     #[test]
     fn light_theme_band_marker_and_status_colours() {
         let mut state = sample();
-        let buf = render_with(80, 24, &state, false, Theme::LIGHT);
+        let buf = render_with(120, 36, &state, false, Theme::LIGHT);
         let text = all(&buf);
         let (y, row7) = line_of(&text, "tk-denoise").unwrap();
         let y = y as u16;
-        assert!(row7.starts_with(" \u{258e}"), "selection marker: {row7}");
+        assert!(row7.starts_with(" \u{276f} "), "selection marker: {row7}");
         assert_eq!(buf[(1, y)].fg, Theme::LIGHT.accent);
         let x = crate::text::width(&row7[..row7.find("tk-denoise").unwrap()]) as u16;
         assert_eq!(buf[(x, y)].bg, Theme::LIGHT.sel);
         let chip_x = crate::text::width(&row7[..row7.find("delivered").unwrap()]) as u16;
-        assert_eq!(buf[(chip_x, y)].fg, Theme::LIGHT.unpaid);
-        // The second line: on the band, marker too, date and entry muted.
+        let chip = &buf[(chip_x, y)];
+        assert_eq!(
+            (chip.fg, chip.bg),
+            Theme::LIGHT.chip(OrderStatus::Delivered)
+        );
+        // The tree under it: on the band, `└` dim, labels muted.
         let below = text.lines().nth(usize::from(y) + 1).unwrap();
-        assert!(below.starts_with(" \u{258e}"), "{below}");
-        let sx = crate::text::width(&below[..below.find("预览").unwrap()]) as u16;
-        assert_eq!(buf[(sx, y + 1)].fg, Theme::LIGHT.muted);
-        assert_eq!(buf[(sx, y + 1)].bg, Theme::LIGHT.sel);
-        // Paid in warranty is amber; paid with the warranty over is muted.
+        let bx = crate::text::width(&below[..below.find('\u{2514}').unwrap()]) as u16;
+        assert_eq!(buf[(bx, y + 1)].fg, Theme::LIGHT.dim);
+        assert_eq!(buf[(bx, y + 1)].bg, Theme::LIGHT.sel);
+        assert_eq!(buf[(bx + 3, y + 1)].fg, Theme::LIGHT.muted);
+        // Paid in warranty has the warranty chip; paid with the warranty
+        // over waits for the archive and has the archived one.
         let mut paid = 0;
         for r in &state.data.orders {
-            if r.order.status == gig_core::models::OrderStatus::Paid {
+            if r.order.status == OrderStatus::Paid {
                 paid += 1;
                 let (py, l) = line_of(&text, &format!(" {} ", r.order.slug)).unwrap();
                 let px = crate::text::width(&l[..l.find("paid").unwrap()]) as u16;
                 let want = if r.next_action == "archive" {
-                    Theme::LIGHT.muted
+                    Theme::LIGHT.chip(OrderStatus::Archived)
                 } else {
-                    Theme::LIGHT.warranty
+                    Theme::LIGHT.chip(OrderStatus::Paid)
                 };
-                assert_eq!(buf[(px, py as u16)].fg, want, "{}", r.order.slug);
+                let c = &buf[(px, py as u16)];
+                assert_eq!((c.fg, c.bg), want, "{}", r.order.slug);
             }
         }
         assert_eq!(paid, 2, "one in warranty, one to archive");
@@ -1399,6 +1537,18 @@ mod tests {
         // Empty cells are dim dots, never `-`.
         let (_, l2) = line_of(&text, " o2 ").unwrap();
         assert!(l2.contains('\u{b7}') && !l2.contains(" - "), "{l2}");
+    }
+
+    #[test]
+    fn no_color_chips_are_bracketed_words() {
+        let state = sample();
+        let theme = Theme::DARK.for_mode(crate::theme::ColorMode::NoColor);
+        let buf = render_with(120, 36, &state, false, theme);
+        let text = all(&buf);
+        let (_, l) = line_of(&text, "tk-denoise").unwrap();
+        assert!(l.contains("[delivered]"), "{l}");
+        assert!(l.starts_with(" \u{276f} "), "{l}");
+        assert!(text.contains("\u{25cf} Owed"), "group dots stay");
     }
 
     /// Money with the months of mockup 17.3: Apr to Jul paid, Sep (the
@@ -1843,13 +1993,28 @@ mod tests {
             detail_open: true,
             ..base.clone()
         });
+        let mut drafted = base.clone();
+        drafted.data.drafts.push(gig_core::models::Draft {
+            material_path: Some("/mnt/materials/a-rather-long-path/for-the-tree".into()),
+            ..crate::data::tests::draft(
+                41,
+                "dr-long-draft-slug-for-columns",
+                "2026-09-01T00:00:00Z",
+            )
+        });
+        drafted.data.last_notes_line.insert(
+            41,
+            "报价待定, 客户要 mAP@0.5 不低于 0.9 并部署到 Jetson Orin".repeat(3),
+        );
+        drafted.selected_draft = Some(41);
+        states.push(drafted);
         states.push(UiState {
             focus: Focus::Panel(Panel::Shortcuts),
             ..base.clone()
         });
         states.push(UiState {
             focus: Focus::Input(InputMode::Filter),
-            filters: ["o".into(), String::new(), String::new(), String::new()],
+            filters: ["o".into(), String::new(), String::new()],
             ..base.clone()
         });
         states.push(UiState {
@@ -1912,70 +2077,73 @@ mod tests {
     }
 
     #[test]
-    fn toggle_and_filter_change_the_rows() {
+    fn the_filter_changes_the_rows_and_recent() {
         let mut state = sample();
-        state.show_closed = true;
-        let text = all(&render(80, 30, &state, false));
-        assert!(line_of(&text, " o8 ").is_some(), "archived shown with a");
         state.filters[0] = "denoise".into();
-        let text = all(&render(80, 24, &state, false));
+        let text = all(&render(120, 36, &state, false));
         assert!(line_of(&text, "tk-denoise").is_some());
         assert!(line_of(&text, " o6 ").is_none());
+        // Recent follows the list: only the orders the filter keeps.
+        let at = text
+            .lines()
+            .position(|l| l.starts_with(" Recent"))
+            .expect("Recent");
+        for l in text
+            .lines()
+            .skip(at + 1)
+            .take_while(|l| l.starts_with(" \u{25cf}"))
+        {
+            assert!(l.contains("tk-denoise"), "{l}");
+        }
         state.filters[0] = "nothing-matches".into();
         let text = all(&render(80, 24, &state, false));
-        assert!(text.contains("no order matches the filter"));
+        assert!(text.contains("no order matches the filter \u{b7} esc clears it"));
+        assert!(!text.contains("Recent"));
     }
 
     #[test]
     fn selection_stays_visible_in_a_short_terminal() {
         let mut state = sample();
         state.selected = Some(2); // last row (queued, newest)
-        let buf = render(80, 16, &state, false);
-        let text = all(&buf);
-        assert!(line_of(&text, "o2 ").is_some(), "{text}");
-        // Sticky heading: the first row under the header names the group
-        // of the first visible order.
-        assert_eq!(row(&buf, 2).split_whitespace().next(), Some("order"));
-        for h in 16..30 {
+        for h in 16..34 {
             let buf = render(80, h, &state, false);
-            let first = (3..h)
-                .map(|y| row(&buf, y))
-                .find(|l| !l.trim().is_empty())
-                .unwrap();
-            let heading = ["owed  ", "paid  ", "in progress  ", "queued  "]
+            let list = body_rows(&buf, &state);
+            assert!(list.iter().any(|l| l.contains(" o2 ")), "{h}");
+            // Scrolled: the rows above are counted, and the first order
+            // shown sits under its group's heading.
+            // Under the tiles and the blank row after them when tall enough.
+            let top = if h >= 24 { 6 } else { 2 };
+            let first = list
                 .iter()
-                .any(|w| first.starts_with(&format!("   {w}")));
-            assert!(heading, "{h}: {first:?}");
-            assert!(all(&buf).contains(" o2 "), "{h}");
+                .skip(top)
+                .find(|l| !l.trim().is_empty())
+                .unwrap()
+                .clone();
+            let starts = first.starts_with("\u{25cf} ") || first.contains("\u{2191} ");
+            assert!(starts, "{h}: {first:?}");
+            let ups = list.iter().filter(|l| l.contains("\u{2191} ")).count();
+            assert!(ups <= 1, "{h}");
         }
+        // The top of a long list: the rest is counted under it.
+        state.selected = Some(7);
+        let list = body_rows(&render(80, 16, &state, false), &state);
+        let more = list
+            .iter()
+            .find(|l| l.contains("\u{2193} "))
+            .expect("more below");
+        assert!(more.trim().ends_with("more"), "{more:?}");
     }
 
     #[test]
-    fn history_money_and_drafts_render() {
+    fn history_and_money_render() {
         let mut state = sample();
         state.view = View::History;
         let text = all(&render(200, 50, &state, true));
         assert!(text.contains("4/5"), "scorecard score");
         assert!(line_of(&text, " o8 ").is_some(), "archived in history");
-
-        state.view = View::Drafts;
-        state.data.drafts.push(gig_core::models::Draft {
-            id: 1,
-            slug: "dr-ocr".into(),
-            title: Some("发票识别".into()),
-            material_path: Some("/mnt/m/ocr".into()),
-            project_type: None,
-            notes_dir: "/nonexistent".into(),
-            status: gig_core::models::DraftStatus::Open,
-            drop_reason: None,
-            notes_snapshot: None,
-            promoted_order_id: None,
-            created_at: "2026-09-19T00:00:00Z".into(),
-            closed_at: None,
-        });
-        let text = all(&render(80, 24, &state, false));
-        let (_, l) = line_of(&text, "dr-ocr").unwrap();
-        assert!(l.contains("10d") && l.contains("发票识别") && l.contains("/mnt/m/ocr"));
+        state.view = View::Money;
+        let text = all(&render(120, 36, &state, true));
+        assert!(text.contains("Received per month"), "{text}");
     }
 
     fn settings_state() -> UiState {

@@ -127,14 +127,13 @@ fn the_status_line_switches_views_and_the_input_box_takes_a_command() {
     let mut app = app_in(dir.path(), &Tui::default());
     let t0 = Instant::now();
     let second = Duration::from_secs(1);
-    // The view indicator on the status line is Tab.
+    // The view indicator on the status line is Tab: Orders, Money,
+    // History, and round again.
     click(&mut app, "tab to switch", t0);
-    assert_eq!(app.ui.view, View::Drafts);
-    click(&mut app, "tab to switch", t0 + second);
     assert_eq!(app.ui.view, View::Money);
-    for k in 2..4 {
-        click(&mut app, "tab to switch", t0 + second * k);
-    }
+    click(&mut app, "tab to switch", t0 + second);
+    assert_eq!(app.ui.view, View::History);
+    click(&mut app, "tab to switch", t0 + second * 2);
     assert_eq!(app.ui.view, View::Orders);
     // A click on the box focuses it to filter; `/new` opens the new order
     // form, as `N` does.

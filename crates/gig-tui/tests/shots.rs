@@ -29,6 +29,8 @@ const TODAY: &str = "2026-12-16";
 
 const SIZES: [(u16, u16); 2] = [(80, 24), (120, 36)];
 
+const FOLDED: [(u16, u16); 2] = [(79, 24), (120, 23)];
+
 fn test_ctx(root: &Path) -> Ctx {
     let paths = Paths::under_root(root);
     paths.ensure_dirs().unwrap();
@@ -257,6 +259,42 @@ fn fixture(root: &Path) -> Ctx {
         },
     )
     .unwrap();
+    packages::upsert(
+        &ctx.conn,
+        &packages::NewPackage {
+            order_id: soil,
+            package_id: "lake-sediment-paper-opt-preview-2026-12-14",
+            kind: PackageKind::Preview,
+            dir: "",
+            manifest_path: "",
+            zip_path: "",
+            zip_sha256: None,
+            file_count: Some(1),
+            status: PackageStatus::Sent,
+            checked_at: Some("2026-12-14T09:40:00Z"),
+            sent_at: Some("2026-12-14T10:00:00Z"),
+            channel: Some(Channel::Oss),
+            uploader: Some("s3:r2"),
+            remote_url: Some("https://r2.example.com/soil-preview.pdf"),
+            short_url: Some("https://go.jczhang.cc/4d5e6f70"),
+            expires_at: None,
+            created_at: "2026-12-14T09:40:00Z",
+        },
+    )
+    .unwrap();
+    // JOB.md of the selected order: its latest status entry and the open
+    // client questions show in the expansion.
+    let job = ctx
+        .config
+        .general
+        .dev_root
+        .join("lake-sediment-paper-opt/.gig");
+    std::fs::create_dir_all(&job).unwrap();
+    std::fs::write(
+        job.join("JOB.md"),
+        "# soil\n\n## Status\n\n- 2026-12-15: 预览已发送, 客户在核对矢量图\n- 2026-12-16: Uploaded lake-sediment-paper-opt-v1.0.0 (11.9 MiB, 86 files)\n\n## Client questions\n\n- 2026-12-16: 图 3 的色标要改成灰度吗?\n- 2026-12-16: 摘要字数是否超限?\n",
+    )
+    .unwrap();
     let sers = id("ftir-polymer-analysis");
     packages::upsert(
         &ctx.conn,
@@ -285,8 +323,16 @@ fn fixture(root: &Path) -> Ctx {
         &ctx.conn,
         soil,
         "preview_sent",
-        None,
+        Some("lake-sediment-paper-opt-preview-2026-12-14"),
         "2026-12-14T10:00:00Z",
+    )
+    .unwrap();
+    events::insert(
+        &ctx.conn,
+        id("pump-full-hydraulics"),
+        "check_rejected",
+        Some("pump-full-hydraulics-preview: secrets in config/.env"),
+        "2026-12-15T16:20:00Z",
     )
     .unwrap();
     for (slug, at, text) in [
@@ -322,24 +368,32 @@ fn fixture(root: &Path) -> Ctx {
             ["2026-12-12T09:00:00Z", &draft.draft.id.to_string()],
         )
         .unwrap();
+    let notes = Path::new(&draft.draft.notes_dir).join("NOTES.md");
+    let mut text = std::fs::read_to_string(&notes).unwrap();
+    text.push_str("\n- 2026-12-12: 客户要 mAP@0.5 不低于 0.9, 部署到 Jetson Orin, 报价待定\n");
+    std::fs::write(&notes, text).unwrap();
     ctx
 }
 
+// The order with packages, JOB.md entries and client questions is
+// selected, so its expansion shows every kind of line.
 fn base_state(ctx: &Ctx, now: Instant) -> UiState {
+    let data = Snapshot::load_at(ctx, TODAY).unwrap();
+    let soil = repo_orders::resolve(&ctx.conn, "lake-sediment-paper-opt").unwrap();
     UiState {
-        data: Snapshot::load_at(ctx, TODAY).unwrap(),
+        data,
+        selected: Some(soil.id),
         refreshed_at: now.checked_sub(Duration::from_secs(2)),
         theme_auto: true,
         ..UiState::default()
     }
 }
 
-// Every view and dock state the frame of issue 02 draws.
+// Every view and dock state.
 fn states(base: &UiState) -> Vec<(&'static str, &'static str, UiState)> {
     let mut out = Vec::new();
     for (name, view) in [
         ("orders", View::Orders),
-        ("drafts", View::Drafts),
         ("money", View::Money),
         ("history", View::History),
     ] {
@@ -368,6 +422,20 @@ fn states(base: &UiState) -> Vec<(&'static str, &'static str, UiState)> {
         Path::new("/home/jc/.config/gig/config.toml"),
     ));
     out.push(("settings", "normal", settings));
+    // A quote draft selected: its material path and last NOTES.md line.
+    let mut draft = base.clone();
+    let id = draft.data.open_drafts().next().map(|d| d.id);
+    draft.selected_draft = id;
+    out.push(("orders", "draft", draft));
+    // The selection low in the list, so it scrolls at 80x24.
+    let mut scrolled = base.clone();
+    scrolled.selected = scrolled
+        .data
+        .orders
+        .iter()
+        .find(|r| r.order.slug == "kb-png-compress")
+        .map(|r| r.order.id);
+    out.push(("orders", "scrolled", scrolled));
     let mut filter = base.clone();
     filter.focus = Focus::Input(InputMode::Filter);
     filter.filters[0] = "pa".into();
@@ -581,4 +649,17 @@ fn shots_of_every_view_and_dock_state() {
         }
     }
     assert_eq!(written, states(&base).len() * 2 * SIZES.len());
+    // Orders where the tiles fold into the header: Compact, and under 24
+    // rows.
+    let orders = UiState {
+        view: View::Orders,
+        ..base.clone()
+    };
+    for theme in [Theme::GIG_DARK, Theme::GIG_LIGHT] {
+        for (w, h) in FOLDED {
+            let buf = render(&orders, &theme, w, h, now);
+            let path = out.join(format!("orders-normal-{}-{w}x{h}.svg", theme.name));
+            std::fs::write(&path, to_svg(&buf, &theme)).unwrap();
+        }
+    }
 }
