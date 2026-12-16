@@ -810,6 +810,32 @@ mod events {
         assert_eq!(click_on(&mut s, 120, 36, "? for", 35, t0), Outcome::None);
         assert_eq!(s.focus, Focus::Panel(Panel::Shortcuts));
         assert_eq!(s.settings.as_ref().unwrap().edit.as_deref(), Some("zz"));
+        // With the input box focused the status line buttons still run
+        // their keys: the box is left as Enter leaves it, so a filter stays
+        // and a half-typed command goes.
+        let mut s = state();
+        s.focus = Focus::Input(InputMode::Filter);
+        s.filters[0] = "o".into();
+        click_on(&mut s, 120, 36, "? for", 35, t0);
+        assert_eq!(s.focus, Focus::Panel(Panel::Shortcuts));
+        assert_eq!(s.filters[0], "o");
+        let mut s = state();
+        s.focus = Focus::Input(InputMode::Command);
+        s.command = "/pa".into();
+        click_on(&mut s, 120, 36, "tab to switch", 35, t0);
+        assert_eq!(s.view, View::Drafts);
+        assert_eq!(s.focus, Focus::List);
+        assert_eq!(s.command, "");
+        // A popup that opened over the box (a finished upload) takes its
+        // button's key; the box and what was typed in it stay.
+        let mut s = state();
+        s.focus = Focus::Input(InputMode::Command);
+        s.command = "/pa".into();
+        s.popup = Some(Popup::confirm("upload", vec![], Effect::Refresh));
+        click_on(&mut s, 120, 36, "Esc no", 2, t0);
+        assert_eq!(s.popup, None);
+        assert_eq!(s.focus, Focus::Input(InputMode::Command));
+        assert_eq!(s.command, "/pa");
     }
 
     #[test]

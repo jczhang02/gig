@@ -708,6 +708,17 @@ impl UiState {
                     self.focus = Focus::Panel(Panel::Shortcuts);
                     return Outcome::None;
                 }
+                // The input box would type the key as text; the status line
+                // buttons act as their keys (TUI-SPEC 9), so leave the box
+                // as Enter does without running a half-typed command. A
+                // popup or the picker takes the key first and keeps the box.
+                let to_input = self.popup.is_none() && self.picker.is_none();
+                if to_input && matches!(self.focus, Focus::Input(_)) {
+                    if self.focus == Focus::Input(InputMode::Command) {
+                        self.command.clear();
+                    }
+                    self.focus = Focus::List;
+                }
                 return self.handle_key(key, width);
             }
             Target::Input => {
