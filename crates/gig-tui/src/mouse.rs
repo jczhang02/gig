@@ -392,7 +392,7 @@ mod tests {
             Span::raw("  "),
             Span::raw("full \u{b7} sent"),
             Span::raw("  "),
-            Span::styled("go.jczhang.cc/a30bd870", link),
+            Span::styled("go.jczhang.cc/0a1b2c3d", link),
         ]);
         assert_eq!(span_x(&line, link), Some((2 + 11 + 2, 22)));
         assert_eq!(span_x(&Line::raw("no link"), link), None);
@@ -915,7 +915,7 @@ mod events {
                     channel: Some(gig_core::models::Channel::Oss),
                     uploader: None,
                     remote_url: None,
-                    short_url: Some("https://go.jczhang.cc/a30bd870".into()),
+                    short_url: Some("https://go.jczhang.cc/0a1b2c3d".into()),
                     expires_at: None,
                     created_at: "2026-09-28T10:00:00Z".into(),
                     updated_at: "2026-09-28T10:00:00Z".into(),
@@ -923,7 +923,7 @@ mod events {
             }
         }
         s.selected = Some(6);
-        let copy = Outcome::Act(Effect::Copy("https://go.jczhang.cc/a30bd870".into()));
+        let copy = Outcome::Act(Effect::Copy("https://go.jczhang.cc/0a1b2c3d".into()));
         // In the list's second line and in the detail pane.
         let buf = draw(&s, 120, 36);
         let (x1, y1) = find(&buf, "go.jczhang.cc");
@@ -983,7 +983,7 @@ mod events {
         click_on(&mut s, 120, 36, "tui.theme", 2, t0);
         assert_eq!(
             click_on(&mut s, 120, 36, "tui.theme", 2, t0 + MS(100)),
-            Outcome::OpenPicker
+            Outcome::OpenPicker(Some("tui.theme"))
         );
     }
 
@@ -996,6 +996,7 @@ mod events {
         s.picker = Some(crate::picker::Picker::new(
             &catalog,
             "gig-dark",
+            "tui.theme_dark",
             crate::theme::ColorMode::TrueColor,
         ));
         click_on(&mut s, 120, 36, "nord", 2, t0);
@@ -1004,7 +1005,7 @@ mod events {
         assert_eq!(
             out,
             Outcome::WriteSetting {
-                key: "tui.theme",
+                key: "tui.theme_dark",
                 raw: "nord".into()
             }
         );
@@ -1013,6 +1014,7 @@ mod events {
         s.picker = Some(crate::picker::Picker::new(
             &catalog,
             "gig-dark",
+            "tui.theme",
             crate::theme::ColorMode::TrueColor,
         ));
         click_on(&mut s, 120, 36, "dracula", 2, t0);

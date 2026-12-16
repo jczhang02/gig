@@ -427,6 +427,36 @@ fn config_set_edits_the_file_in_place() {
 }
 
 #[test]
+fn an_old_config_with_tui_light_still_works() {
+    let env = Env::new();
+    let cfg = env.root.path().join("config/config.toml");
+    let text = format!(
+        "{}\n[tui]\nlight = true\n",
+        fs::read_to_string(&cfg).unwrap()
+    );
+    fs::write(&cfg, &text).unwrap();
+    assert!(env.ok(&["ls"])["orders"].is_array());
+    let tui = &env.ok(&["config", "show"])["tui"];
+    assert_eq!(tui["theme"], "auto", "{tui}");
+    assert_eq!(tui["theme_dark"], "gig-dark", "{tui}");
+    assert_eq!(tui["theme_light"], "gig-light", "{tui}");
+    assert_eq!(tui["light"], true, "{tui}");
+    let v = env.ok(&["config", "set", "tui.theme_light", "catppuccin-latte"]);
+    assert_eq!(
+        v,
+        serde_json::json!({ "key": "tui.theme_light", "value": "catppuccin-latte" })
+    );
+    assert_eq!(
+        env.err(&["config", "set", "tui.theme_dark", "auto"]),
+        "invalid_input"
+    );
+    assert_eq!(
+        fs::read_to_string(&cfg).unwrap(),
+        format!("{text}theme_light = \"catppuccin-latte\"\n")
+    );
+}
+
+#[test]
 fn config_and_doctor() {
     let env = Env::new();
     let p = env.ok(&["config", "path"]);
@@ -1073,5 +1103,139 @@ mod doctor_baidupcs {
             "{r}"
         );
         assert!(!problems[0].contains("upload failed"), "{r}");
+    }
+}
+
+// The test plays the terminal on a pty: it answers OSC 11 with
+// `background` (`None`: DA1 only, as a terminal without OSC 11 does), then
+// sends `q` once a frame is drawn.
+#[cfg(unix)]
+fn dashboard_on_a_terminal(args: &[&str], background: Option<&str>) -> (String, bool) {
+    use std::io::{Read, Write};
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::process::CommandExt;
+    use std::time::{Duration, Instant};
+
+    let root = tempfile::tempdir().unwrap();
+    let (mut terminal, mut program) = (0, 0);
+    let size = libc::winsize {
+        ws_row: 24,
+        ws_col: 80,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: openpty writes two descriptors through the first two
+    // pointers, which point at live locals, and reads the winsize, which
+    // lives until the call returns; name and termios may be null.
+    let rc = unsafe {
+        libc::openpty(
+            &mut terminal,
+            &mut program,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &size as *const libc::winsize as *mut libc::winsize,
+        )
+    };
+    assert_eq!(rc, 0, "openpty: {}", std::io::Error::last_os_error());
+    // SAFETY: both descriptors are open and owned by nothing else.
+    let (mut terminal, program) = unsafe {
+        (
+            fs::File::from_raw_fd(terminal),
+            fs::File::from_raw_fd(program),
+        )
+    };
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_gig"));
+    cmd.args(args)
+        .env("GIG_HOME", root.path())
+        .env("COLORTERM", "truecolor")
+        .env("TERM", "xterm-256color")
+        .stdin(program.try_clone().unwrap())
+        .stdout(program.try_clone().unwrap())
+        .stderr(program.try_clone().unwrap());
+    // SAFETY: setsid and ioctl are async-signal-safe; the child gets its
+    // own session with the pty as controlling terminal, so it can open
+    // /dev/tty as a program in a terminal does.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().unwrap();
+    drop(program);
+
+    let mut out = Vec::new();
+    let mut asked = false;
+    let mut quit_at = None;
+    let started = Instant::now();
+    let mut buf = [0u8; 65536];
+    while started.elapsed() < Duration::from_secs(10) {
+        let mut fd = libc::pollfd {
+            fd: terminal.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one pollfd, pointing at a live local.
+        let ready = unsafe { libc::poll(&mut fd, 1, 50) };
+        if ready > 0 {
+            match terminal.read(&mut buf) {
+                Ok(n) if n > 0 => out.extend_from_slice(&buf[..n]),
+                _ => break,
+            }
+        }
+        let seen = |needle: &[u8]| out.windows(needle.len()).any(|w| w == needle);
+        if !asked && seen(b"\x1b]11;?\x1b\\") {
+            asked = true;
+            if let Some(rgb) = background {
+                write!(terminal, "\x1b]11;rgb:{rgb}\x1b\\").unwrap();
+            }
+            terminal.write_all(b"\x1b[?62;22c").unwrap();
+        }
+        if quit_at.is_none() && seen(b"48;2;") {
+            quit_at = Some(Instant::now() + Duration::from_millis(500));
+        }
+        if quit_at.is_some_and(|t| Instant::now() >= t) {
+            terminal.write_all(b"q").unwrap();
+            quit_at = Some(Instant::now() + Duration::from_secs(60));
+        }
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+    }
+    let status = child.wait().unwrap();
+    assert!(status.success(), "{status}");
+    (String::from_utf8_lossy(&out).into_owned(), asked)
+}
+
+// README, Dashboard: `--theme auto` asks the terminal for its background
+// at start and takes the dark or the light theme; a name pins one.
+#[cfg(unix)]
+#[test]
+fn theme_auto_follows_the_terminal_background() {
+    // Page backgrounds of gig-light, gig-dark and nord.
+    let light = "48;2;247;246;242";
+    let dark = "48;2;20;22;26";
+    for (args, background, page, asks) in [
+        (
+            &["--theme", "auto"][..],
+            Some("ffff/ffff/ffff"),
+            light,
+            true,
+        ),
+        (&["--theme", "auto"][..], Some("1e1e/1e1e/2e2e"), dark, true),
+        (&["tui"][..], Some("f7f7/f6f6/f2f2"), light, true),
+        (&["--theme", "auto"][..], None, dark, true),
+        (
+            &["--theme", "nord"][..],
+            Some("ffff/ffff/ffff"),
+            "48;2;46;52;64",
+            false,
+        ),
+    ] {
+        let (screen, asked) = dashboard_on_a_terminal(args, background);
+        assert_eq!(asked, asks, "{args:?}");
+        assert!(screen.contains(page), "{args:?} {background:?}: no {page}");
     }
 }

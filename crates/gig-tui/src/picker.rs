@@ -1,8 +1,8 @@
-//! The theme picker (TUI-SPEC section 8.1), opened by `T` and by the
-//! `tui.theme` row of Settings: built-ins first, then user files, then the
-//! files that failed to load. Moving the cursor previews the theme on the
-//! whole screen (`ui::draw` draws with `preview()`); Enter keeps it, Esc
-//! restores the one in use.
+//! The theme picker (TUI-SPEC section 7), opened by `T` and by the theme
+//! rows of Settings: built-ins first, then user files, then the files that
+//! failed to load. Moving the cursor previews the theme on the whole screen
+//! (`ui::draw` draws with `preview()`); Enter writes it to the picker's
+//! config key, Esc restores the one in use.
 
 use crate::mouse::{Hits, Pane, Target};
 use crate::popup::{self, Tone};
@@ -33,8 +33,9 @@ pub struct Row {
 pub struct Picker {
     pub rows: Vec<Row>,
     pub cursor: usize,
-    /// The theme in use when the picker opened; marked `current`.
+    /// The theme the picker's key held when it opened; marked `current`.
     pub current: String,
+    pub key: &'static str,
     /// The colours in use, kept when their file is gone from the catalogue
     /// (deleted while the dashboard runs): listed first as `current`, so
     /// opening the picker previews nothing else.
@@ -49,7 +50,7 @@ pub enum PickCmd {
     None,
     /// Esc: close, the theme in use stays.
     Close,
-    /// Enter: write `tui.theme`.
+    /// Enter: write the name to the picker's key.
     Keep(String),
     /// `c` on a built-in: copy it to a file and open it in `$EDITOR`.
     Copy(String),
@@ -58,8 +59,9 @@ pub enum PickCmd {
 }
 
 impl Picker {
-    /// Rows from `catalog` drawn in `mode`, the cursor on `current`.
-    pub fn new(catalog: &Catalog, current: &str, mode: ColorMode) -> Self {
+    /// Rows from `catalog` drawn in `mode`, the cursor on `current`;
+    /// Enter writes `key`.
+    pub fn new(catalog: &Catalog, current: &str, key: &'static str, mode: ColorMode) -> Self {
         let mut rows: Vec<Row> = catalog
             .themes
             .iter()
@@ -89,6 +91,7 @@ impl Picker {
             rows,
             cursor,
             current: current.to_string(),
+            key,
             in_use: None,
             offset: Cell::new(0),
         }
@@ -121,7 +124,7 @@ impl Picker {
     /// The same picker over a reloaded catalog, the cursor on `name` when it
     /// is still there.
     pub fn rebuilt(&self, catalog: &Catalog, name: &str, mode: ColorMode) -> Self {
-        let mut p = Self::new(catalog, &self.current, mode);
+        let mut p = Self::new(catalog, &self.current, self.key, mode);
         if let Some(t) = &self.in_use {
             p = p.with_in_use(t);
         }
@@ -372,7 +375,7 @@ mod tests {
 
     #[test]
     fn rows_cursor_and_keys() {
-        let mut p = Picker::new(&catalog(), "nord", ColorMode::TrueColor);
+        let mut p = Picker::new(&catalog(), "nord", "tui.theme", ColorMode::TrueColor);
         assert_eq!(p.rows.len(), 10);
         assert_eq!(p.highlighted(), Some("nord"));
         assert!(p.rows[0].builtin && !p.rows[8].builtin);
@@ -401,16 +404,29 @@ mod tests {
     fn a_theme_whose_file_is_gone_stays_current() {
         let mut gone = Theme::NORD.clone();
         gone.name = "dracula-copy".into();
-        let p = Picker::new(&catalog(), "dracula-copy", ColorMode::TrueColor).with_in_use(&gone);
+        let p = Picker::new(
+            &catalog(),
+            "dracula-copy",
+            "tui.theme",
+            ColorMode::TrueColor,
+        )
+        .with_in_use(&gone);
         assert_eq!(p.cursor, 0);
         assert_eq!(p.rows[0].name, "dracula-copy");
         assert_eq!(p.preview(), Some(&gone), "opening previews nothing else");
         // Listed themes get no extra row.
-        let p = Picker::new(&catalog(), "nord", ColorMode::TrueColor).with_in_use(&Theme::NORD);
+        let p = Picker::new(&catalog(), "nord", "tui.theme", ColorMode::TrueColor)
+            .with_in_use(&Theme::NORD);
         assert_eq!(p.rows.iter().filter(|r| r.name == "nord").count(), 1);
         assert_eq!(p.in_use, None);
         // A rebuild keeps the row.
-        let p = Picker::new(&catalog(), "dracula-copy", ColorMode::TrueColor).with_in_use(&gone);
+        let p = Picker::new(
+            &catalog(),
+            "dracula-copy",
+            "tui.theme",
+            ColorMode::TrueColor,
+        )
+        .with_in_use(&gone);
         let r = p.rebuilt(&catalog(), "dracula-copy", ColorMode::TrueColor);
         assert_eq!(r.rows[0].name, "dracula-copy");
     }

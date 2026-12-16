@@ -8,7 +8,7 @@ use crate::picker::{PickCmd, Picker};
 use crate::popup::{Form, Popup, Scroll};
 use crate::settings::{self, Cmd, Settings};
 use crate::terminal::{self, Term};
-use crate::theme::{ColorMode, Theme};
+use crate::theme::{Appearance, ColorMode, Theme};
 use crate::themes::{Catalog, Stamps};
 use crate::ui::{self, WidthClass};
 use crate::upload::{self, UploadJob};
@@ -229,8 +229,9 @@ pub enum Outcome {
     Redraw,
     /// `,`: open Settings (the app reads config.toml for it).
     OpenSettings,
-    /// `T`, or Enter on the theme row: open the theme picker.
-    OpenPicker,
+    /// `T` (`None`), or Enter on a theme row (its key): open the theme
+    /// picker writing that key.
+    OpenPicker(Option<&'static str>),
     /// A settings change to validate and write through gig-core.
     WriteSetting {
         key: &'static str,
@@ -452,11 +453,9 @@ impl UiState {
                     Outcome::None
                 }
                 PickCmd::Keep(name) => {
+                    let key = p.key;
                     self.picker = None;
-                    Outcome::WriteSetting {
-                        key: "tui.theme",
-                        raw: name,
-                    }
+                    Outcome::WriteSetting { key, raw: name }
                 }
                 PickCmd::Copy(name) => Outcome::CopyTheme(name),
                 PickCmd::NotBuiltin(name) => {
@@ -496,7 +495,7 @@ impl UiState {
                     self.help_scroll.offset = 0;
                     Outcome::None
                 }
-                Cmd::Pick => Outcome::OpenPicker,
+                Cmd::Pick(key) => Outcome::OpenPicker(key),
                 Cmd::Refresh => Outcome::Refresh,
                 Cmd::Write { key, raw } => Outcome::WriteSetting { key, raw },
             };
@@ -540,7 +539,7 @@ impl UiState {
                 Outcome::None
             }
             KeyCode::Char('r') => Outcome::Refresh,
-            KeyCode::Char('T') => Outcome::OpenPicker,
+            KeyCode::Char('T') => Outcome::OpenPicker(None),
             KeyCode::Char(',') => Outcome::OpenSettings,
             KeyCode::Char(c @ '1'..='4') => {
                 if let Some(v) = View::from_digit(c) {
@@ -846,6 +845,9 @@ pub struct App {
     pub catalog: Catalog,
     /// How this terminal draws colour; applied to every theme.
     pub mode: ColorMode,
+    // Dark when the terminal did not answer or was not asked (a pinned
+    // theme): TUI-SPEC section 7, no reply means dark.
+    pub appearance: Appearance,
     /// The running `[tui]` settings: config, flags and env at start, then
     /// every change accepted in Settings.
     pub running: Tui,
@@ -880,19 +882,25 @@ enum Handled {
 const UPLOAD_TICK: Duration = Duration::from_millis(80);
 
 impl App {
-    /// `theme` is the one picked from `catalog` for `settings.theme`, already
-    /// drawn in `mode`.
-    pub fn new(ctx: Ctx, settings: &Tui, theme: Theme, catalog: Catalog, mode: ColorMode) -> Self {
+    /// `theme` is the one picked from `catalog` for `settings` and
+    /// `appearance` (`crate::theme_name`), already drawn in `mode`.
+    pub fn new(
+        ctx: Ctx,
+        settings: &Tui,
+        theme: Theme,
+        catalog: Catalog,
+        mode: ColorMode,
+        appearance: Appearance,
+    ) -> Self {
         let stamps = Stamps::scan(&ctx.paths.themes_dir());
-        let mut running = settings.clone();
-        running.theme = Some(theme.name.to_string());
         let mut app = Self {
             ctx,
             ui: UiState::default(),
             theme,
             catalog,
             mode,
-            running,
+            appearance,
+            running: settings.clone(),
             icons: Icons::new(settings.icons),
             refresh_every: None,
             next_tick: None,
@@ -944,10 +952,20 @@ impl App {
         self.ui.settings = Some(Settings::new(file, &self.running_config(), &path));
     }
 
-    /// `T` or the theme row: the picker over the current catalog.
-    pub fn open_picker(&mut self) {
-        self.ui.picker =
-            Some(Picker::new(&self.catalog, &self.theme.name, self.mode).with_in_use(&self.theme));
+    /// The theme picker over the current catalog, writing `key`; `None`
+    /// is `T`, which writes the key the theme on screen comes from: under
+    /// `auto` the slot of the terminal's appearance, else `tui.theme`
+    /// (TUI-SPEC section 7). The cursor starts on that key's theme.
+    pub fn open_picker(&mut self, key: Option<&'static str>) {
+        let in_use = crate::theme_key(&self.running, self.appearance);
+        let key = key.unwrap_or(in_use);
+        if key == in_use {
+            let p = Picker::new(&self.catalog, &self.theme.name, key, self.mode);
+            self.ui.picker = Some(p.with_in_use(&self.theme));
+            return;
+        }
+        let current = settings::raw_value(&self.running_config(), key);
+        self.ui.picker = Some(Picker::new(&self.catalog, &current, key, self.mode));
     }
 
     /// One settings change: gig-core validates and writes it in place; a
@@ -968,11 +986,19 @@ impl App {
         };
         let mut warning = None;
         match key {
-            "tui.theme" => {
-                let (theme, w) = self.catalog.pick(file.tui.theme.as_deref());
-                self.theme = theme.for_mode(self.mode);
-                self.running.theme = Some(self.theme.name.to_string());
-                warning = w;
+            "tui.theme" | "tui.theme_dark" | "tui.theme_light" => {
+                let (running, written) = match key {
+                    "tui.theme" => (&mut self.running.theme, &file.tui.theme),
+                    "tui.theme_dark" => (&mut self.running.theme_dark, &file.tui.theme_dark),
+                    _ => (&mut self.running.theme_light, &file.tui.theme_light),
+                };
+                running.clone_from(written);
+                let name = crate::theme_name(&self.running, self.appearance);
+                if name != self.theme.name {
+                    let (theme, w) = self.catalog.pick(name);
+                    self.theme = theme.for_mode(self.mode);
+                    warning = w;
+                }
             }
             "tui.icons" => {
                 self.running.icons = file.tui.icons;
@@ -1223,7 +1249,7 @@ impl App {
                 self.check_themes();
             }
             Outcome::OpenSettings => self.open_settings(),
-            Outcome::OpenPicker => self.open_picker(),
+            Outcome::OpenPicker(key) => self.open_picker(key),
             Outcome::WriteSetting { key, raw } => self.write_setting(key, &raw),
             Outcome::ToggleMouse => {
                 let on = !self.running.mouse;
@@ -1633,7 +1659,7 @@ mod tests {
     #[test]
     fn t_opens_the_picker_and_money_enter_opens_the_order() {
         let mut s = with_orders();
-        assert_eq!(press(&mut s, KeyCode::Char('T')), Outcome::OpenPicker);
+        assert_eq!(press(&mut s, KeyCode::Char('T')), Outcome::OpenPicker(None));
         assert_eq!(press(&mut s, KeyCode::Char(',')), Outcome::OpenSettings);
         press(&mut s, KeyCode::Char('3'));
         // Owed: o7 (59 days), o6 (1 day), o10 (unknown).

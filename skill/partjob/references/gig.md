@@ -54,7 +54,7 @@ gig config split-secrets [--yes]
 gig migrate --from OLD.db [--to NEW.db] [--dry-run] [--fix-path OLD=NEW]
 gig backup
 gig completion zsh                           raw text
-gig tui [--theme NAME] [--light] [--no-icons] [--refresh N] [--mouse|--no-mouse]  JC's dashboard (bare gig in a terminal); agents never run it
+gig tui [--theme NAME|auto] [--no-icons] [--refresh N] [--mouse|--no-mouse]  JC's dashboard (bare gig in a terminal); agents never run it
 gig version
 ```
 

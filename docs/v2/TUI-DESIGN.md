@@ -39,7 +39,7 @@ Sixteen slots per theme (values in section 14.3). Usage, exhaustive:
 | `bar` | chart bars of past months | text |
 | `bar_now` | chart bar of the current month | text |
 
-Chips are derived, not slots. For a status hue `h`: chip fill `mix(h, bg, 0.20)` in dark themes, `mix(h, bg, 0.16)` in light themes; chip text `mix(text, h, t)` with the smallest `t` in steps of 0.05 that reaches 4.5:1 on the chip fill (for the built-ins `t` is at most 0.35, so the hue stays recognisable). Computed once when a theme loads.
+Chips are derived, not slots. For a status hue `h`: chip fill `mix(h, bg, 0.20)` in dark themes, `mix(h, bg, 0.16)` in light themes (dark: relative luminance of `bg` below 0.5, the split of TUI-SPEC.md section 7); `mix(a, b, t)` is `a·t + b·(1 - t)` per channel, rounded; chip text `mix(text, h, t)` with the smallest `t` in steps of 0.05 that reaches 4.5:1 on the chip fill (for the built-ins `t` is at most 0.35, so the hue stays recognisable). Computed once when a theme loads.
 
 The dim rule (unchanged): `dim` is held to 3:1 and is never the sole carrier of a fact.
 
@@ -226,7 +226,7 @@ Built-ins, in this order: `gig-dark`, `gig-light`, `catppuccin-mocha`, `catppucc
 
 ### 14.2 Theme files
 
-Unchanged from the 2026-09-29 design section 15, with 16 keys: the 15 old ones plus `active`. A file without `active` is invalid (`theme mocha-soft: missing key "active"`).
+Unchanged from the 2026-09-29 design section 15, with 16 keys: the 15 old ones plus `active`, written after `warranty`. A file without `active` is invalid (`theme mocha-soft: missing key "active"`). The name `auto` is reserved for `theme = "auto"`: a file `auto.toml` is reported like a broken file (`theme auto: auto is reserved for following the terminal`).
 
 ### 14.3 Palettes
 
@@ -235,9 +235,16 @@ The 2026-09-29 palettes (section 16.2 there) are kept for every slot except `sur
 | slot | gig-dark | gig-light | catppuccin-mocha | catppuccin-latte | tokyonight | gruvbox-dark | nord | dracula |
 |---|---|---|---|---|---|---|---|---|
 | surface | `#1b1e23` | `#eeece5` | `#181825` | `#e6e9ef` | `#16161e` | `#1d2021` | `#3b4252` | `#21222c` |
-| active | `#8fc26a` | `#2d6e1f` | `#a6e3a1` | `#2a7a1e` | `#9ece6a` | `#b8bb26` | `#a3be8c` | `#50fa7b` |
+| active | `#8fc26a` | `#2d6e1f` | `#a6e3a1` | `#28721c` | `#9ece6a` | `#b8bb26` | `#a3be8c` | `#50fa7b` |
 
 `surface` changes only where a tile must stand out from `bg`: gig-dark (old `#0f1115`, too close to black), gig-light (old `#ffffff`, a tile must sit below a light page), catppuccin-latte (mantle), nord (nord1). The values must pass 14.4; adjust within the hue if a test fails.
+
+Adjusted when the 14.4 test first ran (2026-12-16), each by steps of HLS lightness as in the 2026-09-29 section 16.5:
+
+- catppuccin-latte `active` `#2a7a1e` -> `#28721c`: the proposed value measured 4.07:1 on `sel` and 4.43:1 on `surface`.
+- nord `accent` and `bar_now` `#c2a3bb` -> `#c4a6bd`, `archived` `#a3adbf` -> `#a6b0c1`: nord1 as `surface` is lighter than `bg`, and the old values measured 4.43:1 and 4.45:1 on it.
+
+With these, every built-in passes 14.4; chip text reaches 4.5:1 at `t <= 0.25`, and `surface` vs `bg` measures 1.05 to 1.24.
 
 ### 14.4 Contrast thresholds (a Rust test enforces all of them for every built-in)
 

@@ -1,4 +1,4 @@
-//! The keys the dashboard's Settings view may edit (TUI-SPEC section 8.1),
+//! The keys the dashboard's Settings view may edit (TUI-SPEC section 8),
 //! with their types, ranges and help. The view renders whatever `ENTRIES`
 //! holds, so adding a key is one line here. `gig config set` validates
 //! through the same `validate` when the key is listed.
@@ -13,6 +13,7 @@ pub enum SelectSource {
     /// Theme names: built-ins and user files. The caller (gig-tui) resolves
     /// the list; gig-core only checks the name's shape.
     Theme,
+    ThemeOrAuto,
     /// A fixed list of allowed strings.
     Static(&'static [&'static str]),
 }
@@ -64,8 +65,22 @@ pub static ENTRIES: &[Entry] = &[
         key: "tui.theme",
         section: SECTION_DASHBOARD,
         label: "Theme",
+        kind: Kind::Select(SelectSource::ThemeOrAuto),
+        help: "A theme name, or auto to follow the terminal's background",
+    },
+    Entry {
+        key: "tui.theme_dark",
+        section: SECTION_DASHBOARD,
+        label: "Dark theme",
         kind: Kind::Select(SelectSource::Theme),
-        help: "Colour theme: a built-in or a file in the themes directory",
+        help: "What auto uses on a dark terminal background",
+    },
+    Entry {
+        key: "tui.theme_light",
+        section: SECTION_DASHBOARD,
+        label: "Light theme",
+        kind: Kind::Select(SelectSource::Theme),
+        help: "What auto uses on a light terminal background",
     },
     Entry {
         key: "tui.icons",
@@ -153,7 +168,13 @@ pub fn validate_entry(e: &Entry, raw: &str) -> Result<toml::Value> {
                 Err(range())
             }
         }
-        Kind::Select(SelectSource::Theme) => {
+        Kind::Select(SelectSource::ThemeOrAuto) if raw == super::THEME_AUTO => {
+            Ok(toml::Value::String(raw.into()))
+        }
+        Kind::Select(SelectSource::Theme) if raw == super::THEME_AUTO => Err(bad(
+            "must name a theme; auto belongs to tui.theme only".into(),
+        )),
+        Kind::Select(SelectSource::Theme | SelectSource::ThemeOrAuto) => {
             let ok = !raw.is_empty()
                 && raw
                     .chars()
@@ -213,6 +234,8 @@ mod tests {
             keys,
             [
                 "tui.theme",
+                "tui.theme_dark",
+                "tui.theme_light",
                 "tui.icons",
                 "tui.refresh_seconds",
                 "tui.mouse",
@@ -222,13 +245,7 @@ mod tests {
             ]
         );
         // Every key exists in the config model.
-        let cfg = crate::config::Config {
-            tui: crate::config::Tui {
-                theme: Some("nord".into()),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+        let cfg = crate::config::Config::default();
         for e in ENTRIES {
             cfg.get(e.key).unwrap();
             assert!(!e.help.is_empty() && !e.label.is_empty());
@@ -323,6 +340,19 @@ mod tests {
         err("tui.theme", "Nord");
         err("tui.theme", "../x");
         err("tui.theme", "");
+        assert_eq!(
+            validate("tui.theme", "auto").unwrap(),
+            toml::Value::String("auto".into())
+        );
+        assert_eq!(
+            validate("tui.theme_light", "catppuccin-latte").unwrap(),
+            toml::Value::String("catppuccin-latte".into())
+        );
+        assert_eq!(
+            err("tui.theme_dark", "auto"),
+            "invalid input: tui.theme_dark must name a theme; auto belongs to tui.theme only"
+        );
+        err("tui.theme_light", "Nord");
         err("delivery.uploader", "s3:x");
     }
 

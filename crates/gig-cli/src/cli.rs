@@ -571,12 +571,10 @@ pub struct CompletionArgs {
 
 #[derive(Args, Debug, Default)]
 pub struct TuiArgs {
-    /// Dashboard theme, a built-in or a themes/<name>.toml file ([tui] theme)
-    #[arg(long, value_name = "NAME", conflicts_with = "light")]
+    /// Dashboard theme: auto follows the terminal's background, or a
+    /// built-in or themes/<name>.toml file pins one ([tui] theme, default auto)
+    #[arg(long, value_name = "NAME|auto")]
     pub theme: Option<String>,
-    /// Same as --theme gig-light ([tui] light)
-    #[arg(long)]
-    pub light: bool,
     /// Text labels without Nerd Font glyphs ([tui] icons = false)
     #[arg(long)]
     pub no_icons: bool,
@@ -599,7 +597,6 @@ impl TuiArgs {
     pub fn opts(&self) -> gig_tui::Opts {
         gig_tui::Opts {
             theme: self.theme.clone(),
-            light: self.light.then_some(true),
             icons: self.no_icons.then_some(false),
             refresh_seconds: self.refresh,
             mouse: if self.no_mouse {
@@ -622,6 +619,20 @@ mod tests {
             Some(Command::Tui(t)) => t.opts().mouse,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn theme_takes_auto_and_light_is_gone() {
+        let parse = |args: &[&str]| Cli::try_parse_from([&["gig", "tui"], args].concat());
+        let theme = |args: &[&str]| match parse(args).unwrap().command {
+            Some(Command::Tui(t)) => t.opts().theme,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(theme(&[]), None);
+        assert_eq!(theme(&["--theme", "auto"]).as_deref(), Some("auto"));
+        assert_eq!(theme(&["--theme", "nord"]).as_deref(), Some("nord"));
+        let err = parse(&["--light"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
     }
 
     #[test]
