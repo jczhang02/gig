@@ -791,6 +791,7 @@ mod events {
             &orders,
             "2026-09-29",
             &gig_core::clock::Zone::utc(),
+            "CNY",
         );
         s
     }

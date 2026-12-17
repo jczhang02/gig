@@ -507,7 +507,9 @@ impl Theme {
         t.surface = nearest_where(self.surface, |q| {
             q != bg && (1.04..=1.40).contains(&ratio(q, bg))
         });
-        t.sel = nearest_where(self.sel, |q| q != bg && (1.10..=1.40).contains(&ratio(q, bg)));
+        t.sel = nearest_where(self.sel, |q| {
+            q != bg && (1.10..=1.40).contains(&ratio(q, bg))
+        });
         t.border = quantise(self.border);
         let grounds = [t.bg, t.sel, t.surface];
         let reads = |q: Color, min: f64| grounds.iter().all(|&g| ratio(q, g) >= min);

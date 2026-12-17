@@ -58,7 +58,21 @@ pub fn tiles(cx: &RenderCx) -> [Tile; 3] {
         .count();
     let value = |gross: i64| format!("{} {currency}", text::money(gross));
     let take_home = |th: i64| format!("take-home {}", text::money(th));
-    let mut year_note = vec![take_home(m.year.take_home)];
+    // Other currencies lead the note, so a narrow tile keeps them longest.
+    let others = |list: &[(String, i64)]| -> Vec<String> {
+        list.iter()
+            .map(|(c, gross)| format!("+{} {c}", text::money(*gross)))
+            .collect()
+    };
+    let mut owed_note = others(&m.others.outstanding);
+    owed_note.extend([
+        count(m.owed.len(), "order", "orders"),
+        take_home(m.outstanding.take_home),
+    ]);
+    let mut month_note = others(&m.others.month);
+    month_note.push(take_home(m.month.take_home));
+    let mut year_note = others(&m.others.year);
+    year_note.push(take_home(m.year.take_home));
     if paid_months > 0 {
         year_note.push(count(paid_months, "month", "months"));
     }
@@ -66,17 +80,14 @@ pub fn tiles(cx: &RenderCx) -> [Tile; 3] {
         Tile {
             label: "Owed".into(),
             value: value(m.outstanding.gross),
-            alarm: m.outstanding.gross > 0,
-            note: vec![
-                count(m.owed.len(), "order", "orders"),
-                take_home(m.outstanding.take_home),
-            ],
+            alarm: m.outstanding.gross > 0 || !m.others.outstanding.is_empty(),
+            note: owed_note,
         },
         Tile {
             label: format!("Received in {}", month_name(&data.today)),
             value: value(m.month.gross),
             alarm: false,
-            note: vec![take_home(m.month.take_home)],
+            note: month_note,
         },
         Tile {
             label: format!("Received in {year}"),

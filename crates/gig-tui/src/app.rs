@@ -2477,6 +2477,7 @@ mod tests {
             &orders,
             "2026-09-29",
             &gig_core::clock::Zone::utc(),
+            "CNY",
         );
         press(&mut s, KeyCode::Char('2'));
         assert_eq!(s.money_month, None);
@@ -2516,6 +2517,7 @@ mod tests {
             &orders,
             "2026-09-29",
             &gig_core::clock::Zone::utc(),
+            "CNY",
         );
         press(&mut s, KeyCode::Char('2'));
         press(&mut s, KeyCode::Right);

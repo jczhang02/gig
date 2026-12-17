@@ -246,15 +246,21 @@ impl Snapshot {
             .iter()
             .filter_map(|(id, text)| Some((*id, last_line(text)?)))
             .collect();
+        let currency = label_currency(&raw, &ctx.config.general.default_currency);
+        let label = if currency.is_empty() {
+            "CNY"
+        } else {
+            currency.as_str()
+        };
         Ok(Self {
             today: today.to_string(),
             zone: zone.clone(),
-            money: Money::compute(&raw, today, zone),
+            money: Money::compute(&raw, today, zone, label),
             orders: rows,
             drafts,
             last_notes_line,
             draft_notes,
-            currency: label_currency(&raw, &ctx.config.general.default_currency),
+            currency,
         })
     }
 
@@ -606,7 +612,7 @@ pub(crate) mod tests {
         Snapshot {
             today: today.into(),
             zone: Zone::utc(),
-            money: Money::compute(orders, today, &Zone::utc()),
+            money: Money::compute(orders, today, &Zone::utc(), "CNY"),
             orders: orders.iter().cloned().map(|o| row(o, today)).collect(),
             currency: "CNY".into(),
             ..Snapshot::default()
@@ -658,7 +664,7 @@ pub(crate) mod tests {
         Snapshot {
             today: today.into(),
             zone: Zone::utc(),
-            money: Money::compute(&v, today, &Zone::utc()),
+            money: Money::compute(&v, today, &Zone::utc(), "CNY"),
             orders: v.into_iter().rev().map(|o| row(o, today)).collect(),
             drafts: vec![],
             last_notes_line: BTreeMap::new(),

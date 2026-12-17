@@ -476,7 +476,8 @@ fn outstanding(frame: &mut Frame, area: Rect, cx: &RenderCx) {
     };
     let owed = &m.owed;
     let price_end = MARKER + SLUG + GAP + PRICE;
-    let total: i64 = owed.iter().filter_map(|o| o.price_minor).sum();
+    // The label currency's total; other currencies are named in the tile.
+    let total = m.outstanding.gross;
     let mut lines = vec![heading(cx, "Outstanding", owed.len(), total, price_end)];
     if owed.is_empty() {
         lines.push(Line::from(Span::styled("nothing outstanding", t.muted())));

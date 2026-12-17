@@ -64,6 +64,29 @@ pub struct Money {
     /// Confirmed by the client, platform payout not recorded yet.
     pub awaiting: Amount,
     pub awaiting_orders: usize,
+    /// The totals above count the label currency only; these are the
+    /// other currencies' gross amounts, by currency code.
+    pub others: Others,
+}
+
+// A sum across currencies is no amount: the tiles show the label
+// currency's and name these beside it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Others {
+    pub outstanding: Vec<(String, i64)>,
+    pub month: Vec<(String, i64)>,
+    pub year: Vec<(String, i64)>,
+}
+
+fn add_other(list: &mut Vec<(String, i64)>, o: &Order) {
+    let price = o.price_minor.unwrap_or(0);
+    match list.iter_mut().find(|(c, _)| *c == o.currency) {
+        Some((_, sum)) => *sum += price,
+        None => {
+            list.push((o.currency.clone(), price));
+            list.sort();
+        }
+    }
 }
 
 impl Money {
@@ -74,7 +97,7 @@ impl Money {
     /// V002 migration made). Paid or archived orders with a `paid_at` and no
     /// `received_at` are awaiting the platform payout. Cancelled orders are
     /// left out even when they carry dates.
-    pub fn compute(orders: &[Order], today: &str, zone: &Zone) -> Self {
+    pub fn compute(orders: &[Order], today: &str, zone: &Zone, currency: &str) -> Self {
         let this_month = today.get(..7).unwrap_or("");
         let this_year = today.get(..4).unwrap_or("");
         let labels = last_months(today, MONTHS);
@@ -89,8 +112,13 @@ impl Money {
         let mut m = Money::default();
 
         for o in orders {
+            let ours = o.currency == currency;
             if o.status == OrderStatus::Delivered {
-                m.outstanding.add(o);
+                if ours {
+                    m.outstanding.add(o);
+                } else {
+                    add_other(&mut m.others.outstanding, o);
+                }
                 m.owed.push(Owed {
                     order_id: o.id,
                     slug: o.slug.clone(),
@@ -105,13 +133,22 @@ impl Money {
             if o.status == OrderStatus::Cancelled {
                 continue;
             }
-            if o.awaiting_payout() {
+            if o.awaiting_payout() && ours {
                 m.awaiting.add(o);
                 m.awaiting_orders += 1;
             }
             let Some(paid) = o.received_at.as_deref().and_then(|d| day_part(d, zone)) else {
                 continue;
             };
+            if !ours {
+                if paid.get(..4) == Some(this_year) {
+                    add_other(&mut m.others.year, o);
+                }
+                if paid.get(..7) == Some(this_month) {
+                    add_other(&mut m.others.month, o);
+                }
+                continue;
+            }
             if paid.get(..4) == Some(this_year) {
                 m.year.add(o);
             }
@@ -214,7 +251,12 @@ mod tests {
         c.received_at = Some("2026-09-20".into());
         // Archived after a cancel: never paid, never waiting.
         let d = order(4, OrderStatus::Archived, 20000);
-        let m = Money::compute(&[a, b, c, d], "2026-09-29", &gig_core::clock::Zone::utc());
+        let m = Money::compute(
+            &[a, b, c, d],
+            "2026-09-29",
+            &gig_core::clock::Zone::utc(),
+            "CNY",
+        );
         assert_eq!(m.awaiting_orders, 2);
         assert_eq!(m.awaiting.gross, 150000);
         assert_eq!(m.awaiting.take_home, 90000);
@@ -264,7 +306,7 @@ mod tests {
         orders.push(order(8, OrderStatus::Queued, 10000));
         orders.push(order(9, OrderStatus::InProgress, 10000));
 
-        let m = Money::compute(&orders, today, &gig_core::clock::Zone::utc());
+        let m = Money::compute(&orders, today, &gig_core::clock::Zone::utc(), "CNY");
         assert_eq!(
             m.outstanding,
             Amount {
@@ -312,15 +354,42 @@ mod tests {
         b.received_at = Some("2026-09-02T10:00:00Z".into());
         let mut c = order(3, OrderStatus::Paid, 1000);
         c.received_at = Some("2026-09-25".into());
-        let m = Money::compute(&[a, b, c], "2026-09-29", &gig_core::clock::Zone::utc());
+        let m = Money::compute(
+            &[a, b, c],
+            "2026-09-29",
+            &gig_core::clock::Zone::utc(),
+            "CNY",
+        );
         assert_eq!(m.by_month[11].order_ids, vec![3, 1, 2]);
     }
 
     #[test]
     fn empty_is_zero() {
-        let m = Money::compute(&[], "2026-09-29", &gig_core::clock::Zone::utc());
+        let m = Money::compute(&[], "2026-09-29", &gig_core::clock::Zone::utc(), "CNY");
         assert_eq!(m.outstanding, Amount::default());
         assert_eq!(m.by_month.len(), 12);
         assert!(m.owed.is_empty());
+    }
+
+    #[test]
+    fn totals_count_the_label_currency_and_name_the_others() {
+        use crate::data::tests::order;
+        let cny = order(1, OrderStatus::Delivered, 80_000);
+        let mut usd = order(2, OrderStatus::Delivered, 5_000);
+        usd.currency = "USD".into();
+        let mut usd_paid = order(3, OrderStatus::Paid, 7_000);
+        usd_paid.currency = "USD".into();
+        usd_paid.paid_at = Some("2026-09-02".into());
+        usd_paid.received_at = Some("2026-09-03".into());
+        let m = Money::compute(&[cny, usd, usd_paid], "2026-09-29", &Zone::utc(), "CNY");
+        assert_eq!(m.outstanding.gross, 80_000);
+        assert_eq!(m.others.outstanding, [("USD".to_string(), 5_000)]);
+        assert_eq!((m.month.gross, m.year.gross), (0, 0));
+        assert_eq!(m.others.month, [("USD".to_string(), 7_000)]);
+        assert!(
+            m.by_month.iter().all(|mo| mo.amount.gross == 0),
+            "the chart plots CNY"
+        );
+        assert_eq!(m.owed.len(), 2, "every owed order is listed");
     }
 }

@@ -158,7 +158,7 @@ Three tiles: **Owed**, **Received in <Mon>**, **Received in <year>**. Width `(W 
 - row 2: value with ` CNY`, bold; `unpaid` for Owed when > 0, else `text`;
 - row 3: note, `muted`: `2 orders · take-home 1,560`, `take-home 0`, `take-home 26,820 · 9 months`.
 
-The label has the money icon before it (section 5). Text keeps 1 cell clear of the tile's right edge. A note too long for its tile drops its parts from the end, whole (`2 orders` at 80 columns), and only a lone part is cut with `…`. Clicking the Owed tile selects the first Owed row; the other tiles open Money.
+The label has the money icon before it (section 5). The values, the chart and Money's outstanding and awaiting-payout totals count the label currency only (the one most orders are recorded in); another currency's amount leads the tile's note as `+50 USD`, so a narrow tile keeps it longest, and the chart's header names the currency it plots. Text keeps 1 cell clear of the tile's right edge. A note too long for its tile drops its parts from the end, whole (`2 orders` at 80 columns), and only a lone part is cut with `…`. Clicking the Owed tile selects the first Owed row; the other tiles open Money.
 
 ## 9. Orders list
 
