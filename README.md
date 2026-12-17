@@ -26,15 +26,16 @@ gig version
 With mise, built from the committed `main` of a local clone (uncommitted changes are not built):
 
 ```toml
-# ~/.config/mise/config.toml or a conf.d file
-"cargo:file:///home/jc/Documents/dev-tools/gig" = "branch:main"
+# ~/.config/mise/config.toml or a conf.d file; /path/to/gig is your clone
+"cargo:file:///path/to/gig" = "branch:main"
 ```
 
-After new commits, rebuild with `mise install -f "cargo:file:///home/jc/Documents/dev-tools/gig@branch:main"`. A new build migrates the database the first time it runs; `gig backup` first.
+After new commits, rebuild with `mise install -f "cargo:file:///path/to/gig@branch:main"`. A new build migrates the database the first time it runs; `gig backup` first.
 
 Skill:
 
 ```bash
+mkdir -p ~/.agents/skills ~/.claude/skills
 ln -s "$PWD/skill/partjob" ~/.agents/skills/partjob
 ln -s ~/.agents/skills/partjob ~/.claude/skills/partjob
 ```
@@ -42,8 +43,11 @@ ln -s ~/.agents/skills/partjob ~/.claude/skills/partjob
 Zsh completion:
 
 ```bash
+mkdir -p ~/.local/share/zsh/site-functions
 gig completion zsh > ~/.local/share/zsh/site-functions/_gig
 ```
+
+and in `~/.zshrc`, before `compinit`: `fpath=(~/.local/share/zsh/site-functions $fpath)`.
 
 ## Configure
 
@@ -108,7 +112,10 @@ the package records channel `folder`. A `path` that is not mounted is a `config`
 error, also in a dry run.
 
 Every config value can be overridden with `GIG_GENERAL_<KEY>` / `GIG_DELIVERY_<KEY>`;
-`GIG_HOME` moves all state under one directory.
+`GIG_HOME` moves all state under one directory: the database, config and backups,
+and the defaults of `dev_root` (`$GIG_HOME/dev`), `archive_root`
+(`$GIG_HOME/archive`) and `templates_dir` (`$GIG_HOME/templates`), so a sandbox
+never writes under `$HOME` (values set in its config.toml still apply).
 
 ## Use
 
@@ -117,12 +124,15 @@ gig draft new pdf-tool --material /mnt/materials/000123
 gig new pdf-tool --title "PDF tool" --price 800 --type tool --from-draft --client-words "accepted, 800"
 gig start --order pdf-tool
 # ... work; put client files under <project>/delivery/pdf-tool-v1.0.0/
-gig package build pdf-tool-v1.0.0 --write-manifest
-gig package upload pdf-tool-v1.0.0 --yes        # or: gig package sent ... --channel phone --yes
+gig package build pdf-tool-v1.0.0 --order pdf-tool --write-manifest
+gig package upload pdf-tool-v1.0.0 --order pdf-tool --yes   # or: gig package sent ... --channel phone --yes
 gig paid --order pdf-tool
 gig scorecard --order pdf-tool --decisions 3 --repeat-questions 0 --cleanups 0 --report-reworks 0 --score 5
+# after the warranty (warranty_days, 15 by default), or with --before-warranty-end:
 gig archive --order pdf-tool --yes
 ```
+
+Inside the project directory (`cd "$(gig cd --order pdf-tool --json | jq -r .data.path)"`) `--order` can be left out.
 
 Commands that send, delete, move or cancel need `--yes`; without it they print
 what they would do and change nothing.
@@ -159,7 +169,7 @@ a zip that changed since its last check.
 ## Migrating from v1
 
 ```bash
-gig config split-secrets --yes         # moves keys from config.toml into secrets.toml
+gig config split-secrets --yes         # moves the secret keys into secrets.toml; the rest of config.toml stays as written
 gig migrate --from ~/.local/share/gig/gig.db --dry-run
 gig migrate --from ~/.local/share/gig/gig.db [--fix-path OLD=NEW]
 gig doctor

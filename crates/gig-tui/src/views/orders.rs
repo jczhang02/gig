@@ -5,7 +5,7 @@
 
 use super::{banded, gap, tiles, DOT};
 use crate::commands::{self, Subject};
-use crate::data::{self, day_part, short_day, Entry, Group, OrderRow};
+use crate::data::{self, date_prefix, short_day, Entry, Group, OrderRow};
 use crate::mouse::{span_x, Target};
 use crate::text;
 use crate::theme::{Theme, OVERDUE_DAYS};
@@ -232,7 +232,8 @@ pub fn render(frame: &mut Frame, area: Rect, cx: &RenderCx) {
     let t = cx.theme;
     let entries = cx.state.entries();
     if entries.is_empty() {
-        let msg = if cx.state.filter().trim().is_empty() {
+        // A filter over nothing hid nothing.
+        let msg = if cx.state.filter().trim().is_empty() || cx.state.data.orders_list().is_empty() {
             "no orders yet \u{b7} /new registers one"
         } else {
             "no order matches the filter \u{b7} esc clears it"
@@ -370,18 +371,16 @@ fn heading(cx: &RenderCx, g: Group, entries: &[Entry]) -> Line<'static> {
     let members: Vec<&Entry> = entries.iter().filter(|e| e.group() == g).collect();
     let mut summary = members.len().to_string();
     if g != Group::Drafts {
-        let total: i64 = members
-            .iter()
-            .filter_map(|e| match e {
-                Entry::Order(r) => r.order.price_minor,
-                Entry::Draft(_) => None,
-            })
-            .sum();
-        summary.push_str(&format!(
-            " {DOT} {} {}",
-            text::money(total),
-            cx.state.data.currency()
-        ));
+        let mut totals = text::totals_by_currency(members.iter().filter_map(|e| match e {
+            Entry::Order(r) => Some((r.order.currency.as_str(), r.order.price_minor?)),
+            Entry::Draft(_) => None,
+        }));
+        if totals.is_empty() {
+            totals.push((cx.state.data.currency().to_string(), 0));
+        }
+        for (currency, total) in totals {
+            summary.push_str(&format!(" {DOT} {} {currency}", text::money(total)));
+        }
     }
     Line::from(vec![
         Span::styled("\u{25cf}", Style::new().fg(group_hue(t, g))),
@@ -461,8 +460,19 @@ pub(crate) fn days_style(t: &Theme, e: &Entry) -> Style {
 // The year is the current one or the next; the column has no room for it.
 pub fn next_text(next: &str) -> String {
     match next.strip_prefix("warranty until ") {
-        Some(d) => format!("warranty until {}", short_day(d)),
+        Some(d) => format!("warranty until {}", d.get(5..).unwrap_or(d)),
         None => next.to_string(),
+    }
+}
+
+// A confirmed order still waiting for the platform payout says so, as
+// `gig show` does; an archived one has nothing else left to do.
+pub fn next_with_payout(next: &str, awaiting: bool) -> String {
+    let next = next_text(next);
+    match (awaiting, next.as_str()) {
+        (false, _) => next,
+        (true, "none") => "awaiting payout".into(),
+        (true, _) => format!("{next} \u{b7} awaiting payout"),
     }
 }
 
@@ -491,7 +501,7 @@ pub fn row(cx: &RenderCx, cols: &Columns, e: Entry, selected: bool) -> Line<'sta
     spans.extend(chip(cx, cols, &e));
     spans.push(gap(GAP));
     if cols.days > 0 {
-        spans.push(match e.days(today) {
+        spans.push(match e.days(today, &cx.state.data.zone) {
             Some(d) => right(&format!("{d}d"), cols.days, days_style(t, &e)),
             None => right(DOT, cols.days, t.dim()),
         });
@@ -517,7 +527,8 @@ pub fn row(cx: &RenderCx, cols: &Columns, e: Entry, selected: bool) -> Line<'sta
         spans.push(gap(GAP));
         spans.push(match e {
             Entry::Order(r) => {
-                Span::styled(text::fit(&next_text(&r.next_action), cols.next), t.muted())
+                let next = next_with_payout(&r.next_action, r.order.awaiting_payout());
+                Span::styled(text::fit(&next, cols.next), t.muted())
             }
             Entry::Draft(_) => Span::styled(text::fit(DOT, cols.next), t.dim()),
         });
@@ -622,7 +633,7 @@ fn plain(prefix: Vec<Span<'static>>, value: Vec<Span<'static>>, width: usize) ->
 
 fn days_suffix(cx: &RenderCx, cols: &Columns, e: &Entry) -> Vec<Span<'static>> {
     let t = cx.theme;
-    let days = e.days(&cx.state.data.today);
+    let days = e.days(&cx.state.data.today, &cx.state.data.zone);
     match days {
         Some(d) if cols.days == 0 => vec![
             Span::styled(format!(" {DOT} "), t.dim()),
@@ -672,7 +683,8 @@ fn order_tree(
     width: usize,
 ) -> Vec<TreeLine> {
     let t = cx.theme;
-    let mut value = vec![Span::styled(next_text(&r.next_action), t.text())];
+    let next = next_with_payout(&r.next_action, r.order.awaiting_payout());
+    let mut value = vec![Span::styled(next, t.text())];
     value.extend(days_suffix(cx, cols, e));
     let mut out = vec![hinted(
         cx,
@@ -726,7 +738,8 @@ fn package_line(cx: &RenderCx, cols: &Columns, p: &Package, width: usize) -> Tre
     value.push(Span::styled(format!(" {DOT} "), t.dim()));
     value.push(Span::styled(p.status.as_str(), status));
     if let Some(c) = p.channel {
-        let day = p.sent_at.as_deref().and_then(day_part).map(short_day);
+        let zone = &cx.state.data.zone;
+        let day = p.sent_at.as_deref().map(|s| short_day(s, zone));
         let sent = match day {
             Some(d) => format!("{c} {d}"),
             None => c.to_string(),
@@ -802,7 +815,7 @@ fn dated(t: &Theme, entry: &str) -> Vec<Span<'static>> {
 
 /// `2026-09-20: text` split into `MM-DD` and the text.
 pub(crate) fn split_dated(entry: &str) -> (Option<&str>, &str) {
-    let day = day_part(entry);
+    let day = date_prefix(entry);
     match day {
         Some(d) => {
             let rest = entry[10..].trim_start_matches([':', ' ']).trim_start();
@@ -841,7 +854,7 @@ fn recent(frame: &mut Frame, area: Rect, cx: &RenderCx, entries: &[Entry]) {
         let spans = vec![
             Span::styled("\u{25cf}", t.dim()),
             Span::raw(" "),
-            Span::styled(short_day(&item.at).to_string(), t.muted()),
+            Span::styled(short_day(&item.at, &cx.state.data.zone), t.muted()),
             gap(2),
             Span::styled(text::fit(&item.slug, RECENT_SLUG), t.text()),
             gap(2),
@@ -1017,6 +1030,12 @@ mod tests {
             next_text("warranty until 2026-10-05"),
             "warranty until 10-05"
         );
+        assert_eq!(
+            next_with_payout("warranty until 2026-10-05", true),
+            "warranty until 10-05 \u{b7} awaiting payout"
+        );
+        assert_eq!(next_with_payout("none", true), "awaiting payout");
+        assert_eq!(next_with_payout("none", false), "none");
         assert_eq!(
             next_text("await client confirmation"),
             "await client confirmation"

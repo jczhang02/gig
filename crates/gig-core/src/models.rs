@@ -1,5 +1,6 @@
 //! Row types and enums. Everything here serializes straight into the JSON envelope.
 
+use crate::clock::Zone;
 use crate::money::format_minor;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -134,6 +135,36 @@ impl Order {
         matches!(self.status, OrderStatus::Paid | OrderStatus::Archived)
             && self.paid_at.is_some()
             && self.received_at.is_none()
+    }
+
+    // A revision (`start` on a delivered order) restarts the in-progress
+    // count; `revised_at` is the latest revision_started event.
+    pub fn status_since<'a>(&'a self, revised_at: Option<&'a str>) -> Option<&'a str> {
+        match self.status {
+            OrderStatus::Queued => Some(&self.created_at),
+            OrderStatus::InProgress => {
+                let first = self.started_at.as_deref().unwrap_or(&self.created_at);
+                Some(match revised_at {
+                    Some(r) if r > first => r,
+                    _ => first,
+                })
+            }
+            OrderStatus::Delivered => self.delivered_at.as_deref(),
+            OrderStatus::Paid => self.paid_at.as_deref(),
+            OrderStatus::Archived => self.archived_at.as_deref(),
+            OrderStatus::Cancelled => self.cancelled_at.as_deref(),
+        }
+    }
+
+    // Calendar days, so `gig ls` and the dashboard agree at the overdue line;
+    // `paid_at` is a date, the others are instants.
+    pub fn days_in_status(
+        &self,
+        revised_at: Option<&str>,
+        today: &str,
+        zone: &Zone,
+    ) -> Option<i64> {
+        zone.days_since(self.status_since(revised_at)?, today)
     }
 
     /// What the skill should do next. Computed, never stored.
@@ -274,6 +305,24 @@ mod tests {
         assert_eq!(o.next_action("2026-10-13"), "archive");
         o.status = OrderStatus::Queued;
         assert_eq!(o.next_action("2026-10-01"), "start");
+    }
+
+    #[test]
+    fn days_in_status_counts_calendar_days_from_the_latest_start() {
+        let utc = Zone::utc();
+        let mut o = sample();
+        o.status = OrderStatus::InProgress;
+        o.started_at = Some("2026-11-01T10:00:00Z".into());
+        assert_eq!(o.days_in_status(None, "2026-11-03", &utc), Some(2));
+        let revised = Some("2026-12-16T23:00:00Z");
+        assert_eq!(o.days_in_status(revised, "2026-12-17", &utc), Some(1));
+        assert_eq!(
+            o.days_in_status(revised, "2026-12-17", &Zone::fixed_hours(14)),
+            Some(0)
+        );
+        o.status = OrderStatus::Paid;
+        o.paid_at = Some("2026-12-10".into());
+        assert_eq!(o.days_in_status(None, "2026-12-17", &utc), Some(7));
     }
 
     pub(crate) fn sample() -> Order {

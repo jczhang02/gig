@@ -102,6 +102,10 @@ fn m_and_the_settings_row_turn_the_mouse_on_and_off() {
     let toast = app.ui.result.clone().unwrap().text;
     assert!(toast.starts_with("mouse off"), "{toast}");
     assert!(!app.ctx.paths.config_file.exists());
+    // A refusal still on the line does not hide the confirmation.
+    app.ui.result = Some(gig_tui::dock::ResultLine::refused(
+        "/paid needs a delivered order",
+    ));
     press(&mut app, KeyCode::Char('M'), KeyModifiers::SHIFT);
     assert!(app.running.mouse);
     assert!(gig_tui::terminal::mouse());

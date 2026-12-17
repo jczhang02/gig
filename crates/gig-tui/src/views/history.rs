@@ -49,7 +49,8 @@ pub fn render(frame: &mut Frame, area: Rect, cx: &RenderCx) {
         return;
     }
     if rows.is_empty() {
-        let msg = if cx.state.filter().trim().is_empty() {
+        // A filter over nothing hid nothing.
+        let msg = if cx.state.filter().trim().is_empty() || cx.state.data.orders.is_empty() {
             "no orders yet \u{b7} /new registers one"
         } else {
             "no order matches the filter \u{b7} esc clears it"
@@ -144,7 +145,7 @@ pub fn row(cx: &RenderCx, c: &Columns, r: &OrderRow, selected: bool) -> Line<'st
         });
         spans.push(gap(GAP));
         spans.push(match &o.warranty_until {
-            Some(w) => right(short_day(w), WARRANTY, t.muted()),
+            Some(w) => right(&short_day(w, &cx.state.data.zone), WARRANTY, t.muted()),
             None => right(DOT, WARRANTY, t.dim()),
         });
     }

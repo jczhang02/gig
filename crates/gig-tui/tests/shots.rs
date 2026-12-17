@@ -28,7 +28,6 @@ use ratatui::style::{Color, Modifier};
 use ratatui::Terminal;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use tempfile::TempDir;
 
 const TODAY: &str = "2026-12-16";
 
@@ -206,6 +205,24 @@ const ORDERS: &[Spec] = &[
             ("received_at", "2026-05-18"),
             ("warranty_until", "2026-06-18"),
             ("archived_at", "2026-06-25T09:00:00Z"),
+        ],
+    },
+    // Confirmed and archived, the platform payout not in yet: Money's
+    // awaiting-payout line.
+    Spec {
+        slug: "survey-chart-batch",
+        title: "Survey results chart batch",
+        kind: ProjectType::DataProcessing,
+        price: 250_000,
+        platform: "xianyu",
+        status: OrderStatus::Archived,
+        dates: &[
+            ("created_at", "2026-10-20T09:00:00Z"),
+            ("started_at", "2026-10-21T09:00:00Z"),
+            ("delivered_at", "2026-11-05T09:00:00Z"),
+            ("paid_at", "2026-11-08"),
+            ("warranty_until", "2026-11-23"),
+            ("archived_at", "2026-12-10T09:00:00Z"),
         ],
     },
     Spec {
@@ -441,7 +458,7 @@ fn fixture(root: &Path) -> Ctx {
 // The order with packages, JOB.md entries and client questions is
 // selected, so its expansion shows every kind of line.
 fn base_state(ctx: &Ctx, now: Instant) -> UiState {
-    let data = Snapshot::load_at(ctx, TODAY).unwrap();
+    let data = Snapshot::load_at(ctx, &gig_core::clock::Zone::utc(), TODAY).unwrap();
     let soil = repo_orders::resolve(&ctx.conn, "lake-sediment-paper-opt").unwrap();
     UiState {
         data,
@@ -463,7 +480,9 @@ fn drive(ctx: &Ctx, mut ui: UiState, keys: &[KeyCode]) -> UiState {
         match ui.handle_key(KeyEvent::new(code, mods)) {
             Outcome::Act(Effect::Call(action)) => {
                 actions::perform(ctx, &mut ui, &action);
-                ui.replace_data(Snapshot::load_at(ctx, TODAY).unwrap());
+                ui.replace_data(
+                    Snapshot::load_at(ctx, &gig_core::clock::Zone::utc(), TODAY).unwrap(),
+                );
             }
             Outcome::None | Outcome::Act(Effect::None) => {}
             other => panic!("{code:?} asked for {other:?}"),
@@ -716,6 +735,7 @@ fn uploads(
         link: Some("https://pan.baidu.com/s/1AbCdEfGhIjKlMnOpQr_xYQ?pwd=x7k2".into()),
         pwd: Some("x7k2".into()),
         copied_to: None,
+        not_recorded: None,
     };
     let copied = Some(Ok(gig_tui::clipboard::Copied::Clipboard));
     let mut uploaded = base.clone();
@@ -815,6 +835,7 @@ fn states(base: &UiState) -> Vec<(&'static str, &'static str, UiState)> {
         Ok(file.clone()),
         &file,
         Path::new("/home/jc/.config/gig/config.toml"),
+        Some(Path::new("/home/jc")),
     ));
     out.push(("settings", "normal", settings));
     // A quote draft selected: its material path and last NOTES.md line.
@@ -857,7 +878,7 @@ fn states(base: &UiState) -> Vec<(&'static str, &'static str, UiState)> {
     out.push(("orders", "warning", warning));
     let mut busy = base.clone();
     busy.busy = Some(Busy {
-        text: "checking the package...".into(),
+        text: "checking the package\u{2026}".into(),
         since: Instant::now(),
     });
     busy.result = Some(ResultLine::done("added a note to lake-sediment-paper-opt"));
@@ -1030,10 +1051,24 @@ fn shots_dir() -> PathBuf {
     target.join("tui-shots")
 }
 
+// The archive dialog prints the fixture's paths: a fixed root keeps the
+// artifact the same from run to run. Stable per checkout, so two worktrees
+// never share it.
+fn fixed_root() -> PathBuf {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in env!("CARGO_MANIFEST_DIR").bytes() {
+        h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+    }
+    let root = std::env::temp_dir().join(format!("gig-tui-shots-{h:08x}"));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    root
+}
+
 #[test]
 fn shots_of_every_view_and_dock_state() {
-    let dir = TempDir::new().unwrap();
-    let ctx = fixture(dir.path());
+    let root = fixed_root();
+    let ctx = fixture(&root);
     let now = Instant::now();
     let base = base_state(&ctx, now);
     let running = running_upload(now);
@@ -1069,7 +1104,7 @@ fn shots_of_every_view_and_dock_state() {
     // The theme picker docked, previewing the theme it is drawn in: in
     // auto mode it writes that appearance's slot; from Settings' theme row
     // it writes `tui.theme` and starts with `auto`.
-    let catalog = gig_tui::themes::Catalog::load(dir.path());
+    let catalog = gig_tui::themes::Catalog::load(&root);
     for theme in [Theme::GIG_DARK, Theme::GIG_LIGHT] {
         let slot = if theme.name == "gig-dark" {
             "tui.theme_dark"
@@ -1086,6 +1121,7 @@ fn shots_of_every_view_and_dock_state() {
             Ok(file.clone()),
             &file,
             Path::new("/home/jc/.config/gig/config.toml"),
+            Some(Path::new("/home/jc")),
         ));
         let mut p = gig_tui::picker::Picker::new(&catalog, "auto", "tui.theme", mode, Some(&theme));
         p.cursor = 0;

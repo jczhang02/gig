@@ -241,6 +241,10 @@ pub struct SendResult {
     pub size: u64,
     pub dry_run: bool,
     pub warnings: Vec<String>,
+    // A send recorded another way while the upload ran is kept; this says
+    // so, with the upload's URL, so the upload is not lost from view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_recorded: Option<String>,
 }
 
 /// Re-validate and confirm the zip is the one that was checked.
@@ -257,8 +261,9 @@ fn ready_to_send(
             "{package_id} is a legacy record; build and check it again"
         )));
     }
-    let checked =
-        validate::check(&dev, package_id).map_err(|e| rejected(ctx, order, package_id, e))?;
+    // Only `package check` and `build` count rejections (SPEC 5): a send
+    // refused here, a dry run above all, writes nothing.
+    let checked = validate::check(&dev, package_id)?;
     if previous.zip_sha256.as_deref() != Some(&checked.zip_sha256) {
         return Err(Error::NeedsCheck(format!(
             "{package_id}.zip changed since it was checked; run gig package check again"
@@ -372,6 +377,7 @@ pub fn upload(
             size,
             dry_run: true,
             warnings: checked.warnings,
+            not_recorded: None,
         });
     }
     require_yes(yes, "upload package")?;
@@ -393,20 +399,40 @@ pub fn upload(
                 .format(&time::format_description::well_known::Rfc3339)
                 .unwrap()
         });
-    repo::mark_sent(
-        &ctx.conn,
-        previous.id,
-        &repo::Sent {
-            sent_at: &now,
-            channel,
-            uploader: Some(uploader.name()),
-            remote_url: Some(&result.url),
-            short_url: result.short_url.as_deref(),
-            expires_at: expires_at.as_deref(),
-        },
-    )?;
-    let order_status = after_send(ctx, &order, checked.kind, package_id, &now)?;
-    let package = repo::find(&ctx.conn, order.id, package_id)?.expect("just updated");
+    // An upload can take minutes, and the order or the package may change
+    // meanwhile (a cancel, a payment, a send by hand from the CLI). Both are
+    // read again under one write lock, and the record follows what is
+    // there now instead of what was there before the upload.
+    let recorded = immediate(&ctx.conn, || {
+        let order = repo_orders::find_by_id(&ctx.conn, order.id)?;
+        let fresh = repo::find(&ctx.conn, order.id, package_id)?.expect("checked above");
+        if fresh.sent_at != previous.sent_at {
+            let channel = fresh.channel.map_or("hand".to_string(), |c| c.to_string());
+            let note = format!(
+                "{package_id} was recorded as sent by {channel} meanwhile; this upload is not recorded: {}",
+                result.url
+            );
+            return Ok((fresh, order.status, Some(note)));
+        }
+        repo::mark_sent(
+            &ctx.conn,
+            previous.id,
+            &repo::Sent {
+                sent_at: &now,
+                channel,
+                uploader: Some(uploader.name()),
+                remote_url: Some(&result.url),
+                short_url: result.short_url.as_deref(),
+                expires_at: expires_at.as_deref(),
+            },
+        )?;
+        let status = after_send(ctx, &order, checked.kind, package_id, &now)?;
+        let package = repo::find(&ctx.conn, order.id, package_id)?.expect("just updated");
+        Ok((package, status, None))
+    })?;
+    let (package, order_status, not_recorded) = recorded;
+    let mut warnings = checked.warnings;
+    warnings.extend(not_recorded.clone());
     Ok(SendResult {
         package,
         order_status,
@@ -417,8 +443,25 @@ pub fn upload(
         pwd: result.pwd,
         size: result.file_size,
         dry_run: false,
-        warnings: checked.warnings,
+        warnings,
+        not_recorded,
     })
+}
+
+// BEGIN IMMEDIATE takes the write lock at once, so nothing else writes
+// between the reads and the writes inside `f`.
+fn immediate<T>(conn: &rusqlite::Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    match f() {
+        Ok(v) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(v)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
 }
 
 pub fn sent(
@@ -448,6 +491,7 @@ pub fn sent(
             size: checked.zip_size,
             dry_run: true,
             warnings: checked.warnings,
+            not_recorded: None,
         });
     }
     require_yes(yes, "record package as sent")?;
@@ -485,6 +529,7 @@ pub fn sent(
         size: checked.zip_size,
         dry_run: false,
         warnings: checked.warnings,
+        not_recorded: None,
     })
 }
 
@@ -827,6 +872,30 @@ mod tests {
             1
         );
         assert!(repo::find(&ctx.conn, o.id, "bad-v1").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_refused_send_records_no_rejection() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(root.path());
+        let o = with_package(&ctx, "dry", "dry-v1");
+        build_package(&ctx, Some("dry"), "dry-v1", PackageKind::Full, true, &[]).unwrap();
+        let dir = Path::new(o.dev_path.as_ref().unwrap()).join("delivery/dry-v1");
+        std::fs::write(dir.join("extra.txt"), "x").unwrap();
+        for _ in 0..3 {
+            let e = upload(&ctx, Some("dry"), "dry-v1", false, &FakeUploader).unwrap_err();
+            assert_eq!(e.code(), "unsafe_package");
+            let e = sent(&ctx, Some("dry"), "dry-v1", Channel::Phone, None, false).unwrap_err();
+            assert_eq!(e.code(), "unsafe_package");
+            assert_eq!(
+                preflight(&ctx, Some("dry"), "dry-v1").unwrap_err().code(),
+                "unsafe_package"
+            );
+        }
+        assert_eq!(
+            events::count(&ctx.conn, o.id, events::CHECK_REJECTED).unwrap(),
+            0
+        );
     }
 
     #[test]

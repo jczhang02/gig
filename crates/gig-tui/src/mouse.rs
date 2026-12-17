@@ -67,6 +67,10 @@ pub enum Pane {
     Settings,
     /// The theme picker (moves its cursor, previewing).
     Picker,
+    // The wheel moves its highlight; the window follows.
+    Menu,
+    // Keys close the panel, so the wheel is what scrolls it.
+    Shortcuts,
 }
 
 /// Regions recorded by one frame.
@@ -783,7 +787,12 @@ mod events {
             }
         }
         let orders: Vec<_> = s.data.orders.iter().map(|r| r.order.clone()).collect();
-        s.data.money = crate::data::money::Money::compute(&orders, "2026-09-29");
+        s.data.money = crate::data::money::Money::compute(
+            &orders,
+            "2026-09-29",
+            &gig_core::clock::Zone::utc(),
+            "CNY",
+        );
         s
     }
 
@@ -914,6 +923,55 @@ mod events {
     }
 
     #[test]
+    fn the_wheel_over_the_menu_moves_its_highlight() {
+        let mut s = state();
+        s.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        let all = s.menu_items().len();
+        assert!(all > 9, "more commands than the menu shows");
+        let buf = draw(&s, 120, 36);
+        let (x, y) = find_from(&buf, "/start", 20)
+            .or_else(|| find_from(&buf, "/", 25))
+            .unwrap();
+        for _ in 0..3 {
+            wheel_at(&mut s, 120, 36, x + 4, y, true);
+        }
+        assert_eq!(s.menu_row, 3);
+        for _ in 0..(all + 5) {
+            wheel_at(&mut s, 120, 36, x + 4, y + 1, true);
+        }
+        assert_eq!(s.menu_row, all - 1);
+        let buf = draw(&s, 120, 36);
+        assert!(
+            find_from(&buf, "\u{2191}", 20).is_some(),
+            "the window followed"
+        );
+    }
+
+    // A click never types into a form field or answers a dialog: the
+    // status line's buttons rest while one is open.
+    #[test]
+    fn status_line_buttons_rest_while_a_form_or_dialog_is_open() {
+        let t0 = Instant::now();
+        let mut s = state();
+        s.selected = Some(7);
+        s.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        for c in "half".chars() {
+            s.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        let buf = draw(&s, 120, 36);
+        if let Some((x, y)) = find_from(&buf, "? for", 35) {
+            s.handle_mouse(event(LEFT, x, y), t0);
+        }
+        let buf = draw(&s, 120, 36);
+        if let Some((x, y)) = find_from(&buf, "\u{25b8}\u{25b8}", 35) {
+            s.handle_mouse(event(LEFT, x, y), t0 + MS(1000));
+        }
+        let form = s.form.as_ref().expect("the note form is still open");
+        assert_eq!(form.get("text"), "half");
+        assert_eq!(s.view, View::Orders);
+    }
+
+    #[test]
     fn quote_draft_rows_select_and_double_click_opens_their_detail() {
         let t0 = Instant::now();
         let mut s = state();
@@ -1021,7 +1079,12 @@ mod events {
 
     fn settings() -> crate::settings::Settings {
         let cfg = gig_core::config::Config::default();
-        crate::settings::Settings::new(Ok(cfg.clone()), &cfg, std::path::Path::new("/tmp/c.toml"))
+        crate::settings::Settings::new(
+            Ok(cfg.clone()),
+            &cfg,
+            std::path::Path::new("/tmp/c.toml"),
+            None,
+        )
     }
 
     #[test]

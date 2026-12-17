@@ -170,6 +170,18 @@ fn refuse_second_upload(ui: &mut UiState) -> bool {
     true
 }
 
+// The worker records the order's send when its upload ends; a lifecycle
+// change of the same order meanwhile is refused here, so the user sees one
+// outcome at a time (gig-core keeps such a change if one comes from
+// elsewhere).
+fn refuse_during_upload(ui: &mut UiState) -> bool {
+    let Some(refusal) = upload::busy_with(ui.upload.as_ref(), slug_of(ui).as_deref()) else {
+        return false;
+    };
+    ui.result = Some(refusal);
+    true
+}
+
 pub const ALL: &[Command] = &[
     Command {
         name: "start",
@@ -189,6 +201,9 @@ pub const ALL: &[Command] = &[
             )
         },
         run: |ui| {
+            if refuse_during_upload(ui) {
+                return Outcome::None;
+            }
             let d = order_row(ui).map(actions::start_dialog);
             open_dialog(ui, d)
         },
@@ -203,6 +218,9 @@ pub const ALL: &[Command] = &[
         applies: |s| status_in(s, &[OrderStatus::Delivered], "needs a delivered order"),
         // The snapshot's date, so the dialog and the list agree on today.
         run: |ui| {
+            if refuse_during_upload(ui) {
+                return Outcome::None;
+            }
             let today = ui.data.today.clone();
             let d = order_row(ui).map(|r| actions::paid_dialog(r, &today));
             open_dialog(ui, d)
@@ -281,6 +299,9 @@ pub const ALL: &[Command] = &[
             )
         },
         run: |ui| {
+            if refuse_during_upload(ui) {
+                return Outcome::None;
+            }
             let f = order_row(ui).map(actions::cancel_form);
             open_form(ui, f)
         },
@@ -329,6 +350,9 @@ pub const ALL: &[Command] = &[
         describe: |s| format!("Record a package of {} as sent by hand", s.slug()),
         applies: checked_package,
         run: |ui| {
+            if refuse_during_upload(ui) {
+                return Outcome::None;
+            }
             let d = order_row(ui).map(|r| actions::package_pick(r, SendStep::Sent));
             open_dialog(ui, d)
         },
@@ -536,6 +560,12 @@ pub fn menu(query: &str, s: Subject) -> Vec<Item> {
         .enumerate()
         .filter_map(|(i, cmd)| {
             let description = cmd.describe(s);
+            // The target's slug is not what the command does; matching it
+            // would list every command for a query that hits the slug.
+            let words = match s.slug() {
+                "" => description.clone(),
+                slug => description.replace(slug, " "),
+            };
             let (score, positions) = match fuzzy::score(q, cmd.name) {
                 Some(m) => {
                     let exact = if q.eq_ignore_ascii_case(cmd.name) {
@@ -545,7 +575,7 @@ pub fn menu(query: &str, s: Subject) -> Vec<Item> {
                     };
                     (NAME + exact + m.score, m.positions)
                 }
-                None => (fuzzy::word_prefix(q, &description)?.score, Vec::new()),
+                None => (fuzzy::word_prefix(q, &words)?.score, Vec::new()),
             };
             let item = Item {
                 cmd,
@@ -810,6 +840,13 @@ mod tests {
         assert!(!pa.contains(&"theme"), "{pa:?}");
         assert_eq!(pa, ["paid", "upload", "sent"], "package starts a word");
         assert!(menu("ecord", delivered).is_empty(), "inside a word");
+        // The target's slug is not the command's words: a query that only
+        // hits a word of the slug lists nothing extra.
+        let mut r = snap.order(7).unwrap().clone();
+        r.order.slug = "lake-sediment-paper-opt".into();
+        let slugged = names(&menu("pa", Subject::Order(&r)));
+        assert_eq!(slugged, ["paid", "upload", "sent"], "{slugged:?}");
+        assert!(menu("sediment", Subject::Order(&r)).is_empty());
         assert_eq!(names(&menu("a payment", delivered)), ["paid"]);
         // Matched letters of the name are reported for bold drawing.
         let up = &menu("ud", delivered)[0];

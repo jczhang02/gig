@@ -15,7 +15,7 @@ use crate::dock::ResultLine;
 use crate::form::{Field, Form, FormKey};
 use crate::upload::{self, UploadJob, UploadKind};
 use crate::views::status_word;
-use gig_core::clock;
+use gig_core::clock::{self, Zone};
 use gig_core::config::Delivery;
 use gig_core::delivery::{DryRunUploader, UploaderName};
 use gig_core::models::{Channel, Draft, OrderStatus, PackageKind, ProjectType};
@@ -252,14 +252,9 @@ pub fn paid_dialog(r: &OrderRow, today: &str) -> Dialog {
 }
 
 pub fn cancel_dialog(slug: &str, title: &str, reason: &str) -> Dialog {
-    let said = if reason.trim().is_empty() {
-        Fact::new("no reason given", Tone::Muted)
-    } else {
-        Fact::new(reason.trim(), Tone::Text)
-    };
     Dialog::new("Cancel order", "Cancel this order?")
         .target(slug, title)
-        .fact(said)
+        .fact(Fact::new(reason.trim(), Tone::Text))
         .fact(Fact::new(
             "The project directory stays; archive it later.",
             Tone::Muted,
@@ -497,6 +492,7 @@ pub fn detail_package_dialog(
     r: &OrderRow,
     p: &gig_core::models::Package,
     running: Option<&upload::Running>,
+    zone: &Zone,
 ) -> Dialog {
     let o = &r.order;
     let checked = p.status == gig_core::models::PackageStatus::Checked;
@@ -509,7 +505,10 @@ pub fn detail_package_dialog(
     };
     let mut facts = vec![p.kind.to_string(), p.status.to_string()];
     if let Some(c) = p.channel {
-        let day = p.sent_at.as_deref().and_then(crate::data::day_part);
+        let day = p
+            .sent_at
+            .as_deref()
+            .and_then(|s| crate::data::day_part(s, zone));
         facts.push(match day {
             Some(d) => format!("{c} {d}"),
             None => c.to_string(),
@@ -523,7 +522,7 @@ pub fn detail_package_dialog(
         .fact(Fact::new(p.package_id.clone(), Tone::Text))
         .fact(Fact::new(facts.join(" \u{b7} "), Tone::Muted));
     match (link, &p.remote_url) {
-        (Some(l), _) => d = d.fact(Fact::new(l, Tone::Text)),
+        (Some(l), _) => d = d.fact(Fact::new(l, Tone::Link)),
         (None, Some(path)) if folder_package(p) => d = d.fact(Fact::new(path.clone(), Tone::Muted)),
         _ => {}
     }
@@ -566,7 +565,7 @@ pub fn detail_package_dialog(
     }
 }
 
-pub fn detail_artifact_dialog(r: &OrderRow, a: &gig_core::models::Artifact) -> Dialog {
+pub fn detail_artifact_dialog(r: &OrderRow, a: &gig_core::models::Artifact, zone: &Zone) -> Dialog {
     let o = &r.order;
     let link = artifact_link(a);
     let question = match link {
@@ -575,7 +574,7 @@ pub fn detail_artifact_dialog(r: &OrderRow, a: &gig_core::models::Artifact) -> D
         None => "It has no link to copy.",
     };
     let mut facts = Vec::new();
-    if let Some(d) = crate::data::day_part(&a.uploaded_at) {
+    if let Some(d) = crate::data::day_part(&a.uploaded_at, zone) {
         facts.push(format!("uploaded {d}"));
     }
     if let Some(u) = &a.uploader {
@@ -593,7 +592,7 @@ pub fn detail_artifact_dialog(r: &OrderRow, a: &gig_core::models::Artifact) -> D
         d = d.fact(Fact::new(facts.join(" \u{b7} "), Tone::Muted));
     }
     match (link, &a.remote_url) {
-        (Some(l), _) => d = d.fact(Fact::new(l, Tone::Text)),
+        (Some(l), _) => d = d.fact(Fact::new(l, Tone::Link)),
         (None, Some(path)) => d = d.fact(Fact::new(path.clone(), Tone::Muted)),
         _ => {}
     }
@@ -716,10 +715,22 @@ fn check(ui: &UiState, kind: &FormKind, field: &Field) -> Result<()> {
             }
         }
         (FormKind::Price { .. }, "amount") => {
+            not_negative("price", parse_amount(v)?)?;
+        }
+        (_, "amount") if !v.is_empty() => {
+            not_negative("amount", parse_amount(v)?)?;
+        }
+        (_, "price") if !v.is_empty() => {
+            not_negative("price", parse_amount(v)?)?;
+        }
+        (_, "price delta") if !v.is_empty() => {
             parse_amount(v)?;
         }
-        (_, "amount" | "price" | "price delta") if !v.is_empty() => {
-            parse_amount(v)?;
+        (FormKind::NewOrder, "title") if v.is_empty() => {
+            return Err(Error::InvalidInput("title is empty".into()));
+        }
+        (FormKind::Cancel { .. } | FormKind::Price { .. }, "reason") if v.is_empty() => {
+            return Err(Error::InvalidInput("reason is empty".into()));
         }
         (FormKind::Paid { .. }, "date") if !v.is_empty() => {
             clock::parse_date(v)?;
@@ -733,6 +744,14 @@ fn check(ui: &UiState, kind: &FormKind, field: &Field) -> Result<()> {
             return Err(Error::InvalidInput("path is empty".into()));
         }
         _ => {}
+    }
+    Ok(())
+}
+
+// gig-core's own words, so the field shows what the CLI would say.
+fn not_negative(what: &str, minor: i64) -> Result<()> {
+    if minor < 0 {
+        return Err(Error::InvalidInput(format!("{what} must not be negative")));
     }
     Ok(())
 }
@@ -996,6 +1015,19 @@ fn naming(fields: &'static [(&'static str, &'static str)]) -> impl Fn(Error) -> 
 /// back, as typed, the message under the field it refused. The caller
 /// refreshes the snapshot afterwards either way.
 pub fn perform(ctx: &Ctx, ui: &mut UiState, action: &Action) {
+    // Dialogs opened before the upload started can still offer these.
+    let lifecycle = match action {
+        Action::Start { slug }
+        | Action::Paid { slug, .. }
+        | Action::Cancel { slug, .. }
+        | Action::SentPreview { slug, .. } => Some(slug.as_str()),
+        Action::MarkSent(m) => Some(m.slug.as_str()),
+        _ => None,
+    };
+    if let Some(refusal) = upload::busy_with(ui.upload.as_ref(), lifecycle) {
+        ui.result = Some(refusal);
+        return;
+    }
     match run(ctx, action) {
         Ok(Reply::Done(text)) => {
             ui.result = Some(ResultLine::done(text));
@@ -1040,7 +1072,8 @@ pub fn run(ctx: &Ctx, action: &Action) -> std::result::Result<Reply, Refusal> {
                 clock::parse_date(d).map_err(at("date"))?;
             }
             let amount = opt_amount(amount).map_err(at("amount"))?;
-            let o = orders::paid(ctx, Some(slug), date, amount, None, None)?;
+            let o = orders::paid(ctx, Some(slug), date, amount, None, None)
+                .map_err(naming(&[("amount must", "amount")]))?;
             let mut parts = vec![format!("{slug} is {}", o.status)];
             if let Some(p) = &o.paid_at {
                 parts.push(format!("paid {p}"));
@@ -1056,8 +1089,10 @@ pub fn run(ctx: &Ctx, action: &Action) -> std::result::Result<Reply, Refusal> {
             reason,
         } => {
             let amount = parse_amount(amount).map_err(at("amount"))?;
-            let o = orders::price(ctx, Some(slug), amount, reason.trim())
-                .map_err(naming(&[("price must", "amount")]))?;
+            let o = orders::price(ctx, Some(slug), amount, reason.trim()).map_err(naming(&[
+                ("price must", "amount"),
+                ("reason is empty", "reason"),
+            ]))?;
             Ok(Reply::Done(format!(
                 "{slug} price is now {}",
                 minor_text(o.price_minor)
@@ -1069,8 +1104,11 @@ pub fn run(ctx: &Ctx, action: &Action) -> std::result::Result<Reply, Refusal> {
             delta,
         } => {
             let delta = opt_amount(delta).map_err(at("price delta"))?.unwrap_or(0);
-            let shown = orders::change(ctx, Some(slug), description, delta)
-                .map_err(naming(&[("description is empty", "description")]))?;
+            let shown = orders::change(ctx, Some(slug), description, delta).map_err(naming(&[
+                ("description is empty", "description"),
+                ("has no price to change", "price delta"),
+                ("price must", "price delta"),
+            ]))?;
             Ok(Reply::Done(format!(
                 "recorded a requirement change for {slug} \u{b7} price {}",
                 minor_text(shown.order.price_minor)
@@ -1099,8 +1137,8 @@ pub fn run(ctx: &Ctx, action: &Action) -> std::result::Result<Reply, Refusal> {
                 score: count("score", score).map_err(at("score"))?,
                 note: non_empty(note).map(str::to_string),
             };
+            // The score is a 1..5 select, so its refusal cannot come back.
             orders::scorecard(ctx, Some(slug), &input).map_err(naming(&[
-                ("score must", "score"),
                 ("decisions must", "decisions"),
                 ("repeat_questions must", "repeat qs"),
                 ("cleanups must", "cleanups"),
@@ -1221,8 +1259,10 @@ pub fn run(ctx: &Ctx, action: &Action) -> std::result::Result<Reply, Refusal> {
             .map_err(naming(&[
                 ("invalid slug", "slug"),
                 ("already exists", "slug"),
-                ("draft ", "slug"),
+                ("not found: draft ", "slug"),
+                ("invalid state: draft ", "slug"),
                 ("price must", "price"),
+                ("title is empty", "title"),
             ]))?;
             Ok(Reply::Created(Box::new(Created::from_core(&created))))
         }
@@ -1263,14 +1303,14 @@ impl Action {
     pub fn busy_text(&self) -> Option<&'static str> {
         match self {
             Action::UploadPreview { .. } | Action::SentPreview { .. } | Action::MarkSent(_) => {
-                Some("checking the package...")
+                Some("checking the package\u{2026}")
             }
-            Action::ArtifactPreview { .. } => Some("reading the file..."),
+            Action::ArtifactPreview { .. } => Some("reading the file\u{2026}"),
             Action::ArchivePreview { .. } => {
-                Some("checking the project (dirty files, large files)...")
+                Some("checking the project (dirty files, large files)\u{2026}")
             }
-            Action::NewOrder(_) => Some("creating the project directory..."),
-            Action::NewDraft { .. } => Some("creating the draft..."),
+            Action::NewOrder(_) => Some("creating the project directory\u{2026}"),
+            Action::NewDraft { .. } => Some("creating the draft\u{2026}"),
             _ => None,
         }
     }

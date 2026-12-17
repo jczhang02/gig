@@ -186,7 +186,7 @@ pub fn run(opts: Opts) -> Result<()> {
     }
     app.ui.result = start_result(&settings, warning);
     // TUI-SPEC 8.2: capture the mouse when `tui.mouse` says so.
-    app.set_mouse(settings.mouse);
+    let _ = app.set_mouse(settings.mouse);
     app.run_loop(&mut term)
 }
 

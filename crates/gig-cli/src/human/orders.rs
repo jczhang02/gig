@@ -6,7 +6,7 @@ use gig_core::models::{OrderStatus, ProjectType};
 use gig_tui::data::Group;
 use gig_tui::text;
 use gig_tui::ui::WidthClass;
-use gig_tui::views::orders::{group_hue, next_text};
+use gig_tui::views::orders::{group_hue, next_with_payout};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use serde_json::Value;
@@ -35,7 +35,7 @@ struct Columns {
 // below 100 columns, so 80 columns still leave the title 18, and the slug
 // column widens to the longest slug while the title keeps 18: a printed
 // slug is what JC copies into the next command.
-fn columns(width: usize, icons: bool, longest_slug: usize) -> Columns {
+fn columns(width: usize, icons: bool, longest_slug: usize, widest_price: usize) -> Columns {
     let class = WidthClass::of(u16::try_from(width).unwrap_or(u16::MAX));
     let (icon, slug, chip, days, price, next) = match class {
         WidthClass::Wide => (2, 28, 15, 5, 9, 25),
@@ -49,7 +49,9 @@ fn columns(width: usize, icons: bool, longest_slug: usize) -> Columns {
         chip: if icons { chip } else { chip - 2 },
         short: class == WidthClass::Compact,
         days,
-        price,
+        // A cut amount is a wrong amount: the column takes what the widest
+        // price needs, from the title.
+        price: price.max(widest_price),
         title: 0,
         next,
     };
@@ -92,17 +94,10 @@ fn summary(g: Group, rows: &[&Value]) -> String {
     if g == Group::Closed {
         return rows.len().to_string();
     }
-    let mut totals: Vec<(String, i64)> = Vec::new();
-    for o in rows {
-        let Some(p) = o.get("price_minor").and_then(Value::as_i64) else {
-            continue;
-        };
-        let currency = str_of(o, "currency").unwrap_or("CNY").to_string();
-        match totals.iter_mut().find(|(c, _)| *c == currency) {
-            Some((_, sum)) => *sum += p,
-            None => totals.push((currency, p)),
-        }
-    }
+    let totals = text::totals_by_currency(rows.iter().filter_map(|o| {
+        let p = o.get("price_minor").and_then(Value::as_i64)?;
+        Some((str_of(o, "currency").unwrap_or("CNY"), p))
+    }));
     let mut parts = vec![rows.len().to_string()];
     parts.extend(totals.iter().map(|(c, sum)| format!("{} {c}", money(*sum))));
     parts.join(&format!(" {DOT} "))
@@ -117,17 +112,26 @@ pub fn orders(data: &Value, look: &Look) -> Vec<Line<'static>> {
         .map(|a| a.iter().collect())
         .unwrap_or_default();
     if rows.is_empty() {
-        return vec![Line::from(Span::styled(
-            format!("no open orders {DOT} gig ls --all lists closed ones too"),
-            t.muted(),
-        ))];
+        let all = data.get("all").and_then(Value::as_bool) == Some(true);
+        let words = if all {
+            "no orders yet".to_string()
+        } else {
+            format!("no open orders {DOT} gig ls --all lists closed ones too")
+        };
+        return vec![Line::from(Span::styled(words, t.muted()))];
     }
     let longest = rows
         .iter()
         .map(|o| text::width(str_of(o, "slug").unwrap_or("")))
         .max()
         .unwrap_or(0);
-    let cols = columns(look.width, look.icons.enabled, longest);
+    let widest_price = rows
+        .iter()
+        .filter_map(|o| o.get("price_minor").and_then(Value::as_i64))
+        .map(|p| text::width(&money(p)))
+        .max()
+        .unwrap_or(0);
+    let cols = columns(look.width, look.icons.enabled, longest, widest_price);
     let mut lines = Vec::new();
     for g in GROUPS {
         let mut members: Vec<&Value> = rows
@@ -138,7 +142,7 @@ pub fn orders(data: &Value, look: &Look) -> Vec<Line<'static>> {
         if members.is_empty() {
             continue;
         }
-        members.sort_by_key(|o| std::cmp::Reverse(days_in_status(o, look)));
+        members.sort_by_key(|o| std::cmp::Reverse(days_in_status(o)));
         if !lines.is_empty() {
             lines.push(Line::default());
         }
@@ -148,22 +152,8 @@ pub fn orders(data: &Value, look: &Look) -> Vec<Line<'static>> {
     lines
 }
 
-// `gig ls` counts days between instants and `paid_at` is a plain date, so
-// a paid order comes without them; its date gives them, as the dashboard's
-// rows do.
-fn days_in_status(o: &Value, look: &Look) -> Option<i64> {
-    if let Some(d) = o.get("days_in_status").and_then(Value::as_i64) {
-        return Some(d);
-    }
-    let since = match status_of(o)? {
-        OrderStatus::Queued => str_of(o, "created_at"),
-        OrderStatus::InProgress => str_of(o, "started_at").or(str_of(o, "created_at")),
-        OrderStatus::Delivered => str_of(o, "delivered_at"),
-        OrderStatus::Paid => str_of(o, "paid_at"),
-        OrderStatus::Archived => str_of(o, "archived_at"),
-        OrderStatus::Cancelled => str_of(o, "cancelled_at"),
-    };
-    days_since(since?, look)
+fn days_in_status(o: &Value) -> Option<i64> {
+    o.get("days_in_status").and_then(Value::as_i64)
 }
 
 fn order_row(o: &Value, cols: &Columns, look: &Look) -> Line<'static> {
@@ -185,7 +175,7 @@ fn order_row(o: &Value, cols: &Columns, look: &Look) -> Line<'static> {
         cols.chip,
     ));
     spans.push(gap(GAP));
-    spans.push(match days_in_status(o, look) {
+    spans.push(match days_in_status(o) {
         Some(d) => cell_right(&format!("{d}d"), cols.days, days_style(status, d, look)),
         None => cell_right(DOT, cols.days, t.dim()),
     });
@@ -204,7 +194,8 @@ fn order_row(o: &Value, cols: &Columns, look: &Look) -> Line<'static> {
     }
     if cols.next > 0 {
         spans.push(gap(GAP));
-        let next = next.map(next_text).unwrap_or_default();
+        let awaiting = o.get("awaiting_payout").and_then(Value::as_bool) == Some(true);
+        let next = next.map_or(String::new(), |n| next_with_payout(n, awaiting));
         spans.push(Span::styled(text::truncate(&next, cols.next), t.muted()));
     }
     Line::from(spans)
@@ -350,7 +341,7 @@ mod tests {
             row,
             "  \u{f0ad} lake-sediment-paper-opt   [\u{f06a} delivered]     26d    1,600  南方水库底泥重金…"
         );
-        assert_eq!(columns(80, true, 23).title, 18);
+        assert_eq!(columns(80, true, 23, 0).title, 18);
         assert_fits(&out, 80);
     }
 
@@ -371,15 +362,15 @@ mod tests {
 
     #[test]
     fn ls_columns_change_form_with_width() {
-        assert_eq!(columns(140, true, 0).next, 25);
-        assert_eq!(columns(139, true, 0).next, 0);
-        assert_eq!(columns(100, true, 0).title, 33);
+        assert_eq!(columns(140, true, 0, 0).next, 25);
+        assert_eq!(columns(139, true, 0, 0).next, 0);
+        assert_eq!(columns(100, true, 0, 0).title, 33);
         // Compact: no type icon, short chips, the title while it gets 10.
-        let compact = columns(79, true, 0);
+        let compact = columns(79, true, 0, 0);
         assert_eq!((compact.icon, compact.chip, compact.short), (0, 10, true));
-        assert_eq!(columns(60, true, 0).title, 0);
+        assert_eq!(columns(60, true, 0, 0).title, 0);
         // Without icons the chip column narrows and the title gets the cells.
-        assert_eq!(columns(80, false, 0).title, 22);
+        assert_eq!(columns(80, false, 0, 0).title, 22);
         let data = json!({ "orders": [ order("alpha", "in_progress", 3, 250000) ] });
         let out = plain(orders(&data, &Look::plain(60)));
         assert_eq!(
@@ -391,12 +382,12 @@ mod tests {
     #[test]
     fn ls_slugs_stay_whole_while_the_title_keeps_18_cells() {
         let long = "music-education-review-paper";
-        let wide = columns(120, true, text::width(long));
+        let wide = columns(120, true, text::width(long), 0);
         assert_eq!((wide.slug, wide.title), (28, 51));
         // At 80 the title has no cells to give.
-        assert_eq!(columns(80, true, text::width(long)).slug, 24);
-        assert_eq!(columns(90, true, text::width(long)).slug, 28);
-        assert_eq!(columns(90, true, text::width(long)).title, 24);
+        assert_eq!(columns(80, true, text::width(long), 0).slug, 24);
+        assert_eq!(columns(90, true, text::width(long), 0).slug, 28);
+        assert_eq!(columns(90, true, text::width(long), 0).title, 24);
         let data = json!({ "orders": [ order(long, "in_progress", 3, 100) ] });
         let out = plain(orders(&data, &Look::plain(120)));
         assert!(out.contains(&format!("  {long}  ")), "{out}");
@@ -417,15 +408,29 @@ mod tests {
     }
 
     #[test]
-    fn ls_counts_a_paid_orders_days_from_its_date() {
-        let mut o = order("a", "paid", 0, 100);
-        o["days_in_status"] = Value::Null;
-        o["paid_at"] = json!("2026-12-06");
-        let out = plain(orders(&json!({ "orders": [o] }), &Look::plain(80)));
+    fn ls_says_which_orders_await_their_payout() {
+        let mut o = order("a", "archived", 3, 100);
+        o["next_action"] = json!("none");
+        o["awaiting_payout"] = json!(true);
+        let out = plain(orders(&json!({ "orders": [o] }), &Look::plain(150)));
         assert!(
-            out.lines().nth(1).unwrap().contains("[paid]          10d"),
+            out.lines().nth(1).unwrap().ends_with("awaiting payout"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn ls_never_cuts_a_price() {
+        let data = json!({ "orders": [ order("cents", "queued", 0, 120005), order("big", "queued", 1, 12345678) ] });
+        for width in [80, 100, 120] {
+            let out = plain(orders(&data, &Look::plain(width)));
+            assert!(out.contains("1,200.05"), "{width}: {out}");
+            assert!(out.contains("123,456.78"), "{width}: {out}");
+            assert!(
+                out.lines().all(|l| text::width(l) <= width),
+                "{width}: {out}"
+            );
+        }
     }
 
     #[test]

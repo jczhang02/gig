@@ -480,19 +480,63 @@ impl Theme {
     /// being derived from the full-colour slots.
     pub fn for_mode(&self, mode: ColorMode) -> Theme {
         let mut t = self.clone();
-        if mode == ColorMode::TrueColor {
-            return t;
-        }
-        let map = |c: Color| match mode {
-            ColorMode::NoColor => Color::Reset,
-            _ => quantise(c),
-        };
-        for key in SLOTS {
-            if let Some(c) = t.slot_mut(key) {
-                *c = map(*c);
+        match mode {
+            ColorMode::TrueColor => t,
+            ColorMode::NoColor => {
+                for key in SLOTS {
+                    if let Some(c) = t.slot_mut(key) {
+                        *c = Color::Reset;
+                    }
+                }
+                t.chips = t.chips.map(|_| (Color::Reset, Color::Reset));
+                t
             }
+            ColorMode::Indexed => self.indexed(),
         }
-        t.chips = t.chips.map(|(fg, fill)| (map(fg), map(fill)));
+    }
+
+    // Nearest-index quantising alone can put the tiles on the page's index
+    // (surface == bg), a chip on the selection band, or text under 4.5:1.
+    // Each slot takes the nearest index that keeps its rules of 14.4 given
+    // the slots already placed: the grounds first, then the inks on them.
+    fn indexed(&self) -> Theme {
+        use contrast::ratio;
+        let mut t = self.clone();
+        t.bg = quantise(self.bg);
+        let bg = t.bg;
+        t.surface = nearest_where(self.surface, |q| {
+            q != bg && (1.04..=1.40).contains(&ratio(q, bg))
+        });
+        t.sel = nearest_where(self.sel, |q| {
+            q != bg && (1.10..=1.40).contains(&ratio(q, bg))
+        });
+        t.border = quantise(self.border);
+        let grounds = [t.bg, t.sel, t.surface];
+        let reads = |q: Color, min: f64| grounds.iter().all(|&g| ratio(q, g) >= min);
+        t.dim = nearest_where(self.dim, |q| reads(q, 3.0));
+        let dim = t.dim;
+        t.muted = nearest_where(self.muted, |q| reads(q, 4.5) && ratio(q, dim) >= 1.4);
+        for key in ["text", "key", "archived"] {
+            let want = self.slot(key).expect("known slot");
+            *t.slot_mut(key).expect("known slot") = nearest_where(want, |q| reads(q, 4.5));
+        }
+        t.accent = nearest_where(self.accent, |q| reads(q, 4.5));
+        // The four hues stay apart from each other and from the accent.
+        let mut taken = vec![t.accent];
+        for key in ["unpaid", "warranty", "active", "queued"] {
+            let want = self.slot(key).expect("known slot");
+            let q = nearest_where(want, |q| reads(q, 4.5) && !taken.contains(&q));
+            taken.push(q);
+            *t.slot_mut(key).expect("known slot") = q;
+        }
+        t.bar = nearest_where(self.bar, |q| ratio(q, bg) >= 3.0);
+        let bar = t.bar;
+        t.bar_now = nearest_where(self.bar_now, |q| q != bar && ratio(q, bg) >= 3.0);
+        let sel = t.sel;
+        t.chips = self.chips.map(|(fg, fill)| {
+            let fill = nearest_where(fill, |q| q != sel);
+            (nearest_where(fg, |q| ratio(q, fill) >= CHIP_CONTRAST), fill)
+        });
         t
     }
 
@@ -500,6 +544,49 @@ impl Theme {
     pub fn no_color(&self) -> bool {
         self.text == Color::Reset
     }
+}
+
+// The 16 system colours vary by terminal, so they have no value here.
+pub const fn index_rgb(i: u8) -> Option<(u8, u8, u8)> {
+    const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    match i {
+        16..=231 => {
+            let n = (i - 16) as usize;
+            Some((LEVELS[n / 36], LEVELS[(n / 6) % 6], LEVELS[n % 6]))
+        }
+        232..=255 => {
+            let v = 8 + 10 * (i - 232);
+            Some((v, v, v))
+        }
+        _ => None,
+    }
+}
+
+// Indexed colours nearest `c` first, by squared distance in sRGB.
+fn by_distance(c: Color) -> Vec<Color> {
+    let Color::Rgb(r, g, b) = c else {
+        return vec![c];
+    };
+    let mut all: Vec<(i32, u8)> = (16..=255u8)
+        .filter_map(|i| {
+            let (x, y, z) = index_rgb(i)?;
+            let d = |a: u8, b: u8| (i32::from(a) - i32::from(b)).pow(2);
+            Some((d(x, r) + d(y, g) + d(z, b), i))
+        })
+        .collect();
+    all.sort();
+    all.into_iter().map(|(_, i)| Color::Indexed(i)).collect()
+}
+
+// The nearest index that keeps `ok`, else the nearest: 256 colours keep
+// the rules of 14.4 where the palette allows (14.5).
+fn nearest_where(c: Color, ok: impl Fn(Color) -> bool) -> Color {
+    let candidates = by_distance(c);
+    candidates
+        .iter()
+        .copied()
+        .find(|&q| ok(q))
+        .unwrap_or_else(|| quantise(c))
 }
 
 /// The nearest xterm-256 colour (cube 16..231 or grey ramp 232..255) by
@@ -568,12 +655,18 @@ pub mod contrast {
         }
     }
 
-    /// Relative luminance of an RGB colour; other colours count as black.
+    // A 256-colour index counts by its xterm value, so a quantised theme is
+    // checked by the same rules; other colours count as black.
     pub const fn luminance(c: Color) -> f64 {
-        match c {
-            Color::Rgb(r, g, b) => 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b),
-            _ => 0.0,
-        }
+        let (r, g, b) = match c {
+            Color::Rgb(r, g, b) => (r, g, b),
+            Color::Indexed(i) => match super::index_rgb(i) {
+                Some(rgb) => rgb,
+                None => return 0.0,
+            },
+            _ => return 0.0,
+        };
+        0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
     }
 
     /// Contrast ratio, 1.0 to 21.0.
@@ -657,12 +750,18 @@ impl Appearance {
     }
 }
 
-pub const BACKGROUND_TIMEOUT: Duration = Duration::from_millis(150);
+// A slow link (ssh) can take far longer than a frame to answer, and a
+// reply that comes after the wait would reach crossterm as keys. The wait
+// ends at the DA1 reply, so this cap only costs time on a terminal that
+// answers nothing at all.
+pub const BACKGROUND_TIMEOUT: Duration = Duration::from_millis(1000);
 
 // DA1 (`CSI c`) follows OSC 11 because every terminal answers it, and
 // answers in order: its reply ends the wait, so a terminal without OSC 11
 // costs one round trip instead of the whole timeout, and an OSC 11 reply is
-// never left for crossterm, which would read it as keys.
+// never left for crossterm, which would read it as keys. When the cap ends
+// the wait first, what came of the reply so far is flushed from the tty;
+// the event loop drops what comes later (`LateReply`).
 const BACKGROUND_QUERY: &[u8] = b"\x1b]11;?\x1b\\\x1b[c";
 
 // The tty must be in raw mode, or the reply waits for a newline, and nobody
@@ -684,7 +783,12 @@ fn read_reply(tty: &File, timeout: Duration) -> Vec<u8> {
     let mut buf = [0u8; 256];
     loop {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
-        if left.is_zero() || has_da1_reply(&reply) {
+        if has_da1_reply(&reply) {
+            return reply;
+        }
+        if left.is_zero() {
+            // SAFETY: tcflush only reads the descriptor, which is open.
+            unsafe { libc::tcflush(tty.as_raw_fd(), libc::TCIFLUSH) };
             return reply;
         }
         // Rounded up, so a wait never ends before the deadline.
@@ -801,6 +905,20 @@ mod tests {
             format!("{:.2}", ratio(rgb(0xffffff), rgb(0x000000))),
             "21.00"
         );
+    }
+
+    // 14.5: 256 colours keep the rules of 14.4, so tiles do not vanish
+    // into the page and chip text stays readable.
+    #[test]
+    fn builtin_themes_meet_contrast_in_256_colours() {
+        for t in Theme::BUILTIN {
+            let q = t.for_mode(ColorMode::Indexed);
+            assert_eq!(failures(&q), Vec::<String>::new(), "{}", t.name);
+            assert_ne!(q.surface, q.bg, "{}", t.name);
+            for (_, fill) in q.chips {
+                assert_ne!(fill, q.sel, "{}", t.name);
+            }
+        }
     }
 
     #[test]
@@ -982,12 +1100,12 @@ mod tests {
         let q = Theme::GIG_DARK.for_mode(ColorMode::Indexed);
         assert!(matches!(q.accent, Color::Indexed(_)));
         assert!(matches!(q.active, Color::Indexed(_)));
-        let (fg, fill) = Theme::GIG_DARK.chip(OrderStatus::Delivered);
-        assert_eq!(
-            q.chip(OrderStatus::Delivered),
-            (quantise(fg), quantise(fill)),
-            "chips come from the full-colour slots"
-        );
+        // Chips come from the full-colour ones: the fill quantised, the
+        // label the nearest index that still reads on it.
+        let (_, fill) = Theme::GIG_DARK.chip(OrderStatus::Delivered);
+        let (qfg, qfill) = q.chip(OrderStatus::Delivered);
+        assert_eq!(qfill, quantise(fill));
+        assert!(contrast::ratio(qfg, qfill) >= 4.5);
         let n = Theme::GIG_DARK.for_mode(ColorMode::NoColor);
         assert!(n.no_color() && n.bg == Color::Reset && n.unpaid == Color::Reset);
         assert_eq!(n.chip(OrderStatus::Paid), (Color::Reset, Color::Reset));
@@ -1158,6 +1276,43 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(2));
             side.join().unwrap();
         }
+    }
+
+    // A terminal over a slow link answers after the first frame would have
+    // been drawn: the reply is still read whole, and nothing is left in the
+    // tty for crossterm to take as keys.
+    #[cfg(unix)]
+    #[test]
+    fn a_late_reply_is_read_and_nothing_is_left_behind() {
+        use std::os::fd::AsRawFd;
+        let (mut terminal, program) = pty();
+        let side = std::thread::spawn(move || {
+            use std::io::Read;
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 64];
+            while !seen.ends_with(BACKGROUND_QUERY) {
+                let n = terminal.read(&mut buf).unwrap();
+                seen.extend_from_slice(&buf[..n]);
+            }
+            std::thread::sleep(Duration::from_millis(400));
+            terminal
+                .write_all(b"\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\\x1b[?62;22c")
+                .unwrap();
+            terminal
+        });
+        assert_eq!(
+            detect_background(&program, BACKGROUND_TIMEOUT),
+            Some(Appearance::Dark)
+        );
+        let _terminal = side.join().unwrap();
+        let mut fd = libc::pollfd {
+            fd: program.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one live pollfd, count one.
+        let ready = unsafe { libc::poll(&mut fd, 1, 50) };
+        assert_eq!(ready, 0, "bytes left in the tty");
     }
 
     #[cfg(unix)]

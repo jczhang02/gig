@@ -12,10 +12,13 @@ pub fn to_string(lines: &[Line<'_>], color: bool) -> String {
         for span in &line.spans {
             let style = line.style.patch(span.style);
             let sgr = if color { sgr(style) } else { String::new() };
+            // Every view prints stored fields; sanitising here means none
+            // can forget to.
+            let text = gig_tui::text::printable(&span.content);
             if sgr.is_empty() {
-                out.push_str(&span.content);
+                out.push_str(&text);
             } else {
-                out.push_str(&format!("\x1b[{sgr}m{}\x1b[0m", span.content));
+                out.push_str(&format!("\x1b[{sgr}m{text}\x1b[0m"));
             }
         }
         // No trailing spaces from padded cells.
@@ -132,5 +135,25 @@ mod tests {
     fn reset_colour_emits_nothing() {
         let line = Line::from(Span::styled("z", Style::new().fg(Color::Reset)));
         assert_eq!(to_string(&[line], true), "z\n");
+    }
+
+    #[test]
+    fn stored_text_cannot_drive_the_terminal() {
+        use ratatui::text::Span;
+        let hostile = "x\x1b]0;PWNED\x07\x1b[2J\x1b[?1049h\u{202e}evil\u{2066}y\u{200b}z";
+        let line = Line::from(vec![
+            Span::styled(hostile, Style::default().fg(Color::Rgb(1, 2, 3))),
+            Span::raw(" /mnt/\x1b[2Jm"),
+        ]);
+        for color in [true, false] {
+            let out = to_string(std::slice::from_ref(&line), color);
+            let body = out.replace("\x1b[38;2;1;2;3m", "").replace("\x1b[0m", "");
+            assert!(!body.contains('\x1b'), "{out:?}");
+            assert!(!body.contains('\x07'), "{out:?}");
+            for c in ['\u{202e}', '\u{2066}', '\u{200b}'] {
+                assert!(!body.contains(c), "{c:?} in {out:?}");
+            }
+            assert!(body.contains("evil"), "{out:?}");
+        }
     }
 }

@@ -99,7 +99,9 @@ fn draw_frame(frame: &mut Frame, cx: &RenderCx) {
     if !t.no_color() {
         frame.render_widget(Block::new().style(t.base()), area);
     }
-    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+    let too_small = area.width < MIN_WIDTH || area.height < MIN_HEIGHT;
+    cx.state.too_small.set(too_small);
+    if too_small {
         let msg = format!(
             "gig needs {MIN_WIDTH}x{MIN_HEIGHT}, this is {}x{}",
             area.width, area.height
@@ -327,6 +329,78 @@ mod tests {
         })
         .unwrap();
         term.backend().buffer().clone()
+    }
+
+    // The dashboard and `gig ls` total the same group the same way.
+    #[test]
+    fn a_group_heading_totals_each_currency_apart() {
+        use crate::data::tests::order;
+        use gig_core::models::OrderStatus;
+        let mut usd = order(3, OrderStatus::Delivered, 5_000);
+        usd.currency = "USD".into();
+        let rows = [
+            order(1, OrderStatus::Delivered, 100_000),
+            order(2, OrderStatus::Delivered, 100_000),
+            usd,
+        ];
+        let s = UiState {
+            data: crate::data::tests::snapshot_of(&rows, "2026-09-29"),
+            ..UiState::default()
+        };
+        let text = all(&render(120, 36, &s, false));
+        let (_, l) = line_of(&text, "Owed  3").expect("the Owed heading");
+        assert!(l.contains("3 \u{b7} 2,000 CNY \u{b7} 50 USD"), "{l}");
+    }
+
+    #[test]
+    fn a_filter_over_no_orders_says_there_are_none() {
+        for view in [View::Orders, View::History] {
+            let mut s = UiState {
+                view,
+                ..UiState::default()
+            };
+            s.filters[view.index()] = "zzz".into();
+            let text = all(&render(80, 24, &s, false));
+            assert!(text.contains("no orders yet"), "{view:?}: {text}");
+            assert!(!text.contains("matches the filter"), "{view:?}");
+        }
+    }
+
+    // TUI-DESIGN 6.1: behind the size notice only q quits; nothing can be
+    // answered there unseen.
+    #[test]
+    fn keys_do_nothing_behind_the_size_notice() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+        let mut s = UiState {
+            data: crate::data::tests::sample_snapshot("2026-09-29"),
+            ..UiState::default()
+        };
+        s.selected = Some(7);
+        let key = |c: char| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        render(59, 16, &s, true);
+        for c in ['p', '1', '/', 'x', 'n', 'T', ','] {
+            assert_eq!(s.handle_key(key(c)), crate::app::Outcome::None, "{c}");
+        }
+        assert_eq!(s.dialog, None);
+        assert_eq!(s.form, None);
+        assert_eq!(s.picker, None);
+        assert!(s.settings.is_none());
+        let wheel = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 5,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert_eq!(
+            s.handle_mouse(wheel, Instant::now()),
+            crate::app::Outcome::None
+        );
+        assert_eq!(s.selected, Some(7));
+        assert_eq!(s.handle_key(key('q')), crate::app::Outcome::Quit);
+        // Back at a size it draws at, keys work again.
+        render(60, 16, &s, true);
+        s.handle_key(key('p'));
+        assert!(s.dialog.is_some());
     }
 
     /// Row `y` as text; the cell after a wide character is skipped.
@@ -563,8 +637,11 @@ mod tests {
             crossterm::event::KeyCode::Down,
             crossterm::event::KeyModifiers::NONE,
         ));
-        let r = state.result.clone().expect("kept over a key");
-        let at = r.until.unwrap() - crate::dock::RESULT_TTL;
+        let mut r = state.result.clone().expect("kept over a key");
+        let at = Instant::now();
+        assert!(!r.expired(at + crate::dock::RESULT_TTL), "not shown yet");
+        r.shown(at);
+        r.shown(at + Duration::from_secs(5));
         assert!(!r.expired(at + Duration::from_millis(7900)));
         assert!(r.expired(at + crate::dock::RESULT_TTL));
         // A long result is cut, never wrapped.
@@ -579,7 +656,7 @@ mod tests {
         let now = Instant::now();
         let mut state = UiState {
             busy: Some(Busy {
-                text: "checking the package...".into(),
+                text: "checking the package\u{2026}".into(),
                 since: now,
             }),
             ..UiState::default()
@@ -590,7 +667,7 @@ mod tests {
         let y = s.dock.activity.y;
         assert_eq!(
             row(&buf, y).trim_end(),
-            "   \u{280b} checking the package..."
+            "   \u{280b} checking the package\u{2026}"
         );
         assert_eq!(buf[(3, y)].fg, Theme::DARK.accent);
         // The spinner turns 10 frames a second.
@@ -668,7 +745,7 @@ mod tests {
         assert!(row(&buf, s.dock.activity.y + 1).contains("\u{25cf} added a note to o7"));
         // A blocking call has the spinner row while it runs.
         state.busy = Some(Busy {
-            text: "checking the package...".into(),
+            text: "checking the package\u{2026}".into(),
             since: now,
         });
         let buf = render_at(80, 24, &state, false, Theme::DARK, now);
@@ -746,14 +823,65 @@ mod tests {
     }
 
     #[test]
+    fn arrow_and_page_keys_scroll_an_overflowing_shortcuts_panel() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut state = UiState {
+            focus: Focus::Panel(Panel::Shortcuts),
+            ..UiState::default()
+        };
+        let key = |state: &mut UiState, code| {
+            state.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        };
+        let text = |state: &UiState| all(&render(60, 16, state, true));
+        assert!(text(&state).contains("\u{2193} 7 more"), "{}", text(&state));
+        assert!(!text(&state).contains("\u{2191} 1 more"));
+        key(&mut state, KeyCode::Down);
+        assert_eq!(state.focus, Focus::Panel(Panel::Shortcuts));
+        assert_eq!(state.shortcuts_offset, 1);
+        assert!(text(&state).contains("\u{2191} 1 more"));
+        key(&mut state, KeyCode::Up);
+        assert_eq!(state.shortcuts_offset, 0);
+        key(&mut state, KeyCode::Up);
+        assert_eq!(state.shortcuts_offset, 0);
+        key(&mut state, KeyCode::PageDown);
+        key(&mut state, KeyCode::PageDown);
+        key(&mut state, KeyCode::PageDown);
+        let end = text(&state);
+        assert!(
+            end.contains("\u{2191} 7 more") && !end.contains("\u{2193} 7"),
+            "{end}"
+        );
+        assert_eq!(state.focus, Focus::Panel(Panel::Shortcuts));
+        key(&mut state, KeyCode::PageUp);
+        assert!(state.shortcuts_offset < 99);
+        key(&mut state, KeyCode::Char('x'));
+        assert_eq!(state.focus, Focus::List);
+        // A panel that fits has nothing to scroll: the arrow closes it.
+        let mut roomy = UiState {
+            focus: Focus::Panel(Panel::Shortcuts),
+            ..UiState::default()
+        };
+        render(120, 36, &roomy, true);
+        key(&mut roomy, KeyCode::Down);
+        assert_eq!(roomy.focus, Focus::List);
+    }
+
+    #[test]
     fn shortcuts_panel_replaces_the_input_box() {
         for (w, h) in [(60, 16), (80, 24), (120, 36), (200, 50)] {
-            let state = UiState {
+            let mut state = UiState {
                 focus: Focus::Panel(Panel::Shortcuts),
                 ..UiState::default()
             };
             let buf = render(w, h, &state, true);
-            let text = all(&buf);
+            let mut text = all(&buf);
+            // A dock too short for the panel counts the rest; the wheel
+            // brings it in.
+            if text.contains("more") {
+                state.shortcuts_offset = 99;
+                text.push_str(&all(&render(w, h, &state, true)));
+                state.shortcuts_offset = 0;
+            }
             for s in [
                 "global",
                 "order",
@@ -766,7 +894,9 @@ mod tests {
                 assert!(text.contains(s), "{w}x{h}: {s}\n{text}");
             }
             let s = shell(buf.area, &state);
-            assert_eq!(s.dock.middle.height, crate::help::panel_height(&state));
+            let room = h - 2 - 1 - 1 - 1;
+            let want = crate::help::panel_height(&state, w, room);
+            assert_eq!(s.dock.middle.height, want.min(room), "{w}x{h}");
             assert!(!text.contains("/ commands \u{b7} f filter"), "no input box");
             assert!(!text.contains('\u{256d}'), "the panel has no frame");
             // Keys bold `key`, descriptions `muted`, headings bold.
@@ -866,6 +996,35 @@ mod tests {
         }
     }
 
+    // TUI-DESIGN 9: for a tall dialog at 60x16 the selected row stays and
+    // the rest gives way.
+    #[test]
+    fn the_selected_row_stays_on_screen_under_a_tall_dock() {
+        use crate::dialog::{Dialog, Fact, Then, Tone};
+        let tall = (0..12)
+            .fold(Dialog::new("Archive", "Archive it?"), |d, i| {
+                d.fact(Fact::labelled(
+                    "blocked",
+                    format!("reason {i}"),
+                    Tone::Warning,
+                ))
+            })
+            .choice("OK", Then::Nothing);
+        let mut with_dialog = sample();
+        with_dialog.dialog = Some(tall);
+        for (what, state) in [("menu", menu_state("/")), ("dialog", with_dialog)] {
+            let slug = state.selected_order().unwrap().order.slug.clone();
+            let buf = render(60, 16, &state, false);
+            let body = shell(buf.area, &state).body;
+            assert!(body.height >= 1, "{what}: no body row");
+            let shown: Vec<String> = (body.y..body.bottom()).map(|y| row(&buf, y)).collect();
+            assert!(
+                shown.iter().any(|r| r.contains(&slug)),
+                "{what}: {slug} not in {shown:?}"
+            );
+        }
+    }
+
     #[test]
     fn the_menu_lists_eight_commands_under_the_input_box() {
         let state = menu_state("/");
@@ -877,7 +1036,7 @@ mod tests {
         let rows: Vec<String> = (first..first + 9).map(|y| row(&buf, y)).collect();
         // o7 is delivered: what applies first, in registry order.
         assert!(
-            rows[0].starts_with("   /start        Start a revision of tk-denoise"),
+            rows[0].starts_with(" \u{276f} /start        Start a revision of tk-denoise"),
             "{}",
             rows[0]
         );
@@ -937,7 +1096,11 @@ mod tests {
         let state = menu_state("/ud");
         let buf = render(80, 24, &state, false);
         let y = shell(buf.area, &state).dock.middle.y + 3;
-        assert!(row(&buf, y).starts_with("   /upload "), "{}", row(&buf, y));
+        assert!(
+            row(&buf, y).starts_with(" \u{276f} /upload "),
+            "{}",
+            row(&buf, y)
+        );
         let t = Theme::DARK;
         // `u` and `d` of the highlighted /upload are bold; so is the
         // rest, being highlighted. A row below shows the difference.
@@ -1042,8 +1205,8 @@ mod tests {
             let text = all(&buf);
             assert!(text.contains("1. OK"), "{w}x{h}: {text}");
             assert!(text.contains("Have the agent archive"), "{w}x{h}");
-            let room = h - 4;
-            if crate::dialog::height(&d) > room {
+            let room = h - 5;
+            if crate::dialog::height(&d, w) > room {
                 assert!(text.contains("more"), "{w}x{h}: the cut facts are counted");
                 assert!(text.contains("file 0"), "{w}x{h}: the first facts stay");
             } else {
@@ -1787,6 +1950,8 @@ mod tests {
             assert!(!l.starts_with(" report"), "{l}");
         }
         // Esc leaves; another order opens at the top with the first item.
+        // (40 columns showed the size notice, behind which keys do nothing.)
+        render(60, 16, &state, false);
         press(&mut state, crossterm::event::KeyCode::Esc);
         press(&mut state, crossterm::event::KeyCode::Down);
         press(&mut state, crossterm::event::KeyCode::Enter);
@@ -1980,6 +2145,26 @@ mod tests {
         );
         // The received tiles are not touched.
         assert!(rows[3].contains("29,550 CNY"));
+    }
+
+    #[test]
+    fn money_keeps_the_awaiting_line_where_one_row_can_be_found() {
+        for (w, h) in [(60, 16), (80, 24), (120, 36)] {
+            let mut state = money_state();
+            state.data.money.awaiting_orders = 2;
+            state.data.money.awaiting.gross = 150_000;
+            state.data.money.awaiting.take_home = 90_000;
+            let buf = render(w, h, &state, true);
+            let text = all(&buf);
+            assert!(
+                text.contains("awaiting platform payout"),
+                "{w}x{h}: awaiting line\n{text}"
+            );
+            assert!(
+                text.contains("\u{276f} o7"),
+                "{w}x{h}: selected row\n{text}"
+            );
+        }
     }
 
     #[test]
@@ -2291,7 +2476,7 @@ mod tests {
         form.set_text(6, "one\ntwo\nthree\nfour\nfive\nsix");
         form.focus_on(6);
         let busy = Busy {
-            text: "creating the project directory...".into(),
+            text: "creating the project directory\u{2026}".into(),
             since: Instant::now(),
         };
         for (w, h) in [(60, 16), (80, 24), (120, 36), (200, 50)] {
@@ -2479,7 +2664,7 @@ mod tests {
         states.push(UiState {
             result: Some(ResultLine::refused("x".repeat(300)).with_link("https://go.x/y")),
             busy: Some(Busy {
-                text: "checking the package...".into(),
+                text: "checking the package\u{2026}".into(),
                 since: Instant::now(),
             }),
             error: Some("db: locked".into()),
@@ -2618,36 +2803,92 @@ mod tests {
         states
     }
 
-    #[test]
-    fn every_view_every_theme_every_size() {
+    // Every built-in theme, plus the degraded colour modes, at the sizes
+    // of TUI-SPEC 10 and between, with and without icons. One test per
+    // theme, so the test threads share the work.
+    fn every_view_every_size(theme: &Theme) {
         let states = every_state();
-        let mut themes: Vec<Theme> = Theme::BUILTIN.to_vec();
-        themes.push(Theme::DARK.for_mode(crate::theme::ColorMode::NoColor));
-        themes.push(Theme::DARK.for_mode(crate::theme::ColorMode::Indexed));
-        for theme in &themes {
-            for (w, h) in [
-                (80, 24),
-                (120, 36),
-                (200, 50),
-                (60, 16),
-                (110, 30),
-                (160, 40),
-            ] {
-                for icons in [true, false] {
-                    for st in &states {
-                        let buf = render_with(w, h, st, icons, theme.clone());
-                        assert_eq!(buf.area, Rect::new(0, 0, w, h));
-                        // Every row fits the frame exactly.
-                        for y in 0..h {
-                            assert!(crate::text::width(&row(&buf, y)) <= usize::from(w));
-                        }
-                        // The key texts: the header and the status line.
-                        assert!(row(&buf, 0).contains("gig"), "{w}x{h}");
-                        assert!(row(&buf, h - 1).contains("\u{25b8}\u{25b8}"), "{w}x{h}");
+        for (w, h) in [
+            (80, 24),
+            (120, 36),
+            (200, 50),
+            (60, 16),
+            (110, 30),
+            (160, 40),
+        ] {
+            for icons in [true, false] {
+                for st in &states {
+                    let buf = render_with(w, h, st, icons, theme.clone());
+                    assert_eq!(buf.area, Rect::new(0, 0, w, h));
+                    // Every row fits the frame exactly.
+                    for y in 0..h {
+                        assert!(crate::text::width(&row(&buf, y)) <= usize::from(w));
                     }
+                    // The key texts: the header and the status line.
+                    assert!(row(&buf, 0).contains("gig"), "{w}x{h}");
+                    assert!(row(&buf, h - 1).contains("\u{25b8}\u{25b8}"), "{w}x{h}");
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_builtin_theme_has_its_own_render_test() {
+        assert_eq!(
+            Theme::BUILTIN.len(),
+            8,
+            "add a test below for the new theme"
+        );
+    }
+
+    #[test]
+    fn every_view_every_size_theme_0() {
+        every_view_every_size(&Theme::BUILTIN[0]);
+    }
+
+    #[test]
+    fn every_view_every_size_theme_1() {
+        every_view_every_size(&Theme::BUILTIN[1]);
+    }
+
+    #[test]
+    fn every_view_every_size_theme_2() {
+        every_view_every_size(&Theme::BUILTIN[2]);
+    }
+
+    #[test]
+    fn every_view_every_size_theme_3() {
+        every_view_every_size(&Theme::BUILTIN[3]);
+    }
+
+    #[test]
+    fn every_view_every_size_theme_4() {
+        every_view_every_size(&Theme::BUILTIN[4]);
+    }
+
+    #[test]
+    fn every_view_every_size_theme_5() {
+        every_view_every_size(&Theme::BUILTIN[5]);
+    }
+
+    #[test]
+    fn every_view_every_size_theme_6() {
+        every_view_every_size(&Theme::BUILTIN[6]);
+    }
+
+    #[test]
+    fn every_view_every_size_theme_7() {
+        every_view_every_size(&Theme::BUILTIN[7]);
+    }
+
+    #[test]
+    fn every_view_every_size_without_colour() {
+        every_view_every_size(&Theme::DARK.for_mode(crate::theme::ColorMode::NoColor));
+    }
+
+    #[test]
+    fn every_view_every_size_in_256_colours() {
+        every_view_every_size(&Theme::DARK.for_mode(crate::theme::ColorMode::Indexed));
     }
 
     // TUI-DESIGN section 15: every glyph the renderer draws is in the
@@ -2683,6 +2924,11 @@ mod tests {
                 for (w, h) in [(60, 16), (80, 24), (120, 36), (200, 50)] {
                     for icons in [true, false] {
                         let buf = render_with(w, h, &st, icons, theme.clone());
+                        // The ellipsis is one glyph (section 5), never `...`.
+                        for y in 0..h {
+                            let r = row(&buf, y);
+                            assert!(!r.contains("..."), "{w}x{h}: {r}");
+                        }
                         for c in buf.content().iter().flat_map(|c| c.symbol().chars()) {
                             if c.is_ascii() || text.contains(&c) {
                                 continue;
@@ -2771,11 +3017,12 @@ mod tests {
         let file = Config::default();
         let mut running = file.clone();
         running.tui.icons = false;
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/x".into());
+        let home = std::path::Path::new("/home/x");
         let mut s = crate::settings::Settings::new(
             Ok(file),
             &running,
-            &std::path::Path::new(&home).join(".config/gig/config.toml"),
+            &home.join(".config/gig/config.toml"),
+            Some(home),
         );
         let refresh = crate::settings::Settings::index("tui.refresh_seconds").unwrap();
         s.cursor = refresh;
@@ -2882,6 +3129,7 @@ mod tests {
                     Ok(file.clone()),
                     &running,
                     std::path::Path::new("/x/config.toml"),
+                    None,
                 );
                 st.cursor = cursor;
                 // Walk down to the cursor as the keys would, so the kept
@@ -2926,6 +3174,7 @@ mod tests {
             Ok(file.clone()),
             &running,
             std::path::Path::new("/x/config.toml"),
+            None,
         );
         st.cursor = 5;
         let state = UiState {
@@ -2951,6 +3200,7 @@ mod tests {
             Ok(file),
             &running,
             std::path::Path::new("/x/config.toml"),
+            None,
         );
         for (w, h) in [(64u16, 24u16), (80, 24), (160, 45)] {
             let state = UiState {
@@ -3022,13 +3272,14 @@ mod tests {
             assert!(broken > user && l.contains("! missing key \"bar\""), "{l}");
             let (y, l) = line_of(&text, "gig-dark ").unwrap();
             assert!(l.contains("current"), "{l}");
-            // Five swatches: bg (`Aa` in the theme's text on its bg, so
-            // it shows on any popup fill), text, accent, unpaid, warranty.
+            // Five swatches: bg and text (`Aa` in the theme's text on its
+            // bg, so both show on any dock fill), accent, unpaid,
+            // warranty, active.
             let x = l.find("Aa ").map(|b| l[..b].chars().count()).unwrap() as u16;
             let t = Theme::DARK;
             let aa = &buf[(x, y as u16)];
             assert_eq!((aa.fg, aa.bg), (t.text, t.bg), "bg swatch");
-            for (k, c) in [t.bg, t.text, t.accent, t.unpaid, t.warranty]
+            for (k, c) in [t.bg, t.accent, t.unpaid, t.warranty, t.active]
                 .iter()
                 .enumerate()
                 .skip(1)

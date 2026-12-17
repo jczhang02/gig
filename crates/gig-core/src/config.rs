@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-mod edit;
+pub(crate) mod edit;
 pub mod schema;
 
 pub const DB_FILE_NAME: &str = "gig-v2.db";
@@ -27,8 +27,9 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// `GIG_HOME` puts everything under one directory (tests, portable setups).
-    /// Otherwise the XDG base directories apply.
+    // GIG_HOME puts everything under one directory (tests, portable
+    // setups), and General::default moves the project roots with it, so a
+    // sandbox never writes under $HOME.
     pub fn from_env() -> Result<Self> {
         if let Some(root) = std::env::var_os("GIG_HOME").filter(|v| !v.is_empty()) {
             let root = PathBuf::from(root);
@@ -132,14 +133,33 @@ pub struct General {
 
 impl Default for General {
     fn default() -> Self {
-        let home = std::env::var_os("HOME")
+        // GIG_HOME is a sandbox (tests, a portable setup): the project roots
+        // move with it, so a sandboxed `gig new` never writes under $HOME.
+        let sandbox = std::env::var_os("GIG_HOME")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/"));
+            .filter(|p| p.is_absolute());
+        let (dev_root, archive_root, templates_dir) = match sandbox {
+            Some(root) => (
+                root.join("dev"),
+                root.join("archive"),
+                root.join("templates"),
+            ),
+            None => {
+                let home = std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("/"));
+                (
+                    home.join("dev/partjobs"),
+                    home.join("Documents/archive/work"),
+                    home.join(".agents/skills/partjob/templates"),
+                )
+            }
+        };
         Self {
-            dev_root: home.join("dev/partjobs"),
-            archive_root: home.join("Documents/archive/work"),
+            dev_root,
+            archive_root,
             drafts_dir: PathBuf::new(),
-            templates_dir: home.join(".agents/skills/partjob/templates"),
+            templates_dir,
             default_cut_ratio: 0.6,
             default_currency: "CNY".into(),
             warranty_days: 15,
@@ -426,6 +446,12 @@ impl Config {
                 "{key} belongs in secrets.toml, not config"
             )));
         }
+        if key == "tui.light" {
+            return Err(Error::InvalidInput(
+                "tui.light was removed; set tui.theme = auto, with tui.theme_light and tui.theme_dark"
+                    .into(),
+            ));
+        }
         if schema::entry(key).is_some() {
             return schema::validate(key, raw);
         }
@@ -621,6 +647,15 @@ endpoint = "https://x"
         .unwrap();
         assert_eq!(cfg.delivery.baidupcs.bin, "/tmp/fake-baidupcs");
         assert_eq!(cfg.delivery.baidupcs.remote_root, "/deliveries");
+    }
+
+    #[test]
+    fn a_bad_tui_key_does_not_offer_the_removed_light() {
+        let err = Config::parse("[tui]\nbogus = 1\n").unwrap_err().to_string();
+        assert!(err.contains("unknown field `bogus`"), "{err}");
+        assert!(err.contains("`theme_light`"), "{err}");
+        assert!(!err.contains("`light`"), "{err}");
+        assert!(Config::parse("[tui]\nlight = true\n").is_ok());
     }
 
     #[test]
@@ -884,5 +919,16 @@ dev_root = \"/tmp/p\"   # custom order: after warranty_days
             p.secrets_file,
             PathBuf::from("/tmp/gigtest/config/secrets.toml")
         );
+    }
+
+    #[test]
+    fn a_malformed_v1_config_never_prints_a_secret() {
+        let text = "[delivery.s3.main]\nsecret_key = \"FAKE-SECRET-VALUE-123\nbucket = \"b\"\n";
+        let e = Config::parse(text).unwrap_err();
+        assert_eq!(e.code(), "config");
+        let shown = e.to_string();
+        assert!(!shown.contains("FAKE-SECRET"), "{shown}");
+        assert!(shown.contains("line 2"), "{shown}");
+        assert!(!shown.contains('\n'), "{shown}");
     }
 }

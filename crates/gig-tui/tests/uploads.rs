@@ -482,3 +482,116 @@ fn a_panicking_uploader_is_a_failed_upload_and_the_dashboard_runs_on() {
     press(&mut app, 'u');
     assert!(app.ui.dialog.is_some(), "{:?}", app.ui.result);
 }
+
+// The order changes while its package is uploading (here through gig-core
+// as the CLI or an agent would; the dashboard refuses it for the order on
+// the worker): the upload's end must not undo the change.
+fn upload_then(slug: &str, during: impl FnOnce(&mut App)) -> (App, TempDir, i64, String) {
+    let dir = TempDir::new().unwrap();
+    let mut app = app_in(dir.path());
+    let (id, pkg) = checked_package(&mut app, slug);
+    press(&mut app, 'u');
+    press(&mut app, '1');
+    let job = upload_job(press(&mut app, '1'));
+    let gate = Gate::default();
+    let inner = uploader_by_name(&app.ctx.config, &app.ctx.paths, &job.uploader).unwrap();
+    app.start_upload(
+        job,
+        Box::new(Gated {
+            inner,
+            gate: gate.clone(),
+        }),
+    );
+    poll_until(&mut app, "the first report", |a| {
+        a.ui.upload.as_ref().is_some_and(|r| r.total > 0)
+    });
+    during(&mut app);
+    gate.open();
+    poll_until(&mut app, "the result", |a| a.ui.upload.is_none());
+    (app, dir, id, pkg)
+}
+
+#[test]
+fn a_cancel_during_the_upload_stays_cancelled() {
+    let (app, _dir, _, _) = upload_then("tk-gone", |app| {
+        orders::cancel(&app.ctx, Some("tk-gone"), "client withdrew", true).unwrap();
+    });
+    let o = repo_orders::resolve(&app.ctx.conn, "tk-gone").unwrap();
+    assert_eq!(o.status, OrderStatus::Cancelled);
+    assert_eq!(o.delivered_at, None);
+}
+
+#[test]
+fn a_payment_during_a_redelivery_stays_paid() {
+    let (app, _dir, _, _) = upload_then("tk-repay", |app| {
+        let id = repo_orders::resolve(&app.ctx.conn, "tk-repay").unwrap().id;
+        repo_orders::set_status(&app.ctx.conn, id, OrderStatus::Delivered).unwrap();
+        orders::paid(&app.ctx, Some("tk-repay"), None, None, None, None).unwrap();
+    });
+    let o = repo_orders::resolve(&app.ctx.conn, "tk-repay").unwrap();
+    assert_eq!(o.status, OrderStatus::Paid);
+    assert!(
+        o.notes.contains("warranty revision: tk-repay-v1"),
+        "{}",
+        o.notes
+    );
+}
+
+#[test]
+fn a_send_by_hand_during_the_upload_is_kept() {
+    let (app, _dir, id, pkg) = upload_then("tk-hand", |app| {
+        packages::sent(
+            &app.ctx,
+            Some("tk-hand"),
+            "tk-hand-v1",
+            Channel::Phone,
+            None,
+            true,
+        )
+        .unwrap();
+    });
+    let p = repo_packages::find(&app.ctx.conn, id, &pkg)
+        .unwrap()
+        .unwrap();
+    assert_eq!(p.channel, Some(Channel::Phone));
+    let r = app.ui.result.clone().expect("the result line");
+    assert_eq!(r.kind, ResultKind::Warning, "{}", r.text);
+    assert!(
+        r.full_text()
+            .contains("recorded as sent by phone meanwhile"),
+        "{}",
+        r.full_text()
+    );
+}
+
+#[test]
+fn lifecycle_commands_wait_for_the_orders_upload() {
+    let (_app, _dir, _, _) = upload_then("tk-wait", |app| {
+        let refused = |app: &mut App, c: char| {
+            app.ui.result = None;
+            press(app, c);
+            let r = app
+                .ui
+                .result
+                .take()
+                .unwrap_or_else(|| panic!("{c} refused"));
+            assert_eq!(r.kind, ResultKind::Refused, "{c}: {}", r.text);
+            assert_eq!(
+                r.text, "tk-wait-v1 is uploading; wait for it to finish",
+                "{c}"
+            );
+            assert_eq!(app.ui.dialog, None, "{c}");
+            assert_eq!(app.ui.form, None, "{c}");
+        };
+        refused(app, 'x');
+        refused(app, 'm');
+        // A re-delivery: the order is delivered while its package goes out.
+        let id = repo_orders::resolve(&app.ctx.conn, "tk-wait").unwrap().id;
+        repo_orders::set_status(&app.ctx.conn, id, OrderStatus::Delivered).unwrap();
+        app.refresh();
+        refused(app, 'p');
+        refused(app, 's');
+        let o = repo_orders::resolve(&app.ctx.conn, "tk-wait").unwrap();
+        assert_eq!(o.status, OrderStatus::Delivered);
+    });
+}

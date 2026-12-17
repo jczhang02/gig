@@ -105,6 +105,8 @@ pub struct Uploaded {
     /// link already carries it).
     pub pwd: Option<String>,
     pub copied_to: Option<String>,
+    // gig-core kept a send recorded while the upload ran (TUI-SPEC 6).
+    pub not_recorded: Option<String>,
 }
 
 impl Uploaded {
@@ -127,6 +129,7 @@ impl Uploaded {
             link,
             pwd,
             copied_to,
+            not_recorded: None,
         }
     }
 }
@@ -163,8 +166,11 @@ pub fn result_line(
     if let Some(path) = &done.copied_to {
         parts.push(in_share(path));
     }
+    if let Some(why) = &done.not_recorded {
+        parts = vec![why.clone()];
+    }
     let text = parts.join(" \u{b7} ");
-    let line = if not_copied {
+    let line = if not_copied || done.not_recorded.is_some() {
         ResultLine::warning(text)
     } else {
         ResultLine::done(text)
@@ -198,6 +204,17 @@ pub fn refuse_second(running: &Running) -> ResultLine {
     ))
 }
 
+// A refusal when `slug` is the order whose upload is running.
+pub fn busy_with(running: Option<&Running>, slug: Option<&str>) -> Option<ResultLine> {
+    let running = running?;
+    (Some(running.job.slug()) == slug).then(|| {
+        ResultLine::refused(format!(
+            "{} is uploading; wait for it to finish",
+            running.job.what()
+        ))
+    })
+}
+
 /// Packages of the order that can go out: checked and not yet sent.
 pub fn checked_packages(row: &OrderRow) -> Vec<&Package> {
     row.packages
@@ -220,35 +237,39 @@ pub fn state_after(status: OrderStatus, kind: PackageKind) -> OrderStatus {
 }
 
 /// `1.2 MB` style sizes for dialogs.
-pub fn human_size(bytes: u64) -> String {
+// The binary unit `bytes` reads in: its divisor and name; `None` under
+// 1 KB, which is printed in whole bytes.
+fn size_unit(bytes: u64) -> Option<(f64, &'static str)> {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
     if bytes < 1024 {
-        return format!("{bytes} B");
+        return None;
     }
-    let mut v = bytes as f64 / 1024.0;
+    let mut scale = 1024.0;
     let mut unit = 0;
-    while v >= 1024.0 && unit < UNITS.len() - 1 {
-        v /= 1024.0;
+    while bytes as f64 / scale >= 1024.0 && unit < UNITS.len() - 1 {
+        scale *= 1024.0;
         unit += 1;
     }
-    format!("{v:.1} {}", UNITS[unit])
+    Some((scale, UNITS[unit]))
+}
+
+pub fn human_size(bytes: u64) -> String {
+    match size_unit(bytes) {
+        None => format!("{bytes} B"),
+        Some((scale, unit)) => format!("{:.1} {unit}", bytes as f64 / scale),
+    }
 }
 
 // Both numbers in the total's unit, so they read as a fraction:
 // `34.2 / 80.0 MB`.
 pub fn bytes_of(sent: u64, total: u64) -> String {
-    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
-    if total < 1024 {
-        return format!("{} / {total} B", sent.min(total));
+    match size_unit(total) {
+        None => format!("{} / {total} B", sent.min(total)),
+        Some((scale, unit)) => {
+            let (s, t) = (sent.min(total) as f64 / scale, total as f64 / scale);
+            format!("{s:.1} / {t:.1} {unit}")
+        }
     }
-    let mut scale = 1024.0;
-    let mut unit = 0;
-    while total as f64 / scale >= 1024.0 && unit < UNITS.len() - 1 {
-        scale *= 1024.0;
-        unit += 1;
-    }
-    let (s, t) = (sent.min(total) as f64 / scale, total as f64 / scale);
-    format!("{s:.1} / {t:.1} {}", UNITS[unit])
 }
 
 pub fn elapsed(d: Duration) -> String {
@@ -407,14 +428,17 @@ fn run_job(
     match &job.kind {
         UploadKind::Package { slug, package_id } => {
             let r = packages::upload(ctx, Some(slug), package_id, true, uploader)?;
-            Ok(Uploaded::new(
-                package_id.clone(),
-                Some(r.order_status),
-                folder,
-                r.url,
-                r.short_url,
-                r.pwd,
-            ))
+            Ok(Uploaded {
+                not_recorded: r.not_recorded,
+                ..Uploaded::new(
+                    package_id.clone(),
+                    Some(r.order_status),
+                    folder,
+                    r.url,
+                    r.short_url,
+                    r.pwd,
+                )
+            })
         }
         UploadKind::Artifact { slug, path } => {
             let r = artifacts::upload(ctx, Some(slug), path, true, uploader)?;
@@ -522,6 +546,7 @@ mod tests {
             link: link.map(Into::into),
             pwd: pwd.map(Into::into),
             copied_to: copy.map(Into::into),
+            not_recorded: None,
         }
     }
 

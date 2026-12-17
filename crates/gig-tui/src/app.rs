@@ -124,6 +124,12 @@ pub struct UiState {
     // until answered, so the two never show at once.
     pub form: Option<Form>,
     pub menu_row: usize,
+    // Rows of the shortcuts panel scrolled off when the dock is too short
+    // for it.
+    pub shortcuts_offset: usize,
+    // Rows hidden below the first screen and rows shown, as the last frame
+    // of the panel found them; zero hidden means arrows close it.
+    pub shortcuts_fit: std::cell::Cell<(usize, usize)>,
     /// Selected order id in the Orders and History lists. An id rather than a
     /// row index so the selection survives re-sorting on refresh; `None` or a
     /// vanished id means the first row.
@@ -131,6 +137,9 @@ pub struct UiState {
     /// The quote draft selected in Orders. While it is in the list it is
     /// the selection there, over `selected`; selecting an order clears it.
     pub selected_draft: Option<i64>,
+    // `selected` of the views not shown, by view index, so moving in
+    // History never moves the Orders selection.
+    pub kept: [Option<i64>; 3],
     /// The last submitted form while its call is pending or was refused:
     /// closing the refusal brings it back with everything typed.
     pub last_form: Option<Form>,
@@ -145,6 +154,10 @@ pub struct UiState {
     pub money_month: Option<String>,
     /// What the last frame drew where, for mouse events (TUI-SPEC 8.2).
     pub hits: Hits,
+    // Set by each frame: the last one showed only the size notice, so
+    // nothing but q may act (TUI-DESIGN 6.1); a key typed there would
+    // answer a dialog no one can see.
+    pub too_small: std::cell::Cell<bool>,
     /// The last click, to spot a double-click.
     pub last_click: Option<Click>,
 }
@@ -170,13 +183,17 @@ impl Default for UiState {
             dialog: None,
             form: None,
             menu_row: 0,
+            shortcuts_offset: 0,
+            shortcuts_fit: std::cell::Cell::new((0, 0)),
             selected: None,
             selected_draft: None,
+            kept: [None; 3],
             last_form: None,
             settings: None,
             picker: None,
             money_month: None,
             hits: Hits::default(),
+            too_small: std::cell::Cell::new(false),
             last_click: None,
         }
     }
@@ -229,8 +246,24 @@ impl UiState {
             if self.focus == Focus::Input(InputMode::Filter) {
                 self.focus = Focus::List;
             }
+            self.kept[self.view.index()] = self.selected;
             self.view = view;
+            self.selected = self.kept[view.index()];
             self.close_detail();
+        }
+    }
+
+    // A filter shows the first matching row when the selected one is
+    // filtered out; that shown row becomes the selection, so clearing the
+    // filter keeps the order the user was looking at (and acting on).
+    fn pin_selection(&mut self) {
+        let shown = match self.view {
+            View::Orders => self.selected_entry().map(|e| e.key()),
+            View::History => self.selected_order().map(|r| EntryKey::Order(r.order.id)),
+            View::Money => None,
+        };
+        if let Some(k) = shown {
+            self.select(k);
         }
     }
 
@@ -364,18 +397,19 @@ impl UiState {
         let Some(r) = self.subject().order() else {
             return Outcome::None;
         };
+        let zone = &self.data.zone;
         let d = match item {
             detail::Item::Link(url) => return Outcome::Act(Effect::Copy(url.clone())),
             detail::Item::Package(id) => r
                 .packages
                 .iter()
                 .find(|p| &p.package_id == id)
-                .map(|p| actions::detail_package_dialog(r, p, self.upload.as_ref())),
+                .map(|p| actions::detail_package_dialog(r, p, self.upload.as_ref(), zone)),
             detail::Item::Artifact(id) => r
                 .artifacts
                 .iter()
                 .find(|a| a.id == *id)
-                .map(|a| actions::detail_artifact_dialog(r, a)),
+                .map(|a| actions::detail_artifact_dialog(r, a, zone)),
         };
         if let Some(d) = d {
             self.open_dialog(d);
@@ -681,6 +715,12 @@ impl UiState {
         if ctrl && key.code == KeyCode::Char('l') {
             return Outcome::Redraw;
         }
+        if self.too_small.get() {
+            return match key.code {
+                KeyCode::Char('q') if key.modifiers.is_empty() => Outcome::Quit,
+                _ => Outcome::None,
+            };
+        }
         if let Some(d) = &mut self.dialog {
             return match d.key(key) {
                 Some(i) => self.choose(i),
@@ -711,8 +751,24 @@ impl UiState {
                 }
             };
         }
-        // Any key closes the shortcuts panel and does nothing else.
+        // A panel taller than the dock scrolls on the arrow and page keys;
+        // any other key closes it and does nothing else.
         if let Focus::Panel(_) = self.focus {
+            let (hidden, visible) = self.shortcuts_fit.get();
+            let step = match key.code {
+                _ if hidden == 0 => None,
+                KeyCode::Down => Some(1),
+                KeyCode::Up => Some(-1),
+                KeyCode::PageDown => Some(visible.max(1) as isize),
+                KeyCode::PageUp => Some(-(visible.max(1) as isize)),
+                _ => None,
+            };
+            if let Some(step) = step {
+                let at = self.shortcuts_offset.min(hidden);
+                self.shortcuts_offset = at.saturating_add_signed(step).min(hidden);
+                return Outcome::None;
+            }
+            self.shortcuts_offset = 0;
             self.focus = Focus::List;
             return Outcome::None;
         }
@@ -780,6 +836,7 @@ impl UiState {
                 } else if self.view == View::Money && self.money_month.is_some() {
                     self.money_month = None;
                 } else {
+                    self.pin_selection();
                     self.filter_mut().clear();
                 }
                 Outcome::None
@@ -851,6 +908,9 @@ impl UiState {
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         let command = mode == InputMode::Command;
+        if !command {
+            self.pin_selection();
+        }
         let text = match mode {
             InputMode::Filter => &mut self.filters[self.view.index()],
             InputMode::Command => &mut self.command,
@@ -904,6 +964,9 @@ impl UiState {
         if command && self.focus == Focus::List {
             self.command.clear();
         }
+        if !command {
+            self.pin_selection();
+        }
         Outcome::None
     }
 
@@ -946,6 +1009,9 @@ impl UiState {
     }
 
     fn route_mouse(&mut self, ev: MouseEvent, now: Instant) -> Outcome {
+        if self.too_small.get() {
+            return Outcome::None;
+        }
         let map = self.hits.map();
         let (x, y) = (ev.column, ev.row);
         match ev.kind {
@@ -1129,6 +1195,14 @@ impl UiState {
                     p.key(key);
                 }
             }
+            Some(Pane::Menu) => {
+                let last = self.menu_items().len().saturating_sub(1);
+                self.menu_row = self.menu_row.saturating_add_signed(delta).min(last);
+            }
+            // The panel clamps the offset to what is hidden as it draws.
+            Some(Pane::Shortcuts) => {
+                self.shortcuts_offset = self.shortcuts_offset.saturating_add_signed(delta);
+            }
             None => {}
         }
         Outcome::None
@@ -1175,6 +1249,7 @@ pub struct App {
     worker: Option<upload::Worker>,
     /// JOB.md parses kept between refreshes.
     jobs: JobCache,
+    late_reply: terminal::LateReply,
 }
 
 /// How long to wait for input when the refresh timer is off.
@@ -1222,6 +1297,7 @@ impl App {
             clipboard: Clipboard::default(),
             worker: None,
             jobs: JobCache::default(),
+            late_reply: terminal::LateReply::default(),
         };
         app.set_refresh(settings.refresh_seconds);
         app
@@ -1247,7 +1323,8 @@ impl App {
 
     /// Mouse capture on or off for the running dashboard. A terminal that
     /// refuses is reported on the message row.
-    pub fn set_mouse(&mut self, on: bool) {
+    // Whether the terminal took it; a failure is already on the result line.
+    pub fn set_mouse(&mut self, on: bool) -> bool {
         self.running.mouse = on;
         self.ui.last_click = None;
         // `M` writes nothing: the Settings row shows `this session no`.
@@ -1256,8 +1333,12 @@ impl App {
             s.update_session(&running);
         }
         self.ui.mouse_on = on;
-        if let Err(e) = terminal::set_mouse(on) {
-            self.ui.result = Some(ResultLine::refused(format!("mouse: {e}")));
+        match terminal::set_mouse(on) {
+            Ok(()) => true,
+            Err(e) => {
+                self.ui.result = Some(ResultLine::refused(format!("mouse: {e}")));
+                false
+            }
         }
     }
 
@@ -1265,7 +1346,13 @@ impl App {
     pub fn open_settings(&mut self) {
         let path = self.ctx.paths.config_file.clone();
         let file = settings::file_config(&path);
-        self.ui.settings = Some(Settings::new(file, &self.running_config(), &path));
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        self.ui.settings = Some(Settings::new(
+            file,
+            &self.running_config(),
+            &path,
+            home.as_deref(),
+        ));
     }
 
     /// The theme picker over the current catalog, writing `key`; `None`
@@ -1357,7 +1444,9 @@ impl App {
                 self.running.refresh_seconds = file.tui.refresh_seconds;
                 self.set_refresh(file.tui.refresh_seconds);
             }
-            "tui.mouse" => self.set_mouse(file.tui.mouse),
+            "tui.mouse" => {
+                self.set_mouse(file.tui.mouse);
+            }
             _ => {
                 // `general.*`: the services read ctx.config, so new orders
                 // pick the value up at once.
@@ -1492,7 +1581,8 @@ impl App {
     /// Reload the snapshot. Errors land in the activity line; nothing is
     /// retried.
     pub fn refresh(&mut self) {
-        match Snapshot::load_cached(&self.ctx, &gig_core::clock::today(), &mut self.jobs) {
+        let zone = gig_core::clock::Zone::local();
+        match Snapshot::load_cached(&self.ctx, &zone, &zone.today(), &mut self.jobs) {
             Ok(data) => {
                 self.ui.replace_data(data);
                 self.ui.error = None;
@@ -1510,6 +1600,9 @@ impl App {
             }
             redraw = true;
 
+            if let Some(r) = &mut self.ui.result {
+                r.shown(Instant::now());
+            }
             let result_until = self.ui.result.as_ref().and_then(|r| r.until);
             let status = self
                 .ui
@@ -1587,6 +1680,9 @@ impl App {
     /// it asks for no redraw; resize and other events just redraw.
     fn event(&mut self, ev: Event, term: &mut Term) -> Result<Handled> {
         let outcome = match ev {
+            Event::Key(key) if self.late_reply.swallow(&key, Instant::now()) => {
+                return Ok(Handled::Nothing)
+            }
             Event::Key(key) => self.ui.handle_key(key),
             Event::Paste(text) => {
                 self.ui.handle_paste(&text);
@@ -1625,13 +1721,7 @@ impl App {
             Outcome::WriteSetting { key, raw } => self.write_setting(key, &raw),
             Outcome::ToggleMouse => {
                 let on = !self.running.mouse;
-                self.set_mouse(on);
-                let refused = self
-                    .ui
-                    .result
-                    .as_ref()
-                    .is_some_and(|r| r.kind == crate::dock::ResultKind::Refused);
-                if !refused {
+                if self.set_mouse(on) {
                     self.ui.result = Some(ResultLine::done(if on {
                         "mouse on"
                     } else {
@@ -2253,6 +2343,36 @@ mod tests {
     }
 
     #[test]
+    fn clearing_a_filter_keeps_the_row_it_showed() {
+        for esc_in_box in [true, false] {
+            let mut s = with_orders();
+            s.selected = Some(6);
+            press(&mut s, KeyCode::Char('f'));
+            typed(&mut s, "o5");
+            assert_eq!(s.selected_order().unwrap().order.id, 5);
+            if !esc_in_box {
+                press(&mut s, KeyCode::Enter);
+            }
+            press(&mut s, KeyCode::Esc);
+            assert_eq!(s.filter(), "");
+            assert_eq!(s.selected_order().unwrap().order.id, 5, "{esc_in_box}");
+        }
+    }
+
+    #[test]
+    fn each_view_keeps_its_own_selection() {
+        let mut s = with_orders();
+        s.selected = Some(5);
+        press(&mut s, KeyCode::Char('3'));
+        press(&mut s, KeyCode::Down);
+        let in_history = s.selected_order().unwrap().order.id;
+        press(&mut s, KeyCode::Char('1'));
+        assert_eq!(s.selected_order().unwrap().order.id, 5);
+        press(&mut s, KeyCode::Char('3'));
+        assert_eq!(s.selected_order().unwrap().order.id, in_history);
+    }
+
+    #[test]
     fn filter_narrows_the_list_actions_use() {
         let mut s = with_orders();
         let all = s.order_list().len();
@@ -2376,7 +2496,12 @@ mod tests {
         let mut s = with_orders();
         // o3 paid in September (the current month), o4 in August.
         let orders: Vec<_> = s.data.orders.iter().map(|r| r.order.clone()).collect();
-        s.data.money = crate::data::money::Money::compute(&orders, "2026-09-29");
+        s.data.money = crate::data::money::Money::compute(
+            &orders,
+            "2026-09-29",
+            &gig_core::clock::Zone::utc(),
+            "CNY",
+        );
         press(&mut s, KeyCode::Char('2'));
         assert_eq!(s.money_month, None);
         press(&mut s, KeyCode::Right);
@@ -2411,7 +2536,12 @@ mod tests {
     fn left_and_right_in_a_detail_opened_from_money_keep_its_order() {
         let mut s = with_orders();
         let orders: Vec<_> = s.data.orders.iter().map(|r| r.order.clone()).collect();
-        s.data.money = crate::data::money::Money::compute(&orders, "2026-09-29");
+        s.data.money = crate::data::money::Money::compute(
+            &orders,
+            "2026-09-29",
+            &gig_core::clock::Zone::utc(),
+            "CNY",
+        );
         press(&mut s, KeyCode::Char('2'));
         press(&mut s, KeyCode::Right);
         press(&mut s, KeyCode::Left);
@@ -2462,6 +2592,7 @@ mod tests {
             Ok(Config::default()),
             &Config::default(),
             std::path::Path::new("/x/config.toml"),
+            None,
         ));
         assert!(matches!(s.subject(), Subject::None));
     }
@@ -2566,9 +2697,17 @@ mod tests {
             s.form.as_ref().map(|f| f.get("text")),
             Some("half a note".into())
         );
-        // Another dialog stays open when an upload ends.
+        // Another dialog stays open when an upload ends. The uploading
+        // order itself refuses /paid until then.
         uploading(&mut s);
         s.form = None;
+        press(&mut s, KeyCode::Char('p'));
+        assert_eq!(s.dialog, None);
+        assert_eq!(
+            s.result.take().map(|r| r.text).as_deref(),
+            Some("o7-v1 is uploading; wait for it to finish")
+        );
+        s.selected = Some(6);
         press(&mut s, KeyCode::Char('p'));
         s.end_upload();
         assert_eq!(

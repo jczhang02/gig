@@ -529,11 +529,12 @@ fn placeholder(label: &str) -> Option<&'static str> {
         "price delta" => "e.g. 200 or -100",
         "date" => "YYYY-MM-DD",
         "material" | "path" => "~/path/to/file",
-        "platform" => "xianyu, taobao, ...",
+        "platform" => "xianyu, taobao, \u{2026}",
         "description" => "what the client asked to change",
         "text" => "what happened",
         "client words" => "the request as the client wrote it",
         "note" => "optional",
+        "reason" => "why, in a few words (required)",
         _ => return None,
     })
 }

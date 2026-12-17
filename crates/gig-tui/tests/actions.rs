@@ -75,14 +75,23 @@ impl Harness {
         h
     }
 
+    // As App::refresh: a row that left the list moves the selection to
+    // its neighbour and closes its Detail.
     fn refresh(&mut self) {
-        self.ui.data = Snapshot::load(&self.ctx).unwrap();
+        self.ui.replace_data(Snapshot::load(&self.ctx).unwrap());
     }
 
     /// One key through the app's routing; calls run as `App::apply` runs
     /// them (perform, then refresh).
     fn key(&mut self, code: KeyCode) {
-        let key = KeyEvent::new(code, KeyModifiers::NONE);
+        self.route(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn ctrl(&mut self, c: char) {
+        self.route(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    }
+
+    fn route(&mut self, key: KeyEvent) {
         match self.ui.handle_key(key) {
             Outcome::Act(Effect::Call(action)) => {
                 actions::perform(&self.ctx, &mut self.ui, &action);
@@ -91,19 +100,6 @@ impl Harness {
             Outcome::Act(Effect::None) => {}
             Outcome::Act(e) => self.effects.push(e),
             Outcome::Refresh => self.refresh(),
-            _ => {}
-        }
-    }
-
-    fn ctrl(&mut self, c: char) {
-        let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
-        match self.ui.handle_key(key) {
-            Outcome::Act(Effect::Call(action)) => {
-                actions::perform(&self.ctx, &mut self.ui, &action);
-                self.refresh();
-            }
-            Outcome::Act(Effect::None) => {}
-            Outcome::Act(e) => self.effects.push(e),
             _ => {}
         }
     }
@@ -440,19 +436,13 @@ fn cancel_asks_in_a_numbered_dialog_that_starts_on_keep_it() {
 }
 
 #[test]
-fn a_refused_cancel_brings_the_reason_form_back() {
+fn cancel_needs_a_reason_before_it_asks() {
     let mut h = Harness::new();
     h.register("tk-empty", None);
     h.key(KeyCode::Char('x'));
     h.key(KeyCode::Enter);
-    assert!(h.dialog_text().contains("no reason given"));
-    h.key(KeyCode::Char('1'));
-    assert_eq!(
-        h.result(ResultKind::Refused),
-        "invalid_input: invalid input: reason is empty"
-    );
-    assert_eq!(h.form().get("reason"), "");
-    assert_eq!(h.error_under("reason").as_deref(), Some("reason is empty"));
+    assert_eq!(h.ui.dialog, None, "no dialog offers a cancel sure to fail");
+    refused_under(&mut h, "reason", "reason is empty");
     assert_eq!(h.order("tk-empty").status, OrderStatus::Queued);
 }
 
@@ -1499,7 +1489,7 @@ fn the_price_form_puts_gig_cores_refusal_under_the_amount() {
     h.register("tk-neg", Some(1000));
     h.key(KeyCode::Char('$'));
     h.backspaces(10);
-    // A negative amount parses; gig-core's price refuses it.
+    // A negative amount is refused under it before any call.
     h.chars("-5");
     h.key(KeyCode::Enter);
     h.chars("discount");
@@ -1507,11 +1497,66 @@ fn the_price_form_puts_gig_cores_refusal_under_the_amount() {
     refused_under(&mut h, "amount", "price must not be negative");
     assert_eq!(h.form().get("reason"), "discount");
     assert_eq!(h.order("tk-neg").price_minor, Some(1000));
+    // A price change needs its reason.
+    h.backspaces(2);
+    h.chars("5");
+    h.key(KeyCode::Tab);
+    h.backspaces(8);
+    h.ctrl('s');
+    refused_under(&mut h, "reason", "reason is empty");
+    assert_eq!(h.order("tk-neg").price_minor, Some(1000));
     // An empty amount is refused before any call; the focus is on it.
+    h.chars("discount");
+    h.key(KeyCode::BackTab);
     h.backspaces(2);
     h.ctrl('s');
     refused_under(&mut h, "amount", "invalid amount \"\"");
     assert_eq!(h.order("tk-neg").price_minor, Some(1000));
+}
+
+#[test]
+fn the_paid_form_refuses_a_negative_amount() {
+    let mut h = Harness::new();
+    let id = h.register("tk-negpaid", Some(80_000));
+    h.deliver(id);
+    h.key(KeyCode::Char('p'));
+    h.key(KeyCode::Char('2'));
+    h.key(KeyCode::Tab);
+    h.backspaces(10);
+    h.chars("-800");
+    h.ctrl('s');
+    refused_under(&mut h, "amount", "amount must not be negative");
+    let o = h.order("tk-negpaid");
+    assert_eq!(
+        (o.status, o.price_minor),
+        (OrderStatus::Delivered, Some(80_000))
+    );
+}
+
+#[test]
+fn the_change_form_refuses_a_delta_that_has_no_price_or_goes_below_zero() {
+    let mut h = Harness::new();
+    h.register("tk-noprice", None);
+    h.key(KeyCode::Char('c'));
+    h.chars("more pages");
+    h.key(KeyCode::Tab);
+    h.backspaces(1);
+    h.chars("-5");
+    h.ctrl('s');
+    refused_under(&mut h, "price delta", "has no price to change");
+    assert_eq!(h.order("tk-noprice").price_minor, None);
+    h.key(KeyCode::Esc);
+    h.key(KeyCode::Char('1'));
+    let id = h.register("tk-small", Some(80_000));
+    h.ui.selected = Some(id);
+    h.key(KeyCode::Char('c'));
+    h.chars("drop most");
+    h.key(KeyCode::Tab);
+    h.backspaces(1);
+    h.chars("-1000");
+    h.ctrl('s');
+    refused_under(&mut h, "price delta", "price must not be negative");
+    assert_eq!(h.order("tk-small").price_minor, Some(80_000));
 }
 
 #[test]
@@ -1572,6 +1617,33 @@ fn the_scorecard_form_refuses_counts_under_them() {
     assert_eq!(h.ui.data.order(id).unwrap().scorecard, None);
 }
 
+// Every message gig-core words after a scorecard field lands under it.
+#[test]
+fn the_scorecard_form_puts_each_count_refusal_under_its_field() {
+    for (label, typed, says) in [
+        ("repeat qs", "-1", "repeat_questions must not be negative"),
+        (
+            "report reworks",
+            "-2",
+            "report_reworks must not be negative",
+        ),
+    ] {
+        let mut h = Harness::new();
+        let id = h.register("tk-counts", Some(1000));
+        h.deliver(id);
+        h.paid("tk-counts");
+        h.key(KeyCode::Char('k'));
+        while h.form().fields[h.form().focus].label != label {
+            h.key(KeyCode::Tab);
+        }
+        h.backspaces(3);
+        h.chars(typed);
+        h.ctrl('s');
+        refused_under(&mut h, label, says);
+        assert_eq!(h.ui.data.order(id).unwrap().scorecard, None, "{label}");
+    }
+}
+
 #[test]
 fn the_new_order_form_refuses_under_the_field_gig_core_names() {
     let mut h = Harness::new();
@@ -1586,6 +1658,16 @@ fn the_new_order_form_refuses_under_the_field_gig_core_names() {
     assert!(h.error_under("price").is_some(), "checked on leaving");
     h.ctrl('s');
     refused_under(&mut h, "price", "invalid amount \"12x\"");
+    // A blank title is refused under it, before any call.
+    h.key(KeyCode::BackTab);
+    h.backspaces(5);
+    h.chars("  ");
+    h.key(KeyCode::Tab);
+    h.backspaces(3);
+    h.ctrl('s');
+    refused_under(&mut h, "title", "title is empty");
+    h.backspaces(2);
+    h.chars("Fresh");
     // gig-core refuses a slug whose project directory is already there.
     let dev = h.ctx.config.general.dev_root.join("tk-fresh");
     std::fs::create_dir_all(&dev).unwrap();

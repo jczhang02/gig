@@ -5,8 +5,8 @@
 //! display sibling exists (`price` beside `price_minor`).
 
 use super::{
-    cell, gap, heading, is_url, link, pairs, prose, spans_width, status_chip, tree, words, Look,
-    TREE,
+    at_spaces, cell, gap, heading, is_url, link, pairs, prose, spans_width, status_chip, tree,
+    words, Look, TREE,
 };
 use gig_core::models::OrderStatus;
 use gig_tui::text;
@@ -39,11 +39,30 @@ fn shown(map: &Map<String, Value>, key: &str, v: &Value) -> bool {
 }
 
 fn is_scalar(v: &Value) -> bool {
-    match v {
-        Value::Array(a) => a.iter().all(|x| !x.is_object() && !x.is_array()),
-        Value::Object(_) => false,
-        _ => true,
+    !v.is_array() && !v.is_object()
+}
+
+// Blockers, warnings, created files: separate messages or paths, so each
+// gets a row of its own instead of one comma-joined row.
+fn is_list(v: &Value) -> bool {
+    matches!(v, Value::Array(a) if a.iter().all(|x| !x.is_object() && !x.is_array()))
+}
+
+fn list(key: &str, items: &[Value], width: usize, look: &Look) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for item in items {
+        let body = match item.as_str() {
+            Some(s) if !is_url(s) && text::width(s) > width && s.contains(' ') => {
+                at_spaces(s, width)
+                    .into_iter()
+                    .map(|row| Line::from(Span::styled(row, look.theme.text())))
+                    .collect()
+            }
+            _ => vec![Line::from(scalar_spans(key, item, look))],
+        };
+        lines.extend(tree(body, look));
     }
+    lines
 }
 
 // The top level gives each nested value a bold heading; deeper ones get a
@@ -80,17 +99,17 @@ fn object(map: &Map<String, Value>, width: usize, top: bool, look: &Look) -> Vec
     }
     for (k, v) in fields.into_iter().filter(|(_, v)| !is_scalar(v)) {
         let inner = width.saturating_sub(TREE);
-        let body = match v {
-            Value::Object(o) => object(o, inner, false, look),
-            Value::Array(a) => array(a, inner, look),
-            _ => unreachable!("scalars handled above"),
-        };
         if top {
             heading(&mut lines, &sentence(k), None, look);
         } else {
             lines.push(Line::from(Span::styled(words(k), look.theme.muted())));
         }
-        lines.extend(tree(body, look));
+        match v {
+            Value::Array(a) if is_list(v) => lines.extend(list(k, a, inner, look)),
+            Value::Object(o) => lines.extend(tree(object(o, inner, false, look), look)),
+            Value::Array(a) => lines.extend(tree(array(a, inner, look), look)),
+            _ => unreachable!("scalars handled above"),
+        }
     }
     lines
 }
@@ -127,11 +146,27 @@ fn table(rows: &[&Map<String, Value>], width: usize, look: &Look) -> Option<Vec<
     let mut cols: Vec<&String> = Vec::new();
     for row in rows {
         for (k, v) in row.iter() {
-            if is_scalar(v) && shown(row, k, v) && !cols.contains(&k) {
+            if !shown(row, k, v) {
+                continue;
+            }
+            // A table has no room for a list or a section: blocks show it.
+            if !is_scalar(v) {
+                return None;
+            }
+            if !cols.contains(&k) {
                 cols.push(k);
             }
         }
     }
+    // Paths and links are printed whole (TUI-DESIGN 16); only prose
+    // columns are capped.
+    let whole = |k: &str| {
+        rows.iter().any(|r| {
+            r.get(k)
+                .and_then(Value::as_str)
+                .is_some_and(|s| is_url(s) || s.contains('/'))
+        })
+    };
     let cells = |row: &Map<String, Value>, k: &str| -> Vec<Span<'static>> {
         row.get(k)
             .filter(|v| shown(row, k, v))
@@ -146,7 +181,7 @@ fn table(rows: &[&Map<String, Value>], width: usize, look: &Look) -> Option<Vec<
                 .chain([text::width(&words(k))])
                 .max()
                 .unwrap_or(0)
-                .min(MAX_COL)
+                .min(if whole(k) { usize::MAX } else { MAX_COL })
         })
         .collect();
     let total = widths.iter().sum::<usize>() + 2 * widths.len().saturating_sub(1);
@@ -182,10 +217,10 @@ fn sentence(key: &str) -> String {
     }
 }
 
-fn scalar_text(key: &str, v: &Value) -> String {
+fn scalar_text(key: &str, v: &Value, look: &Look) -> String {
     match v {
         Value::String(s) if key == "status" || key.ends_with("_status") => words(s),
-        Value::String(s) if key.ends_with("_at") || key == "today" => timestamp(s),
+        Value::String(s) if key.ends_with("_at") || key == "today" => timestamp(s, look),
         Value::String(s) => s.clone(),
         Value::Bool(true) => "yes".into(),
         Value::Bool(false) => "no".into(),
@@ -196,7 +231,7 @@ fn scalar_text(key: &str, v: &Value) -> String {
         Value::Number(n) => n.to_string(),
         Value::Array(a) => a
             .iter()
-            .map(|x| scalar_text(key, x))
+            .map(|x| scalar_text(key, x, look))
             .collect::<Vec<_>>()
             .join(", "),
         Value::Null => String::new(),
@@ -204,12 +239,8 @@ fn scalar_text(key: &str, v: &Value) -> String {
     }
 }
 
-/// `2026-11-23T09:22:06Z` -> `2026-11-23 09:22`; anything else as is.
-fn timestamp(s: &str) -> String {
-    match (s.get(..10), s.get(11..16)) {
-        (Some(d), Some(t)) if s.as_bytes().get(10) == Some(&b'T') => format!("{d} {t}"),
-        _ => s.to_string(),
-    }
+fn timestamp(s: &str, look: &Look) -> String {
+    look.zone.minute(s).unwrap_or_else(|| s.to_string())
 }
 
 fn scalar_spans(key: &str, v: &Value, look: &Look) -> Vec<Span<'static>> {
@@ -219,7 +250,7 @@ fn scalar_spans(key: &str, v: &Value, look: &Look) -> Vec<Span<'static>> {
             return vec![status_chip(status, None, false, look)];
         }
     }
-    let s = scalar_text(key, v);
+    let s = scalar_text(key, v, look);
     match v {
         Value::String(raw) if is_url(raw) => link(raw, look),
         Value::String(_) if key.ends_with("_at") => vec![Span::styled(s, t.muted())],
@@ -332,5 +363,48 @@ mod tests {
         assert_eq!(out, format!("short url  \u{f0c1} {url}\n"));
         let underlined = lines[0].spans.iter().find(|s| s.content == url).unwrap();
         assert_eq!(underlined.style, look.theme.link());
+    }
+
+    #[test]
+    fn a_list_of_strings_is_a_tree_one_item_per_row() {
+        let blocker_a =
+            "warranty runs until 2026-12-31; pass --before-warranty-end to archive anyway";
+        let blocker_b = "no scorecard; run gig scorecard first";
+        let path = format!("/tmp/{}/dev/x/.gig/JOB.md", "d".repeat(70));
+        let out = plain(
+            json!({ "slug": "warr", "blockers": [blocker_a, blocker_b], "created_files": [path] }),
+            80,
+        );
+        let rows: Vec<&str> = out.lines().collect();
+        assert!(rows.contains(&"Blockers"), "{out}");
+        assert!(
+            rows.iter().any(|r| r.starts_with("└  warranty runs until")),
+            "{out}"
+        );
+        assert!(
+            rows.iter().any(|r| r.starts_with("└  no scorecard")),
+            "{out}"
+        );
+        assert!(rows.iter().any(|r| *r == format!("└  {path}")), "{out}");
+        // Prose wraps at the width; only a path may pass it.
+        for r in &rows {
+            assert!(text::width(r) <= 80 || r.contains(&path), "{r:?} in {out}");
+        }
+    }
+
+    #[test]
+    fn a_table_never_cuts_a_path_or_a_link() {
+        let path = "/tmp/gcli/s2/second-artifact-with-a-long-name.pdf";
+        let url = "https://bucket.example.test/wip/artifacts/20261217T101500Z/second-artifact-with-a-long-name.pdf?sig=abc";
+        let data = json!([
+            { "id": 1, "local_path": path, "remote_url": url },
+            { "id": 2, "local_path": "/tmp/a.pdf", "remote_url": "https://x.test/a" }
+        ]);
+        for width in [80, 200] {
+            let out = plain(data.clone(), width);
+            assert!(out.contains(path), "{width}: {out}");
+            assert!(out.contains(url), "{width}: {out}");
+            assert!(!out.contains('\u{2026}'), "{width}: {out}");
+        }
     }
 }

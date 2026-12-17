@@ -7,13 +7,49 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+// A temp dir, or a fixed one (the printed views' artifact): the paths a
+// view prints must not change from run to run.
+struct Root {
+    path: PathBuf,
+    _temp: Option<tempfile::TempDir>,
+}
+
+impl Root {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+// Stable per checkout, so two worktrees never share it.
+fn fixed_root(name: &str) -> PathBuf {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in env!("CARGO_MANIFEST_DIR").bytes() {
+        h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+    }
+    std::env::temp_dir().join(format!("{name}-{h:08x}"))
+}
+
 struct Env {
-    root: tempfile::TempDir,
+    root: Root,
 }
 
 impl Env {
     fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        Self::in_root(Root {
+            path: temp.path().to_path_buf(),
+            _temp: Some(temp),
+        })
+    }
+
+    fn fixed(name: &str) -> Self {
+        let path = fixed_root(name);
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        Self::in_root(Root { path, _temp: None })
+    }
+
+    fn in_root(root: Root) -> Self {
         let templates = root.path().join("templates");
         fs::create_dir_all(&templates).unwrap();
         fs::write(
@@ -53,9 +89,14 @@ impl Env {
     }
 
     fn run_in(&self, cwd: &Path, args: &[&str]) -> (bool, Value) {
+        self.run_with(cwd, &[], args)
+    }
+
+    fn run_with(&self, cwd: &Path, vars: &[(&str, &str)], args: &[&str]) -> (bool, Value) {
         let out = Command::new(env!("CARGO_BIN_EXE_gig"))
             .args(args)
             .env("GIG_HOME", self.root.path())
+            .envs(vars.iter().copied())
             .current_dir(cwd)
             .output()
             .unwrap();
@@ -333,6 +374,134 @@ fn paid_refuses_in_progress_and_takes_received_and_warranty_start() {
     assert_eq!(env.err(&["paid", "same"]), "invalid_state");
 }
 
+// A config with no [general] roots: GIG_HOME alone must keep every write
+// out of $HOME.
+#[test]
+fn gig_home_moves_the_project_roots_too() {
+    let root = tempfile::tempdir().unwrap();
+    let (home, sandbox) = (root.path().join("home"), root.path().join("gig"));
+    fs::create_dir_all(&home).unwrap();
+    let get = |args: &[&str]| -> Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_gig"))
+            .args(args)
+            .env("HOME", &home)
+            .env("GIG_HOME", &sandbox)
+            .env_remove("GIG_GENERAL_DEV_ROOT")
+            .env_remove("GIG_GENERAL_ARCHIVE_ROOT")
+            .env_remove("GIG_GENERAL_TEMPLATES_DIR")
+            .env_remove("GIG_GENERAL_DRAFTS_DIR")
+            .output()
+            .unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["data"].clone()
+    };
+    let general = get(&["config", "get", "general"])["value"].clone();
+    let under = |key: &str, rest: &str| {
+        assert_eq!(
+            general[key].as_str().unwrap(),
+            sandbox.join(rest).to_str().unwrap(),
+            "{general}"
+        );
+    };
+    under("dev_root", "dev");
+    under("archive_root", "archive");
+    under("templates_dir", "templates");
+    let drafts = get(&["config", "path"])["drafts_dir"].clone();
+    assert_eq!(
+        drafts.as_str().unwrap(),
+        sandbox.join("dev/.drafts").to_str().unwrap()
+    );
+    fs::create_dir_all(sandbox.join("templates")).unwrap();
+    fs::write(sandbox.join("templates/NOTES.md.j2"), "# {{ slug }}\n").unwrap();
+    get(&["draft", "new", "boxed"]);
+    assert!(sandbox.join("dev/.drafts/boxed").is_dir());
+    assert_eq!(
+        fs::read_dir(&home).unwrap().count(),
+        0,
+        "nothing under HOME"
+    );
+}
+
+#[test]
+fn a_closed_pipe_is_no_panic() {
+    let env = Env::new();
+    env.ok(&[
+        "new",
+        "pipe",
+        "--title",
+        "Pipe",
+        "--price",
+        "800",
+        "--no-scaffold",
+    ]);
+    for args in [&["ls", "--json"][..], &["show", "pipe"][..], &["nope"][..]] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_gig"))
+            .args(args)
+            .env("GIG_HOME", env.root.path())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(child.stdout.take());
+        let out = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stderr.contains("panicked"), "{args:?}: {stderr}");
+        assert_ne!(out.status.code(), Some(101), "{args:?}");
+    }
+}
+
+// UTC+14 and UTC-11: at any instant at least one of them is on another
+// calendar day than UTC, so this catches a UTC date whenever it runs.
+#[test]
+fn calendar_dates_are_the_local_day() {
+    for zone in ["Pacific/Kiritimati", "Pacific/Pago_Pago"] {
+        let env = Env::new();
+        let today = gig_core::clock::Zone::named(zone).unwrap().today();
+        let vars = [("TZ", zone)];
+        let ok = |args: &[&str]| {
+            let (ok, v) = env.run_with(env.root.path(), &vars, args);
+            assert!(ok, "{args:?}: {v}");
+            v["data"].clone()
+        };
+        let listed = ok(&["ls"]);
+        assert_eq!(listed["today"], today.as_str(), "{zone}");
+        ok(&["new", "tz", "--title", "Zone", "--price", "800"]);
+        let quote = fs::read_to_string(env.dev().join("tz/.gig/QUOTE.md")).unwrap();
+        assert!(quote.contains(&format!("on {today}")), "{zone}: {quote}");
+        ok(&["start", "tz"]);
+        let dev = env.dev().join("tzd");
+        fs::create_dir_all(dev.join(".gig")).unwrap();
+        ok(&[
+            "new",
+            "tzd",
+            "--title",
+            "Zone",
+            "--price",
+            "800",
+            "--adopt",
+            "--status",
+            "delivered",
+        ]);
+        let paid = ok(&["paid", "tzd"]);
+        assert_eq!(paid["paid_at"], today.as_str(), "{zone}");
+        let until = gig_core::clock::date_plus_days(&today, 15).unwrap();
+        assert_eq!(paid["warranty_until"], until.as_str(), "{zone}");
+        let rows = ok(&["ls"]);
+        let row = rows["orders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["slug"] == "tzd")
+            .unwrap()
+            .clone();
+        assert_eq!(row["days_in_status"], 0, "{zone}: {row}");
+        assert_eq!(
+            row["next_action"],
+            format!("warranty until {until}").as_str()
+        );
+    }
+}
+
 #[test]
 fn yes_gates_and_error_envelope() {
     let env = Env::new();
@@ -362,6 +531,15 @@ fn yes_gates_and_error_envelope() {
     assert!(ok);
     assert_eq!(v["command"], "show");
     assert!(v["warnings"].as_array().unwrap().is_empty());
+    // delete rehearses like the others.
+    let dry = env.ok(&["delete", "p"]);
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    assert_eq!(dry["order"]["slug"], "p");
+    assert_eq!(dry["would_delete"], "order row");
+    env.ok(&["show", "p"]);
+    let gone = env.ok(&["delete", "p", "--yes"]);
+    assert_eq!(gone["dry_run"], false);
+    assert_eq!(env.err(&["show", "p"]), "not_found");
 }
 
 #[test]
@@ -450,9 +628,23 @@ fn an_old_config_with_tui_light_still_works() {
         env.err(&["config", "set", "tui.theme_dark", "auto"]),
         "invalid_input"
     );
+    // The removed key is refused by name, whatever the file holds.
+    let (_, v) = env.run(&["config", "set", "tui.light", "false"]);
+    assert_eq!(v["error"]["code"], "invalid_input", "{v}");
+    let msg = v["error"]["message"].as_str().unwrap();
+    assert!(msg.contains("tui.light was removed"), "{msg}");
     assert_eq!(
         fs::read_to_string(&cfg).unwrap(),
         format!("{text}theme_light = \"catppuccin-latte\"\n")
+    );
+    let fresh = Env::new();
+    let (_, v) = fresh.run(&["config", "set", "tui.light", "true"]);
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("tui.light was removed"),
+        "{v}"
     );
 }
 
@@ -1166,11 +1358,29 @@ fn gig_on(program: &fs::File, home: &Path, args: &[&str]) -> Command {
     cmd
 }
 
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+enum End {
+    Quit,
+    Signal(libc::c_int),
+}
+
 // The test plays the terminal on a pty: it answers OSC 11 with
 // `background` (`None`: DA1 only, as a terminal without OSC 11 does), then
 // sends `q` once a frame is drawn.
 #[cfg(unix)]
 fn dashboard_on_a_terminal(args: &[&str], background: Option<&str>) -> (String, bool) {
+    let (out, asked, status) = dashboard_until(args, background, End::Quit);
+    assert!(status.success(), "{status}");
+    (out, asked)
+}
+
+#[cfg(unix)]
+fn dashboard_until(
+    args: &[&str],
+    background: Option<&str>,
+    end: End,
+) -> (String, bool, std::process::ExitStatus) {
     use std::io::{Read, Write};
     use std::os::fd::AsRawFd;
     use std::time::{Duration, Instant};
@@ -1211,16 +1421,52 @@ fn dashboard_on_a_terminal(args: &[&str], background: Option<&str>) -> (String, 
             quit_at = Some(Instant::now() + Duration::from_millis(500));
         }
         if quit_at.is_some_and(|t| Instant::now() >= t) {
-            terminal.write_all(b"q").unwrap();
+            match end {
+                End::Quit => terminal.write_all(b"q").unwrap(),
+                // SAFETY: kill only reads its two integer arguments.
+                End::Signal(sig) => unsafe {
+                    libc::kill(child.id() as libc::pid_t, sig);
+                },
+            }
             quit_at = Some(Instant::now() + Duration::from_secs(60));
         }
         if child.try_wait().unwrap().is_some() {
             break;
         }
     }
+    // What the dashboard wrote on its way out.
+    let mut fd = libc::pollfd {
+        fd: terminal.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one pollfd, pointing at a live local.
+    while unsafe { libc::poll(&mut fd, 1, 100) } > 0 {
+        match terminal.read(&mut buf) {
+            Ok(n) if n > 0 => out.extend_from_slice(&buf[..n]),
+            _ => break,
+        }
+    }
     let status = child.wait().unwrap();
-    assert!(status.success(), "{status}");
-    (String::from_utf8_lossy(&out).into_owned(), asked)
+    (String::from_utf8_lossy(&out).into_owned(), asked, status)
+}
+
+// A kill (shutdown, pkill) must not leave the shell on the alternate
+// screen with mouse reporting on.
+#[cfg(unix)]
+#[test]
+fn a_terminating_signal_gives_the_terminal_back() {
+    for sig in [libc::SIGTERM, libc::SIGHUP] {
+        let (out, _, status) = dashboard_until(&["--theme", "auto"], None, End::Signal(sig));
+        assert_eq!(status.code(), Some(128 + sig), "{status}");
+        let drawn = out.rfind("48;2;").expect("a frame was drawn");
+        let tail = &out[drawn..];
+        assert!(
+            tail.contains("\x1b[?1049l"),
+            "left the alternate screen: {tail:?}"
+        );
+        assert!(tail.contains("\x1b[?1000l"), "mouse off: {tail:?}");
+    }
 }
 
 // README, Dashboard: the dashboard asks the terminal for its background at
@@ -1598,6 +1844,77 @@ fn printed(env: &Env, args: &[&str], cols: u16, vars: &[(&str, &str)]) -> String
 }
 
 #[cfg(unix)]
+#[test]
+fn a_terminal_of_no_width_prints_at_a_default_width() {
+    let env = Env::new();
+    env.ok(&[
+        "new",
+        "zero",
+        "--title",
+        "Zero",
+        "--price",
+        "800",
+        "--no-scaffold",
+    ]);
+    let out = strip_sgr(&printed(&env, &["show", "zero"], 0, &[("NO_COLOR", "1")]));
+    assert!(out.contains("no packages"), "{out}");
+    assert!(
+        !out.lines().any(|l| l.trim().is_empty() && !l.is_empty()),
+        "{out:?}"
+    );
+}
+
+// Result lines wrap at spaces to the terminal and hang under their text.
+#[cfg(unix)]
+#[test]
+fn long_warnings_wrap_to_the_terminal() {
+    let env = Env::new();
+    let new = [
+        "new",
+        "wrap",
+        "--title",
+        "Wrap",
+        "--price",
+        "800",
+        "--no-scaffold",
+    ];
+    let out = strip_sgr(&printed(&env, &new, 80, &[("NO_COLOR", "1")]));
+    assert!(out.contains("cut ratio not given"), "{out}");
+    {
+        use gig_core::config::Paths;
+        use gig_core::models::OrderStatus;
+        use gig_core::repo::orders as repo_orders;
+        let paths = Paths::under_root(env.root.path());
+        let conn = gig_core::db::open(&paths.db_file).unwrap();
+        let id = repo_orders::resolve(&conn, "wrap").unwrap().id;
+        repo_orders::set_status(&conn, id, OrderStatus::Paid).unwrap();
+        repo_orders::set_text(&conn, id, "paid_at", Some("2026-12-01")).unwrap();
+        repo_orders::set_text(&conn, id, "platform", Some("xianyu")).unwrap();
+    }
+    let out = strip_sgr(&printed(
+        &env,
+        &["archive", "--order", "wrap"],
+        80,
+        &[("NO_COLOR", "1")],
+    ));
+    assert!(out.contains("payout not recorded"), "{out}");
+    for row in out
+        .lines()
+        .filter(|r| r.contains("warning:") || r.starts_with("  "))
+    {
+        assert!(gig_tui::text::width(row) <= 80, "{row:?}\n{out}");
+    }
+    let rows: Vec<&str> = out
+        .lines()
+        .skip_while(|r| !r.starts_with("● warning"))
+        .collect();
+    assert!(
+        rows.len() >= 2 && rows[1].starts_with("  paid --received"),
+        "{out}"
+    );
+}
+
+#[cfg(unix)]
 fn strip_sgr(s: &str) -> String {
     let mut out = String::new();
     let mut chars = s.chars();
@@ -1637,7 +1954,7 @@ const PRINTED: [(&str, &[&str]); 8] = [
 #[cfg(unix)]
 #[test]
 fn printed_views_fit_the_terminal_in_the_dashboard_look() {
-    let env = Env::new();
+    let env = Env::fixed("gig-cli-shots");
     printed_fixture(&env);
     let width = gig_tui::text::width;
     for (name, args) in PRINTED {

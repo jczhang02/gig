@@ -5,7 +5,7 @@
 // Nothing here floats over the body; the body gets what the dock leaves.
 
 use crate::app::UiState;
-use crate::mouse::Target;
+use crate::mouse::{Pane, Target};
 use crate::text;
 use crate::ui::RenderCx;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -80,6 +80,8 @@ pub struct ResultLine {
     pub text: String,
     // Drawn after the text as a link (underlined accent).
     pub link: Option<String>,
+    // When it goes; set by `shown` when the event loop first sees it, so
+    // building one reads no clock.
     pub until: Option<Instant>,
 }
 
@@ -89,7 +91,14 @@ impl ResultLine {
             kind,
             text: text.into(),
             link: None,
-            until: Instant::now().checked_add(RESULT_TTL),
+            until: None,
+        }
+    }
+
+    // The 8 s start at `now`, the first time the line is shown.
+    pub fn shown(&mut self, now: Instant) {
+        if self.until.is_none() {
+            self.until = now.checked_add(RESULT_TTL);
         }
     }
 
@@ -167,17 +176,21 @@ pub fn next_spinner_frame(since: Instant, now: Instant) -> Instant {
 
 pub fn layout(area: Rect, state: &UiState) -> Dock {
     let activity = activity_rows(state);
-    // The header row and the blank row under it are never given up.
-    let room = area.height.saturating_sub(2 + activity + 1);
+    // The header row and the blank row under it are never given up, nor is
+    // one body row: the selected order a dialog or the menu is about stays
+    // on screen, and the dock gives way (TUI-DESIGN 9).
+    let room = area.height.saturating_sub(2 + activity + 1 + 1);
     let middle = match (&state.dialog, &state.form, state.focus) {
-        (Some(d), _, _) => crate::dialog::height(d).min(room),
+        (Some(d), _, _) => crate::dialog::height(d, area.width).min(room),
         (None, Some(f), _) => crate::form::height(f, area.width).min(room),
         (None, None, _) if state.picker.is_some() => state
             .picker
             .as_ref()
             .map_or(0, crate::picker::height)
             .min(room),
-        (None, None, Focus::Panel(Panel::Shortcuts)) => crate::help::panel_height(state).min(room),
+        (None, None, Focus::Panel(Panel::Shortcuts)) => {
+            crate::help::panel_height(state, area.width, room).min(room)
+        }
         (None, None, Focus::Input(InputMode::Command)) => {
             (INPUT_ROWS + menu_height(state)).min(room)
         }
@@ -264,6 +277,7 @@ pub fn render_menu(frame: &mut Frame, area: Rect, cx: &RenderCx) {
     let highlighted = state.menu_row.min(items.len() - 1);
     let window = menu_window(items.len(), highlighted);
     let (above, below) = (window.start, items.len() - window.end);
+    state.hits.pane(area, Pane::Menu);
     let mut y = area.y;
     for i in window {
         if y >= area.bottom() {
@@ -312,6 +326,17 @@ pub fn render_menu(frame: &mut Frame, area: Rect, cx: &RenderCx) {
         }
         let row = Rect::new(x, y, width, 1);
         frame.render_widget(Paragraph::new(Line::from(spans)), row);
+        // As in dialogs and the picker: the highlight still shows where
+        // colour does not (NO_COLOR), and a whole-name match is bold too.
+        if chosen && area.width > 2 {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    "\u{276f}",
+                    t.accent().add_modifier(Modifier::BOLD),
+                )),
+                Rect::new(area.x + 1, y, 1, 1),
+            );
+        }
         state.hits.add(
             Rect::new(area.x, y, area.width, 1),
             Target::Command(item.cmd.name),
@@ -540,24 +565,27 @@ fn status_view(state: &UiState) -> (&'static str, &'static str) {
     (state.view.name(), "tab to switch")
 }
 
+// The unit an age is told in, by its seconds: what `ago` prints and when
+// `next_status_change` wakes come from this one table.
+fn age_unit(secs: u64) -> (u64, &'static str) {
+    match secs {
+        0..60 => (1, "s"),
+        60..3600 => (60, "m"),
+        _ => (3600, "h"),
+    }
+}
+
 pub fn ago(age: Duration) -> String {
     let s = age.as_secs();
-    match s {
-        0..60 => format!("{s}s ago"),
-        60..3600 => format!("{}m ago", s / 60),
-        _ => format!("{}h ago", s / 3600),
-    }
+    let (unit, suffix) = age_unit(s);
+    format!("{}{suffix} ago", s / unit)
 }
 
 // The instant the `refreshed ... ago` text changes next, so the loop can
 // wake for it and no sooner.
 pub fn next_status_change(refreshed: Instant, now: Instant) -> Instant {
     let age = now.saturating_duration_since(refreshed).as_secs();
-    let unit = match age {
-        0..60 => 1,
-        60..3600 => 60,
-        _ => 3600,
-    };
+    let (unit, _) = age_unit(age);
     let next = (age / unit + 1) * unit;
     refreshed
         .checked_add(Duration::from_secs(next))
@@ -650,13 +678,18 @@ pub fn render_status(frame: &mut Frame, area: Rect, cx: &RenderCx) {
     let last = build(steps[steps.len() - 1]);
     let (left, right) = steps.into_iter().map(build).find(fits).unwrap_or(last);
     let row = Rect::new(area.x + TEXT_X, area.y, width as u16, 1);
-    // `?` and the view indicator work as the keys they name.
+    // `?` and the view indicator work as the keys they name, but rest
+    // while a dialog, a form or the picker is open: that key would go to
+    // it, typing `?` into a field or moving a form's focus.
+    let open = state.dialog.is_some() || state.form.is_some() || state.picker.is_some();
     let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
     let q_w = left.spans.iter().take(2).map(Span::width).sum::<usize>() as u16;
-    state.hits.add(
-        Rect::new(row.x, row.y, q_w.min(row.width), 1),
-        Target::Key(key(KeyCode::Char('?'))),
-    );
+    if !open {
+        state.hits.add(
+            Rect::new(row.x, row.y, q_w.min(row.width), 1),
+            Target::Key(key(KeyCode::Char('?'))),
+        );
+    }
     let view_x = left
         .spans
         .iter()
@@ -664,7 +697,7 @@ pub fn render_status(frame: &mut Frame, area: Rect, cx: &RenderCx) {
         .map(Span::width)
         .sum::<usize>() as u16;
     let view_w = (left.width() as u16).saturating_sub(view_x);
-    if view_x < row.width && state.settings.is_none() && !state.detail_open {
+    if !open && view_x < row.width && state.settings.is_none() && !state.detail_open {
         state.hits.add(
             Rect::new(row.x + view_x, row.y, view_w.min(row.width - view_x), 1),
             Target::Key(key(KeyCode::Tab)),

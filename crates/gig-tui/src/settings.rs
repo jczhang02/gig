@@ -133,10 +133,8 @@ pub fn one_line(msg: &str) -> String {
     }
 }
 
-/// `~/...` for paths under `$HOME`.
-pub fn display_path(path: &Path) -> String {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
+pub fn display_path(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|h| path.strip_prefix(h).ok()) {
         Some(rest) if !rest.as_os_str().is_empty() => format!("~/{}", rest.display()),
         _ => path.display().to_string(),
     }
@@ -145,8 +143,13 @@ pub fn display_path(path: &Path) -> String {
 impl Settings {
     /// The overlay over `file` (the file's config, or why it failed) and
     /// `running` (the dashboard's effective config).
-    pub fn new(file: gig_core::Result<Config>, running: &Config, path: &Path) -> Self {
-        let shown = display_path(path);
+    pub fn new(
+        file: gig_core::Result<Config>,
+        running: &Config,
+        path: &Path,
+        home: Option<&Path>,
+    ) -> Self {
+        let shown = display_path(path, home);
         let n = schema::ENTRIES.len();
         let mut s = Self {
             cursor: 0,
@@ -761,7 +764,7 @@ mod tests {
 
     fn open() -> Settings {
         let cfg = Config::default();
-        Settings::new(Ok(cfg.clone()), &cfg, Path::new("/x/config.toml"))
+        Settings::new(Ok(cfg.clone()), &cfg, Path::new("/x/config.toml"), None)
     }
 
     #[test]
@@ -770,7 +773,7 @@ mod tests {
         let mut running = file.clone();
         running.tui.icons = false;
         running.tui.theme = "nord".into();
-        let s = Settings::new(Ok(file), &running, Path::new("/x/config.toml"));
+        let s = Settings::new(Ok(file), &running, Path::new("/x/config.toml"), None);
         let i = |k| Settings::index(k).unwrap();
         assert_eq!(s.values[i("tui.theme")], "auto");
         assert_eq!(s.values[i("tui.theme_dark")], "gig-dark");
