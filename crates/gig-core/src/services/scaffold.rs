@@ -1,5 +1,3 @@
-//! Day-zero project files, rendered from the templates directory.
-
 use super::git;
 use crate::config::Config;
 use crate::models::Order;
@@ -12,8 +10,8 @@ pub struct Scaffolded {
     pub warnings: Vec<String>,
 }
 
-/// Draft notes are embedded under a `##` heading in JOB.md: drop the notes' own
-/// title line and push every other heading one level down.
+// Draft notes are embedded under a `##` heading in JOB.md: drop the notes'
+// own title line and push every other heading one level down.
 pub fn demote_notes(notes: &str) -> String {
     let mut out = Vec::new();
     for (i, line) in notes.lines().enumerate() {
@@ -29,8 +27,8 @@ pub fn demote_notes(notes: &str) -> String {
     out.join("\n").trim().to_string()
 }
 
-/// `cut_ratio_stated` is false when the order took the configured default,
-/// so QUOTE.md marks the ratio "(to fill)" instead of stating it as JC's.
+// `cut_ratio_stated` is false when the order took the configured default,
+// so QUOTE.md marks the ratio "(to fill)" instead of stating it as JC's.
 pub fn template_context(
     order: &Order,
     draft_notes: Option<&str>,
@@ -57,7 +55,7 @@ pub fn template_context(
     })
 }
 
-/// Create the project directory and its files. Refuses if `dev_path` exists.
+// Refuses an existing `dev_path`, so a project is never written over.
 pub fn create(
     config: &Config,
     order: &Order,
@@ -143,7 +141,6 @@ pub fn create(
     Ok(Scaffolded { created, warnings })
 }
 
-/// Files that should exist in an adopted project.
 pub fn adoption_warnings(dev_path: &Path) -> Vec<String> {
     let mut w = Vec::new();
     for f in [".gig/JOB.md", ".gig/QUOTE.md"] {

@@ -57,7 +57,6 @@ pub struct NewPackage<'a> {
     pub created_at: &'a str,
 }
 
-/// Insert or replace the row for (order_id, package_id).
 pub fn upsert(conn: &Connection, n: &NewPackage<'_>) -> Result<Package> {
     conn.execute(
         "INSERT INTO packages (order_id, package_id, kind, dir, manifest_path, zip_path, zip_sha256, file_count, status, checked_at, sent_at, channel, uploader, remote_url, short_url, expires_at, created_at, updated_at)
@@ -125,7 +124,6 @@ pub fn delete(conn: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Point a row at a moved project directory.
 pub fn set_paths(
     conn: &Connection,
     id: i64,

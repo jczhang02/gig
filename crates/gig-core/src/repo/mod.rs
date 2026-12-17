@@ -1,4 +1,4 @@
-//! SQL for each table. No business rules here; services own those.
+// No business rules here; services own those.
 
 pub mod artifacts;
 pub mod drafts;

@@ -1,5 +1,3 @@
-//! Package commands: build, check, upload, sent, ls.
-
 use crate::context;
 use crate::delivery::{self, UploadOpts, Uploader, UploaderName};
 use crate::models::{Channel, Order, OrderStatus, Package, PackageKind, PackageStatus};
@@ -149,16 +147,14 @@ pub fn list(ctx: &Ctx, key: Option<&str>) -> Result<Vec<Package>> {
 #[derive(Debug, Serialize)]
 pub struct DropResult {
     pub package_id: String,
-    /// The database row; None when only files were left on disk.
+    // None when only files were left on disk (SPEC, `gig package drop`).
     pub package: Option<Package>,
-    /// What was removed, or on a dry run what would be: the row, then the
-    /// package directory, manifest and zip that exist.
     pub removed: Vec<String>,
     pub dry_run: bool,
 }
 
-/// Remove a package that was never sent: its row and its files under
-/// `delivery/`. A sent package is refused.
+// Meant for an abandoned candidate that stays listed as `unsent`; a sent
+// package is part of the order's delivery record and is refused.
 pub fn drop_package(
     ctx: &Ctx,
     key: Option<&str>,
@@ -231,11 +227,8 @@ pub struct SendResult {
     pub url: Option<String>,
     pub short_url: Option<String>,
     pub expires_at: Option<String>,
-    /// The uploader used, or the one a dry run would use; left out when
-    /// there is none (`sent`, or a dry run with no uploader set).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uploader: Option<String>,
-    /// The Pan Share extraction code, when the uploader returned one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pwd: Option<String>,
     pub size: u64,
@@ -247,7 +240,8 @@ pub struct SendResult {
     pub not_recorded: Option<String>,
 }
 
-/// Re-validate and confirm the zip is the one that was checked.
+// Only the zip that `package check` passed may go out, and its files may
+// have changed since.
 fn ready_to_send(
     ctx: &Ctx,
     order: &Order,
@@ -319,8 +313,8 @@ fn after_send(
     }
 }
 
-/// Everything `upload` checks before touching the network. Lets the CLI fail on
-/// a stale check before it even builds an uploader.
+// The CLI calls this before it builds an uploader, so a stale check fails
+// before any credential lookup or network call.
 pub fn preflight(ctx: &Ctx, key: Option<&str>, package_id: &str) -> Result<()> {
     let order = context::resolve_key_or_cwd(&ctx.conn, key)?;
     ready_to_send(ctx, &order, package_id).map(|_| ())
@@ -330,9 +324,7 @@ pub fn object_key(order: &Order, package_id: &str, stamp: &str) -> String {
     format!("{}/{package_id}/{stamp}/{package_id}.zip", order.slug)
 }
 
-/// The file an upload through `uploader_name` sends. A Folder Copy of a
-/// preview whose files are exactly one `.pdf` copies that PDF from the
-/// package directory; every other upload sends the zip.
+// A one-PDF preview goes as the PDF itself (CONTEXT.md, Folder Copy).
 fn upload_source(checked: &validate::Checked, uploader_name: &str) -> PathBuf {
     if delivery::is_folder_uploader(uploader_name) && checked.kind == PackageKind::Preview {
         if let [only] = checked.files.as_slice() {

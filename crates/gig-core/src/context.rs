@@ -1,5 +1,3 @@
-//! Resolve the current order from the working directory.
-
 use crate::models::Order;
 use crate::repo::orders;
 use crate::{Error, Result};
@@ -11,8 +9,8 @@ pub fn canonical(p: impl AsRef<Path>) -> Result<PathBuf> {
     std::fs::canonicalize(p).map_err(|e| Error::PathUnavailable(p.to_path_buf(), e))
 }
 
-/// True iff `haystack` is `needle` or a descendant of it. Both must be canonical.
-/// Component-wise, so "foo" is not a prefix of "foo-bar".
+// Both must be canonical. Compares components, so "foo" is no prefix of
+// "foo-bar".
 pub fn is_within(haystack: &Path, needle: &Path) -> bool {
     let mut h = haystack.components();
     let mut n = needle.components();
@@ -25,7 +23,7 @@ pub fn is_within(haystack: &Path, needle: &Path) -> bool {
     }
 }
 
-/// The order whose dev_path or archive_path contains `cwd` (longest match wins).
+// Longest match wins: an order's directory may sit inside another's.
 pub fn resolve_for(conn: &Connection, cwd: &Path) -> Result<Option<Order>> {
     let mut best: Option<(i64, usize)> = None;
     for (id, dev, arch) in orders::paths(conn)? {
@@ -46,7 +44,6 @@ pub fn resolve_for(conn: &Connection, cwd: &Path) -> Result<Option<Order>> {
     }
 }
 
-/// `key` given -> resolve it; else the order for the current directory.
 pub fn resolve_key_or_cwd(conn: &Connection, key: Option<&str>) -> Result<Order> {
     if let Some(k) = key {
         return orders::resolve(conn, k);

@@ -1,7 +1,3 @@
-//! Running an uploader's CLI as a subprocess (baidupcs-go): finding the
-//! binary, spawning it, waiting with an optional timeout, and redacting
-//! token-like values from what it printed.
-
 use std::ffi::OsString;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -9,14 +5,12 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-/// True when `bin` names an executable file: a path as given, or a bare
-/// name found on PATH (what running it would find).
+// Same lookup as spawning it, so a dry run refuses exactly the binaries a
+// real call could not start.
 pub fn bin_resolves(bin: &str) -> bool {
     find_bin(bin, std::env::var_os("PATH")).is_some()
 }
 
-/// The executable `bin` names: a path with a separator as given, a bare
-/// name in the first directory of `path` that holds it.
 pub(crate) fn find_bin(bin: &str, path: Option<OsString>) -> Option<PathBuf> {
     if bin.is_empty() {
         return None;
@@ -45,7 +39,6 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
-/// Why a call did not give a usable reply. Messages are redacted.
 pub(crate) enum CallError {
     NotFound,
     NotExecutable,
@@ -64,7 +57,7 @@ impl CallError {
     }
 }
 
-/// What a finished call printed, unredacted.
+// Unredacted: callers pass what reaches a message through `redact`.
 pub(crate) struct Output {
     pub status: ExitStatus,
     pub stdout: String,
@@ -72,13 +65,11 @@ pub(crate) struct Output {
 }
 
 impl Output {
-    /// stdout, then stderr, as one text.
     pub(crate) fn text(&self) -> String {
         format!("{}\n{}", self.stdout, self.stderr)
     }
 }
 
-/// Start `bin args` with stdin closed and stdout and stderr piped.
 pub(crate) fn spawn(bin: &str, args: &[&str]) -> Result<Child, CallError> {
     Command::new(bin)
         .args(args)
@@ -93,8 +84,6 @@ pub(crate) fn spawn(bin: &str, args: &[&str]) -> Result<Child, CallError> {
         })
 }
 
-/// Run `bin args` to the end (or until `timeout`, then kill it) and collect
-/// what it printed.
 pub(crate) fn run(
     bin: &str,
     args: &[&str],
@@ -111,7 +100,8 @@ pub(crate) fn run(
     })
 }
 
-/// Read `pipe` to the end on its own thread.
+// A thread per pipe: a child that fills one pipe while the caller blocks
+// on the other would never exit.
 pub(crate) fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> JoinHandle<String> {
     thread::spawn(move || {
         let mut buf = Vec::new();
@@ -122,7 +112,6 @@ pub(crate) fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> JoinHandle<Str
     })
 }
 
-/// Wait for `child`; with a timeout, kill it when the timeout passes.
 pub(crate) fn wait(child: &mut Child, timeout: Option<Duration>) -> Result<ExitStatus, CallError> {
     let io_err = |e: io::Error| CallError::Failed(format!("waiting for it failed: {e}"));
     let Some(timeout) = timeout else {
@@ -142,9 +131,7 @@ pub(crate) fn wait(child: &mut Child, timeout: Option<Duration>) -> Result<ExitS
     }
 }
 
-/// Blank token-like values: a key matching
-/// `(access_token|refresh_token|authorization|bduss|stoken)` (any case), then
-/// `[=":\s]+`, then the value up to whitespace or one of `&,"<>`.
+// Error lines end up in error messages, and baidupcs-go can echo its tokens.
 pub(crate) fn redact(text: &str) -> String {
     const KEYS: [&str; 5] = [
         "access_token",

@@ -1,5 +1,3 @@
-//! `<id>.manifest.toml`: the explicit allowlist.
-
 use crate::models::PackageKind;
 use crate::package::rules;
 use crate::{Error, Result};
@@ -31,8 +29,8 @@ impl Manifest {
         std::fs::write(path, text).map_err(|e| Error::PathUnavailable(path.to_path_buf(), e))
     }
 
-    /// Structural checks independent of the filesystem. Returns naming waivers as
-    /// (path, prefix) pairs for the warnings list.
+    // Returns naming waivers as (path, prefix) pairs: the caller lists them as
+    // warnings so a waiver stays visible.
     pub fn validate(&self, expected_id: &str) -> Result<Vec<(String, String)>> {
         if self.version != 1 {
             return Err(Error::UnsafePackage(format!(

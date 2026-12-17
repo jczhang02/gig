@@ -1,5 +1,3 @@
-//! Move v1 secrets out of config.toml into secrets.toml and rewrite config in v2 layout.
-
 use crate::config::{edit, Config, Paths};
 use crate::services::require_yes;
 use crate::{secrets, Error, Result};

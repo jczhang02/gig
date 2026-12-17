@@ -1,4 +1,4 @@
-//! Timestamps and dates. Storage format: RFC 3339 UTC for instants, YYYY-MM-DD for dates.
+// Storage format: RFC 3339 UTC for instants, YYYY-MM-DD for dates.
 
 use crate::{Error, Result};
 use jiff::tz::TimeZone;
@@ -100,7 +100,8 @@ pub fn today() -> String {
     Zone::local().today()
 }
 
-/// A compact UTC stamp for object keys: 20260929T101500Z.
+// Object keys and file names carry it (20260929T101500Z): it sorts by time
+// and holds no `:`.
 pub fn now_compact() -> String {
     let n = OffsetDateTime::now_utc();
     format!(
@@ -129,7 +130,6 @@ pub fn date_plus_days(date: &str, days: i64) -> Result<String> {
     Ok(d.format(DATE).expect("date formatting cannot fail"))
 }
 
-/// The date part of an RFC 3339 instant.
 pub fn date_of(instant: &str) -> Result<String> {
     Ok(parse_rfc3339(instant)?
         .date()
@@ -137,20 +137,18 @@ pub fn date_of(instant: &str) -> Result<String> {
         .expect("date formatting cannot fail"))
 }
 
-/// Whole days from `earlier` to `later` (both RFC 3339). Negative when reversed.
 pub fn days_between(earlier: &str, later: &str) -> Result<i64> {
     let a = parse_rfc3339(earlier)?;
     let b = parse_rfc3339(later)?;
     Ok((b - a).whole_days())
 }
 
-/// Whole days from a date to today.
 pub fn days_since_date(date: &str) -> Result<i64> {
     let d = parse_date(date)?;
     Ok((parse_date(&today())? - d).whole_days())
 }
 
-/// v1 stored instants as epoch seconds (INTEGER), numeric strings, or RFC 3339 text.
+// v1 stored instants as epoch seconds (INTEGER), numeric strings, or RFC 3339 text.
 pub fn legacy_to_rfc3339(value: &LegacyStamp) -> Result<String> {
     let dt = match value {
         LegacyStamp::Int(secs) => OffsetDateTime::from_unix_timestamp(*secs)

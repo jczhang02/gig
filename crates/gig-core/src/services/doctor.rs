@@ -1,5 +1,3 @@
-//! Consistency checks over paths, packages, project files, config and secrets.
-
 use crate::config::Delivery;
 use crate::delivery::{self, BaidupcsUploader, UploaderName};
 use crate::models::{OrderStatus, PackageStatus};
@@ -14,11 +12,11 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Serialize)]
 pub struct Report {
     pub problems: Vec<Problem>,
-    /// Not wrong yet, but worth a look (e.g. a live legacy order without
-    /// `.gig/JOB.md`).
+    // Not wrong yet, but worth a look (a live legacy order without
+    // `.gig/JOB.md`, say).
     pub warnings: Vec<Problem>,
     pub fixed: Vec<String>,
-    /// Orders migrated from v1 that are closed and have no directory on disk; expected, not checked.
+    // Expected for closed v1 orders, so listed apart and not checked.
     pub legacy_closed_without_dir: Vec<String>,
 }
 
@@ -250,8 +248,8 @@ pub fn run(ctx: &Ctx, fix: bool) -> Result<Report> {
     })
 }
 
-/// The message of `e` alone: the scope already says what failed, and
-/// "upload failed: ..." would misread a doctor check.
+// The scope already says what failed, and "upload failed: ..." would
+// misread a doctor check.
 fn message(e: Error) -> String {
     match e {
         Error::Upload(m) | Error::Config(m) | Error::Secrets(m) => m,
@@ -259,15 +257,14 @@ fn message(e: Error) -> String {
     }
 }
 
-/// baidupcs-go owns its login: ask `who` and report, never fix. The STOKEN
-/// cannot be checked without reading credentials, so it is not.
+// baidupcs-go owns its login: ask `who` and report, never fix. The STOKEN
+// cannot be checked without reading credentials, so it is not.
 fn check_baidupcs(delivery: &Delivery, problems: &mut Vec<Problem>) {
     if let Err(e) = BaidupcsUploader::new(delivery).who() {
         problem(problems, "baidupcs", message(e));
     }
 }
 
-/// The directory an archived order lives in now, if it exists.
 fn moved_root<'a>(order: &crate::models::Order, root: Option<&'a str>) -> Option<&'a Path> {
     (order.status == OrderStatus::Archived)
         .then_some(root)
@@ -276,7 +273,7 @@ fn moved_root<'a>(order: &crate::models::Order, root: Option<&'a str>) -> Option
         .filter(|p| p.is_dir())
 }
 
-/// v1 stored some package paths relative to the project directory.
+// v1 stored some package paths relative to the project directory.
 pub fn resolve_relative(path: &str, root: Option<&str>) -> PathBuf {
     let p = PathBuf::from(path);
     if p.is_absolute() {

@@ -1,13 +1,12 @@
-//! Progress for uploads the services run: the service functions build their
-//! own `UploadOpts`, so a progress callback rides in on a decorating
-//! `Uploader` instead of a new argument. The TUI and the CLI both use it.
+// The service functions build their own `UploadOpts`, so a progress
+// callback rides in on a decorating `Uploader` instead of a new argument.
+// The TUI and the CLI both use it.
 
 use super::{Progress, UploadOpts, UploadResult, Uploader};
 use crate::Result;
 use std::path::Path;
 use std::sync::Arc;
 
-/// Puts a progress callback into the options the service builds.
 pub struct WithProgress<'a> {
     inner: &'a dyn Uploader,
     progress: Progress,
@@ -39,8 +38,6 @@ mod tests {
     use std::path::Path;
     use std::sync::{Arc, Mutex};
 
-    /// Reports `(1, 2)` and `(2, 2)` through whatever callback it gets and
-    /// records the object key it was asked for.
     #[derive(Default)]
     struct Reporting {
         key: Mutex<Option<String>>,

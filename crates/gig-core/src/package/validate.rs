@@ -1,5 +1,3 @@
-//! The package check: filesystem layout, manifest, directory contents, zip contents.
-
 use crate::models::PackageKind;
 use crate::package::manifest::Manifest;
 use crate::package::{rules, Layout};
@@ -20,7 +18,7 @@ pub struct Checked {
     pub warnings: Vec<String>,
 }
 
-/// Run every rule. Nothing is written.
+// Writes nothing: only `package check` and `build` record a result (SPEC 5).
 pub fn check(dev_path: &Path, package_id: &str) -> Result<Checked> {
     rules::validate_package_id(package_id)?;
     let layout = Layout::new(dev_path, package_id);
@@ -166,8 +164,8 @@ fn regular_file(p: &Path, label: &str) -> Result<()> {
     Ok(())
 }
 
-/// Collect every entry under `dir` as a forward-slash path relative to `root`.
-/// Fails on the first symlink, special file or hidden entry.
+// Fails on the first symlink, special file or hidden entry: none of them
+// may reach a client.
 pub(crate) fn walk(root: &Path, dir: &Path, out: &mut BTreeSet<String>) -> Result<()> {
     let mut entries: Vec<_> = fs::read_dir(dir)
         .map_err(|e| Error::PathUnavailable(dir.to_path_buf(), e))?
@@ -260,11 +258,9 @@ fn check_zip(zip_path: &Path, files: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Longest chain of zips inside zips that is opened.
+// Bounds the work a zip of zips can demand.
 const MAX_ZIP_DEPTH: usize = 3;
 
-/// Apply the hard rules to the entries of a zip inside the package. Paths
-/// are reported as `outer.zip!/inner/path`; zips inside it are opened too.
 fn check_inner_zip(label: &str, bytes: Vec<u8>, depth: usize) -> Result<()> {
     if depth > MAX_ZIP_DEPTH {
         return Err(Error::UnsafePackage(format!(

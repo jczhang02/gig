@@ -1,10 +1,6 @@
-//! The `baidupcs` uploader: drives the `baidupcs-go` CLI as a subprocess,
-//! uploads the file, checks its remote size, shares it and returns a Pan
-//! Share link with the extraction code embedded. baidupcs-go owns its own
-//! login (BDUSS + STOKEN); gig never reads Baidu credentials.
-//!
-//! baidupcs-go's exit codes are not reliable (it exits 0 on several
-//! failures), so every step is judged by its text output.
+// baidupcs-go owns its login (BDUSS + STOKEN), so gig never reads Baidu
+// credentials. Its exit codes are unreliable (it exits 0 on several
+// failures), so every step is judged by its text output (SPEC, `baidupcs`).
 
 #[cfg(all(unix, any(test, feature = "test-util")))]
 pub mod fake;
@@ -19,26 +15,21 @@ use std::process::ExitStatus;
 use std::time::Duration;
 use time::OffsetDateTime;
 
-/// The uploader name (`delivery.uploader = "baidupcs"`) and result provider.
 pub const NAME: &str = "baidupcs";
 
-/// Timeout for `who`, `mkdir`, `meta` and `share`. `upload` has none.
+// `upload` runs untimed: a large file takes as long as the connection needs.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// What to tell JC when baidupcs-go is not logged in, or lacks the STOKEN.
 pub const LOGIN_HINT: &str = "run `! baidupcs-go login -bduss=<BDUSS> -stoken=<STOKEN>`";
 
 const DAY_SECONDS: u32 = 86_400;
 
-/// The share period for `ttl_seconds`: whole days rounded up, at least 1.
-/// Never 0, which baidupcs-go takes as permanent.
+// Never 0, which baidupcs-go takes as a permanent share.
 pub fn share_period_days(ttl_seconds: u32) -> u32 {
     ttl_seconds.div_ceil(DAY_SECONDS).max(1)
 }
 
-/// A size as baidupcs-go prints it (`27.50MB`, `512B`, `50.000000MB`): a
-/// non-negative number and one of B, KB, MB, GB, TB, base 1024, rounded to
-/// whole bytes.
+// baidupcs-go prints sizes as `27.50MB`, `512B` or `50.000000MB`, base 1024.
 pub fn parse_size(text: &str) -> Option<u64> {
     const UNITS: [(&str, f64); 5] = [
         ("TB", 1_099_511_627_776.0),
@@ -57,23 +48,19 @@ pub fn parse_size(text: &str) -> Option<u64> {
     Some((value * scale).round() as u64)
 }
 
-/// `(sent, total)` from an upload progress line,
-/// `[1] ↑ <sent>/<total> <rate> in <time> ...`.
+// The progress line reads `[1] ↑ <sent>/<total> <rate> in <time> ...`.
 fn parse_progress(line: &str) -> Option<(u64, u64)> {
     let (_, rest) = line.split_once("↑ ")?;
     let (sent, total) = rest.split_whitespace().next()?.split_once('/')?;
     Some((parse_size(sent)?, parse_size(total)?))
 }
 
-/// The config error for a baidupcs-go binary that does not resolve.
 pub(crate) fn not_found(bin: &str) -> Error {
     Error::Config(format!(
         "baidupcs-go binary {bin:?} not found; install baidupcs-go or set delivery.baidupcs.bin"
     ))
 }
 
-/// Uploads through `baidupcs-go` into `<remote_root>/<dir part of the
-/// object key>/<local basename>` and shares the file.
 pub struct BaidupcsUploader {
     bin: String,
     remote_root: String,
@@ -91,17 +78,14 @@ impl BaidupcsUploader {
         }
     }
 
-    /// Override the 60 s timeout of `who`, `mkdir`, `meta` and `share`.
     #[cfg(test)]
     fn with_call_timeout(mut self, timeout: Duration) -> Self {
         self.call_timeout = timeout;
         self
     }
 
-    /// Check that baidupcs-go is logged in: `who` must name an account
-    /// (`gig doctor` and the first step of an upload). A binary that does
-    /// not resolve is a config error, no account a secrets error with the
-    /// login hint. The STOKEN is not checked.
+    // `who` cannot show the STOKEN, so a login without one passes here and
+    // fails only at `upload`, which `send` maps to the same login hint.
     pub(crate) fn who(&self) -> Result<()> {
         let out = subprocess::run(&self.bin, &["who"], Some(self.call_timeout))
             .map_err(|e| self.call_error(e, "who"))?;
@@ -114,9 +98,9 @@ impl BaidupcsUploader {
         }
     }
 
-    /// Where `local` goes: `<remote_root>/<dir part of the object key>`,
-    /// keeping the local basename (the key's last component for packages
-    /// and artifacts).
+    // `upload <local> <dir>` keeps the local basename, so only the key's
+    // directory part is used; for packages and artifacts the basename is the
+    // key's last component anyway.
     fn remote(&self, local: &Path, opts: &UploadOpts) -> Result<Remote> {
         let base = local
             .file_name()
@@ -139,7 +123,8 @@ impl BaidupcsUploader {
         Ok(Remote { dir, file })
     }
 
-    /// Create `dir` (with its parents); one that exists is fine.
+    // An existing directory comes back as a failure text (已存在, 31061);
+    // that one is fine.
     fn mkdir(&self, dir: &str) -> Result<()> {
         let what = format!("mkdir {dir}");
         let out = subprocess::run(&self.bin, &["mkdir", dir], Some(self.call_timeout))
@@ -156,8 +141,6 @@ impl BaidupcsUploader {
         )))
     }
 
-    /// Upload `local` into `remote.dir` with no timeout, reporting progress
-    /// as baidupcs-go prints it.
     fn send(&self, local: &Path, remote: &Remote, opts: &UploadOpts) -> Result<()> {
         let local_arg = local.to_string_lossy();
         let mut child = subprocess::spawn(&self.bin, &["upload", &local_arg, &remote.dir])
@@ -194,7 +177,6 @@ impl BaidupcsUploader {
         )))
     }
 
-    /// Check that the remote file has `size` bytes.
     fn check_size(&self, file: &str, size: u64) -> Result<()> {
         let out = subprocess::run(&self.bin, &["meta", file], Some(self.call_timeout))
             .map_err(|e| self.call_error(e, &format!("meta {file}")))?;
@@ -210,7 +192,6 @@ impl BaidupcsUploader {
         }
     }
 
-    /// Share `file` for `days`.
     fn share(&self, file: &str, days: u32) -> Result<Share> {
         let period = days.to_string();
         let out = subprocess::run(
@@ -227,8 +208,7 @@ impl BaidupcsUploader {
         })
     }
 
-    /// The whole sequence; the share id is kept for the live test's
-    /// cleanup.
+    // Returns the Share too so the live test can cancel it.
     fn run(&self, local: &Path, opts: &UploadOpts) -> Result<(UploadResult, Share)> {
         let file_size = std::fs::metadata(local)
             .map_err(|e| Error::PathUnavailable(local.to_path_buf(), e))?
@@ -253,8 +233,6 @@ impl BaidupcsUploader {
         Ok((result, share))
     }
 
-    /// A call that gave no output to judge, as the error the uploader
-    /// returns.
     fn call_error(&self, e: CallError, what: &str) -> Error {
         match e {
             CallError::NotFound => not_found(&self.bin),
@@ -277,26 +255,24 @@ impl Uploader for BaidupcsUploader {
     }
 }
 
-/// The line baidupcs-go prints when the file is stored.
+// Success needs this line: baidupcs-go also exits 0 when it skips a file
+// that exists (已存在, 跳过).
 const UPLOADED: &str = "上传文件成功, 保存到网盘路径:";
 
-/// Where an upload goes on the netdisk: the directory and the file in it.
 struct Remote {
     dir: String,
     file: String,
 }
 
-/// What `share set` replied.
 #[derive(Debug, PartialEq, Eq)]
 struct Share {
     id: String,
-    /// The full link, with `?pwd=<code>`.
     url: String,
     pwd: String,
 }
 
-/// The share in `shareID: <id>, 链接: <url>`, when the url is a
-/// `https://pan.baidu.com/` link that carries `pwd=<code>`.
+// A Pan Share has the extraction code embedded (CONTEXT.md), so a reply
+// without a `https://pan.baidu.com/` link carrying `pwd=<code>` gives none.
 fn parse_share(text: &str) -> Option<Share> {
     text.lines().find_map(|line| {
         let (_, rest) = line.split_once("shareID:")?;
@@ -315,7 +291,7 @@ fn parse_share(text: &str) -> Option<Share> {
     })
 }
 
-/// The byte count in `meta`'s `文件大小 <bytes>, <size>MB` line.
+// `meta` prints `文件大小 <bytes>, <size>MB`; only the byte count is exact.
 fn meta_size(text: &str) -> Option<u64> {
     text.split("文件大小").skip(1).find_map(|rest| {
         let rest = rest.trim_start();
@@ -327,9 +303,7 @@ fn meta_size(text: &str) -> Option<u64> {
     })
 }
 
-/// Read `pipe` to the end, calling `f` with each line as it arrives. Lines
-/// end at `\r` or `\n` (progress is redrawn with `\r`); blank lines are
-/// skipped.
+// Split on `\r` too: baidupcs-go redraws its progress line with `\r`.
 fn for_each_line(mut pipe: impl Read, mut f: impl FnMut(&str)) {
     let mut emit = |bytes: &[u8]| {
         let line = String::from_utf8_lossy(bytes);
@@ -359,15 +333,14 @@ fn for_each_line(mut pipe: impl Read, mut f: impl FnMut(&str)) {
     emit(&pending);
 }
 
-/// The last line of `text` that says something: not blank, not progress,
-/// not the closing `上传结束` summary.
+// The closing `上传结束` summary and progress lines follow the line that
+// names the failure.
 fn last_line(text: &str) -> Option<&str> {
     text.lines()
         .map(str::trim)
         .rfind(|l| !l.is_empty() && !l.starts_with("上传结束") && parse_progress(l).is_none())
 }
 
-/// The exit status in words.
 fn exit_text(status: ExitStatus) -> String {
     match status.code() {
         Some(c) => format!("exit status {c}"),
@@ -375,16 +348,15 @@ fn exit_text(status: ExitStatus) -> String {
     }
 }
 
-/// What went wrong, for a message: the last line of `text`, redacted, or
-/// the exit status.
+// Redacted: a baidupcs-go error line can echo the BDUSS or STOKEN.
 fn detail(status: ExitStatus, text: &str) -> String {
     last_line(text)
         .map(redact)
         .unwrap_or_else(|| exit_text(status))
 }
 
-/// True when `who` names an account: `当前帐号 uid: <uid>` with a uid
-/// other than 0 (what baidupcs-go prints when no account is active).
+// baidupcs-go prints `当前帐号 uid: 0` when logged out, so the label alone
+// does not show a login (ADR 0002).
 fn has_account(who: &str) -> bool {
     who.split("当前帐号 uid:").skip(1).any(|rest| {
         let uid: String = rest
@@ -464,11 +436,10 @@ mod tests {
         }
     }
 
-    /// Uploads one small synthetic file to `<remote_root>/_live/<stamp>/`
-    /// on the real account, checks it and shares it for one day, then
-    /// cancels the share and deletes that directory (to the netdisk recycle
-    /// bin). Run with
-    /// `GIG_LIVE_BAIDUPCS=1 cargo test -p gig-core live_baidupcs -- --ignored`.
+    // Talks to the real account: uploads one synthetic file under
+    // `<remote_root>/_live/<stamp>/`, then cancels the share and moves that
+    // directory to the netdisk recycle bin. Run with
+    // `GIG_LIVE_BAIDUPCS=1 cargo test -p gig-core live_baidupcs -- --ignored`.
     #[test]
     #[ignore = "uses the real baidupcs-go account; set GIG_LIVE_BAIDUPCS=1"]
     fn live_baidupcs_uploads_shares_and_cleans_up() {
@@ -546,14 +517,13 @@ mod tests {
             uploader: BaidupcsUploader,
         }
 
-        /// Default delivery settings that run `fake`.
         fn delivery(fake: &FakeBaidupcs) -> Delivery {
             let mut delivery = Delivery::default();
             delivery.baidupcs.bin = fake.bin().to_string_lossy().into_owned();
             delivery
         }
 
-        /// A fake bin and a local `p-1.zip` of [`fake::SIZE`] bytes (sparse).
+        // Sparse, so the 50 MiB the fake's `meta` reports costs no disk writes.
         fn setup() -> Setup {
             let dir = tempfile::tempdir().unwrap();
             let fake = FakeBaidupcs::install(dir.path()).unwrap();
@@ -578,11 +548,10 @@ mod tests {
             }
         }
 
-        /// Progress reports collected by an [`UploadOpts`] callback.
         type Seen = Arc<Mutex<Vec<(u64, u64)>>>;
 
-        /// Options for `key` whose callback records each report and, after
-        /// the third, creates `gate` (see [`FakeBaidupcs::hold_upload`]).
+        // The third report opens `gate`, which `hold_upload` waits on before the
+        // success line: only a reader that streams progress gets there.
         fn opts_with_progress(key: &str, gate: PathBuf) -> (UploadOpts, Seen) {
             let seen = Seen::default();
             let sink = seen.clone();
@@ -643,8 +612,6 @@ mod tests {
             );
         }
 
-        /// The error of an upload of `a/p-1.zip` after `subcommand` was set
-        /// to reply `reply`, and the subcommands called.
         fn failure(subcommand: &str, reply: Reply) -> (Error, Vec<String>) {
             let s = setup();
             s.fake.reply(subcommand, reply).unwrap();

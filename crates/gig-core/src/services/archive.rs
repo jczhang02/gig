@@ -1,5 +1,3 @@
-//! Archive: preview the dirty state, then move (or purge) the project directory.
-
 use crate::context;
 use crate::models::{Order, OrderStatus, PackageStatus};
 use crate::repo::{orders as repo_orders, packages, scorecards};
@@ -15,12 +13,10 @@ pub struct ArchiveOptions {
     pub before_warranty_end: bool,
     pub no_scorecard: bool,
     pub purge: bool,
-    /// List every dirty and large file instead of the first [`LIST_LIMIT`].
     pub full: bool,
 }
 
-/// Dirty and large files listed in a report unless `full` asks for all;
-/// the totals always count everything.
+// Keeps the report readable; the totals still count everything.
 pub const LIST_LIMIT: usize = 10;
 
 #[derive(Debug, Serialize)]
@@ -30,17 +26,15 @@ pub struct ArchiveReport {
     pub source: Option<String>,
     pub destination: Option<String>,
     pub purge: bool,
-    /// `git status --porcelain` lines, the first [`LIST_LIMIT`] unless `full`.
     pub git_dirty: Vec<String>,
     pub git_dirty_total: usize,
-    /// Files of 50 MB and up, largest first, the first [`LIST_LIMIT`] unless `full`.
     pub large_files: Vec<LargeFile>,
     pub large_files_total: usize,
     pub large_files_bytes: u64,
     pub unsent_packages: Vec<String>,
     pub missing_scorecard: bool,
     pub blockers: Vec<String>,
-    /// Worth knowing, never a reason to refuse (e.g. the platform payout is open).
+    // Never a reason to refuse (an open platform payout, say).
     pub warnings: Vec<String>,
 }
 
@@ -211,14 +205,15 @@ pub fn archive(ctx: &Ctx, key: Option<&str>, opts: &ArchiveOptions) -> Result<Ar
     Ok(report(order, false))
 }
 
-/// `path` with its leading `from` replaced by `to`; `None` if it is not under `from`
-/// (a relative v1 path, or a path outside the project).
+// None for a path not under `from`: v1 stored some relative paths, and a
+// path may point outside the project.
 pub(crate) fn rebase(path: &str, from: &Path, to: &Path) -> Option<String> {
     let rest = Path::new(path).strip_prefix(from).ok()?;
     Some(to.join(rest).to_string_lossy().into_owned())
 }
 
-/// Move a file or directory; copy and remove when `src` and `dst` are on different devices.
+// rename fails across devices (EXDEV), and the archive root may be on
+// another disk.
 pub(super) fn move_path(src: &Path, dst: &Path) -> Result<()> {
     match std::fs::rename(src, dst) {
         Ok(()) => Ok(()),
@@ -313,8 +308,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// An order with a package row as `gig package build` records it: absolute paths
-    /// under the project directory. Returns the order, ready to archive.
+    // Absolute paths under the project directory, as `gig package build`
+    // records them.
     pub(crate) fn order_with_package(ctx: &Ctx, slug: &str) -> Order {
         let o = make(ctx, slug);
         orders::start(ctx, Some(slug)).unwrap();

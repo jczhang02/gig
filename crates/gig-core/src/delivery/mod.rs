@@ -1,8 +1,3 @@
-//! Uploader trait, short links, and the backends: S3 (ported from v1;
-//! credentials arrive through `secrets::ResolvedS3`), baidupcs (the
-//! baidupcs-go Baidu Netdisk CLI as a subprocess), and folder (a copy into
-//! a directory such as a VM shared folder).
-
 pub mod baidupcs;
 pub mod folder;
 pub mod progress;
@@ -26,22 +21,18 @@ use std::sync::Arc;
 use std::time::Duration;
 use time::OffsetDateTime;
 
-/// Upload progress callback: `(bytes sent, total bytes)`.
 pub type Progress = Arc<dyn Fn(u64, u64) + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct UploadOpts {
-    /// Backend object key; the local basename when None.
     pub object_key: Option<String>,
-    /// Called by the uploader as bytes go out: S3 after each multipart part,
-    /// or once when a single PUT has finished; baidupcs at each progress
-    /// line of baidupcs-go and at the end. The CLI and the TUI pass one for
-    /// every real upload.
+    // Reports come at each backend's own pace (S3 per multipart part, or once
+    // after a single PUT; baidupcs per progress line), so a reader must not
+    // expect even steps.
     pub progress: Option<Progress>,
 }
 
 impl UploadOpts {
-    /// Report progress when a callback is set.
     pub fn report(&self, sent: u64, total: u64) {
         if let Some(p) = &self.progress {
             p(sent, total);
@@ -61,13 +52,12 @@ impl fmt::Debug for UploadOpts {
 #[derive(Debug, Clone)]
 pub struct UploadResult {
     pub url: String,
-    /// The shortened link, when a short linker ran.
     pub short_url: Option<String>,
-    /// Unix seconds.
+    // Unix seconds.
     pub expires_at: Option<i64>,
     pub provider: String,
     pub file_size: u64,
-    /// The extraction code of a Pan Share, also embedded in `url`.
+    // Also embedded in `url`.
     pub pwd: Option<String>,
 }
 
@@ -176,17 +166,12 @@ impl ShortLinker for HttpShortLinker {
     }
 }
 
-/// The configured default uploader (`delivery.uploader`); see
-/// [`uploader_by_name`].
 pub fn configured_uploader(config: &Config, paths: &Paths) -> Result<Box<dyn Uploader>> {
     uploader_by_name(config, paths, &config.delivery.uploader)
 }
 
-/// An uploader's name. Its text form (`baidupcs`, `s3:<name>` for a
-/// `[delivery.s3.<name>]` table, or `folder:<name>` for a
-/// `[delivery.folder.<name>]` table) is what `delivery.uploader` and
-/// `--uploader` hold. The database column is text, so rows written by
-/// earlier uploaders (`bdpan`) stay readable.
+// Stored as its text form (`baidupcs`, `s3:<name>`, `folder:<name>`) in a
+// text column, so rows written by earlier uploaders (`bdpan`) stay readable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UploaderName {
     Baidupcs,
@@ -195,7 +180,6 @@ pub enum UploaderName {
 }
 
 impl UploaderName {
-    /// Read the text form. Anything else, also "", is a config error.
     pub fn parse(name: &str) -> Result<Self> {
         if name == baidupcs::NAME {
             return Ok(Self::Baidupcs);
@@ -214,7 +198,6 @@ impl UploaderName {
         }))
     }
 
-    /// The channel an upload through this uploader records.
     pub fn channel(&self) -> Channel {
         match self {
             Self::Baidupcs => Channel::Pan,
@@ -241,10 +224,7 @@ impl fmt::Display for UploaderName {
     }
 }
 
-/// Check that `name` is an uploader the config can build, without building
-/// it or running anything: an `s3:<name>` also needs its
-/// `[delivery.s3.<name>]` table, a `folder:<name>` its
-/// `[delivery.folder.<name>]` table. Anything else is a config error.
+// Builds and runs nothing, so a dry run can call it.
 pub fn check_uploader_name(config: &Config, name: &str) -> Result<UploaderName> {
     let parsed = UploaderName::parse(name)?;
     match &parsed {
@@ -259,21 +239,17 @@ pub fn check_uploader_name(config: &Config, name: &str) -> Result<UploaderName> 
     Ok(parsed)
 }
 
-/// Stands in for the uploader of a dry run (`yes = false`), which checks
-/// everything an upload would check and uploads nothing. Its
-/// [`name`](Uploader::name) is the uploader a real run would use, or ""
-/// when none is set ([`DryRunUploader::default`]).
+// Keeps the name a real run would use, so a dry run's output names the
+// uploader; "" when none is set.
 #[derive(Debug, Default)]
 pub struct DryRunUploader {
     name: String,
 }
 
 impl DryRunUploader {
-    /// The dry run of an upload through `name` (`--uploader`, else
-    /// `delivery.uploader`), checked as a real run checks it
-    /// ([`check_uploader_name`]); "" names no uploader. A baidupcs-go
-    /// binary that does not resolve, or a folder whose path is not a
-    /// directory, is the same config error a real run gives.
+    // A dry run refuses with the config error a real run would give: a
+    // baidupcs-go binary that does not resolve, a folder path that is no
+    // directory.
     pub fn new(config: &Config, name: &str) -> Result<Self> {
         if name.is_empty() {
             return Ok(Self::default());
@@ -302,17 +278,14 @@ impl Uploader for DryRunUploader {
     }
 }
 
-/// The name of `uploader` for command output: None for a dry run that
-/// names no uploader.
 pub(crate) fn output_name(uploader: &dyn Uploader) -> Option<String> {
     Some(uploader.name())
         .filter(|n| !n.is_empty())
         .map(str::to_string)
 }
 
-/// Build the uploader called `name` (see [`check_uploader_name`]). Only S3
-/// is wrapped with the short linker (when short links are enabled); a Pan
-/// Share and a Folder Copy are never shortened.
+// Only S3 gets the short linker: a Pan Share and a Folder Copy are never
+// wrapped in a Short Link (CONTEXT.md).
 pub fn uploader_by_name(config: &Config, paths: &Paths, name: &str) -> Result<Box<dyn Uploader>> {
     let s3_name = match check_uploader_name(config, name)? {
         UploaderName::Baidupcs => return Ok(Box::new(BaidupcsUploader::new(&config.delivery))),
@@ -335,16 +308,13 @@ pub fn uploader_by_name(config: &Config, paths: &Paths, name: &str) -> Result<Bo
     }
 }
 
-/// The uploaders an upload can switch between (the TUI's `Tab`), in that
-/// order: `baidupcs` when `delivery.uploader` names it,
-/// `[delivery.baidupcs]` changes its defaults, or its binary resolves; then
-/// `s3:<name>` for each `[delivery.s3.<name>]` table, then `folder:<name>`
-/// for each `[delivery.folder.<name>]` table.
+// baidupcs has no table of its own, so it is offered only when the config
+// names it or changes `[delivery.baidupcs]`, or its binary resolves. The
+// TUI's Tab cycles in this order.
 pub fn uploader_choices(delivery: &Delivery) -> Vec<UploaderName> {
     uploader_choices_with(delivery, subprocess::bin_resolves)
 }
 
-/// [`uploader_choices`] with the binary lookup passed in.
 fn uploader_choices_with(
     delivery: &Delivery,
     resolves: impl Fn(&str) -> bool,

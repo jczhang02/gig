@@ -1,6 +1,5 @@
-//! S3-compatible uploader (AWS S3, Alibaba OSS, R2, MinIO) via the AWS SDK.
-//! Ported from v1: PutObject below 100 MB, multipart above, presigned GET with
-//! a Content-Disposition attachment header so the download keeps its filename.
+// The presigned GET carries a Content-Disposition attachment header so the
+// download keeps its file name.
 
 use super::{validate_https_or_allowed_http_url, UploadOpts, UploadResult, Uploader};
 use crate::secrets::ResolvedS3;

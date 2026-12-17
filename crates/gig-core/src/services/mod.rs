@@ -1,4 +1,5 @@
-//! Business rules. Every CLI command maps to one function here.
+// Every CLI command maps to one function here, and the dashboard calls the
+// same functions, so both follow one set of rules.
 
 pub mod archive;
 pub mod artifacts;
@@ -14,7 +15,6 @@ use crate::config::{Config, Paths};
 use crate::{db, Error, Field, Result};
 use rusqlite::Connection;
 
-/// Everything a service call needs.
 pub struct Ctx {
     pub paths: Paths,
     pub config: Config,
@@ -34,7 +34,8 @@ impl Ctx {
         })
     }
 
-    /// Paths and config only, no database (migrate, split-secrets, config commands).
+    // migrate, split-secrets and the config commands open no database: migrate
+    // runs before the v2 database exists.
     pub fn without_db() -> Result<(Paths, Config)> {
         let paths = Paths::from_env()?;
         paths.ensure_dirs()?;
@@ -63,7 +64,7 @@ impl Ctx {
     }
 }
 
-/// Slugs name directories and object keys: lowercase ASCII, digits, '-', '_', '.'.
+// Slugs name directories and object keys, so they stay plain lowercase ASCII.
 pub fn validate_slug(slug: &str) -> Result<()> {
     let ok = !slug.is_empty()
         && slug.len() <= 64
@@ -85,7 +86,7 @@ pub fn validate_slug(slug: &str) -> Result<()> {
     }
 }
 
-/// Commands that change the world outside the database need `--yes`.
+// Commands that change the world outside the database need `--yes`.
 pub fn require_yes(yes: bool, what: &str) -> Result<()> {
     if yes {
         Ok(())
@@ -94,11 +95,10 @@ pub fn require_yes(yes: bool, what: &str) -> Result<()> {
     }
 }
 
-/// `git` that finds its repository from the directory it works in (scaffold
-/// and archive run it). A git hook exports `GIT_DIR` and `GIT_INDEX_FILE`
-/// (the pre-commit hook runs the tests, and gig may run from a hook);
-/// inherited, they would point `git init`, `git checkout` and `git status`
-/// at the repository that runs the hook.
+// A git hook exports `GIT_DIR` and `GIT_INDEX_FILE` (the pre-commit hook
+// runs the tests, and gig may run from a hook); inherited, they would point
+// `git init`, `git checkout` and `git status` at the repository that runs
+// the hook instead of the one under the working directory.
 fn git() -> std::process::Command {
     let mut cmd = std::process::Command::new("git");
     for var in [

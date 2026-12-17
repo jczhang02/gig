@@ -1,4 +1,5 @@
-//! Pre-order drafts: a notes file in a hidden directory, and a row that outlives it.
+// A draft's row outlives its notes directory: promote and drop remove the
+// directory and keep a snapshot of NOTES.md in the row.
 
 use crate::models::{Draft, DraftStatus, ProjectType};
 use crate::repo::drafts as repo;
@@ -80,7 +81,6 @@ pub fn open_draft(ctx: &Ctx, slug: &str) -> Result<Draft> {
     Ok(d)
 }
 
-/// The notes text on disk, if the directory still exists.
 pub fn read_notes(draft: &Draft) -> Option<String> {
     std::fs::read_to_string(PathBuf::from(&draft.notes_dir).join("NOTES.md")).ok()
 }
@@ -127,16 +127,16 @@ pub fn drop(ctx: &Ctx, slug: &str, reason: &str, yes: bool) -> Result<DropPrevie
     })
 }
 
-/// Where a draft's samples land in the project.
 pub const SAMPLES_DIR: &str = "references/draft";
 
-/// What `promote` will move: every draft entry except NOTES.md, as (source, destination).
+// NOTES.md stays out: the row keeps a snapshot of it and JOB.md embeds it.
 pub struct Promotion {
     moves: Vec<(PathBuf, PathBuf)>,
 }
 
-/// Plan the move of the draft's samples into `<project>/references/draft/`. A name that
-/// already exists there is an error, so call this before anything is created or moved.
+// Call this before anything is created or moved: a name that already
+// exists in `references/draft/` stops the promotion while nothing is half
+// done.
 pub fn plan_promotion(draft: &Draft, project_dir: &Path) -> Result<Promotion> {
     let dir = PathBuf::from(&draft.notes_dir);
     let target = project_dir.join(SAMPLES_DIR);
@@ -163,8 +163,6 @@ pub fn plan_promotion(draft: &Draft, project_dir: &Path) -> Result<Promotion> {
     Ok(Promotion { moves })
 }
 
-/// Called by `orders::new --from-draft`: snapshot notes, move the samples into the project,
-/// remove the directory, mark promoted. Returns the files that now live in the project.
 pub fn promote(
     ctx: &Ctx,
     draft: &Draft,

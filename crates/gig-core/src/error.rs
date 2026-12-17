@@ -1,5 +1,3 @@
-//! One error type for the crate, with a stable machine-readable code.
-
 use std::io;
 use std::path::PathBuf;
 
@@ -116,7 +114,8 @@ fn toml_summary(e: &toml::de::Error) -> String {
 }
 
 impl Error {
-    /// Stable code printed in the JSON envelope. Keep in sync with docs/v2/SPEC.md.
+    // Agents match on this code in the JSON envelope: keep it stable and in
+    // sync with docs/v2/SPEC.md.
     pub fn code(&self) -> &'static str {
         match self {
             Error::NotFound(_) => "not_found",

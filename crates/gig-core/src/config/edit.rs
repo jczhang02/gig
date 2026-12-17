@@ -1,13 +1,10 @@
-//! In-place edits of config.toml through `toml_edit`: only the changed keys
-//! are touched, so comments, key order and formatting survive. Writes are
-//! atomic (temp file in the same directory, then rename).
+// toml_edit, so JC's comments, key order and formatting survive an edit.
 
 use crate::{Error, Result};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, Table};
 
-/// The file as a document; an absent file is an empty one.
 pub(crate) fn read_doc(path: &Path) -> Result<(String, DocumentMut)> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
@@ -39,7 +36,6 @@ fn new_child(parent_inline: bool) -> Item {
     }
 }
 
-/// The table-like child `part` of `item`, created when missing.
 fn child<'a>(item: &'a mut Item, part: &str, key: &str) -> Result<&'a mut Item> {
     let inline = item.is_inline_table();
     let t = item
@@ -55,8 +51,7 @@ fn child<'a>(item: &'a mut Item, part: &str, key: &str) -> Result<&'a mut Item> 
     Ok(c)
 }
 
-/// Set `value` at `parent[name]`, keeping the old value's decoration (spacing
-/// and trailing comment). Returns false when the value is already equal.
+// The old value's spacing and trailing comment carry over to the new one.
 fn set_leaf(parent: &mut Item, name: &str, value: &toml::Value, key: &str) -> Result<bool> {
     let t = parent
         .as_table_like_mut()
@@ -90,7 +85,6 @@ fn same_value(old: &toml_edit::Value, want: &toml::Value) -> bool {
         .is_some_and(|v| &v == want)
 }
 
-/// Set one dotted key, creating tables along the way.
 pub(crate) fn set_key(doc: &mut DocumentMut, key: &str, value: &toml::Value) -> Result<()> {
     let parts: Vec<&str> = key.split('.').collect();
     if parts.iter().any(|p| p.is_empty()) {
@@ -108,7 +102,6 @@ pub(crate) fn set_key(doc: &mut DocumentMut, key: &str, value: &toml::Value) -> 
     set_leaf(cur, last, value, key).map(|_| ())
 }
 
-/// Make `item` hold exactly `want`, touching only what differs.
 pub(crate) fn merge(item: &mut Item, want: &toml::Table, key: &str) -> Result<()> {
     let stale: Vec<String> = item
         .as_table_like()
@@ -159,11 +152,10 @@ pub(crate) fn merge(item: &mut Item, want: &toml::Table, key: &str) -> Result<()
     Ok(())
 }
 
-/// Replace `path` with `text` atomically. A symlinked config is followed so
-/// the link itself survives; an existing file keeps its permissions. A file
-/// its owner made read-only is refused, as a plain write would be, rather
-/// than replaced by the rename; every error names the config file, never
-/// the temporary one beside it.
+// Follows a symlinked config so the link survives, and keeps an existing
+// file's permissions. A read-only file is refused, as a plain write would
+// be, though the rename could replace it. Errors name the config file JC
+// knows, never the temporary file beside it.
 pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<()> {
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let denied = |e: std::io::Error| Error::PathUnavailable(path.to_path_buf(), e);

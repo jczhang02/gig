@@ -1,9 +1,8 @@
-//! Client packages: the allowlist manifest, the path rules, the zip, and the check.
-//!
-//! Layout (fixed):
-//!   <dev_path>/delivery/<id>/                 client files only
-//!   <dev_path>/delivery/<id>.manifest.toml    allowlist, outside the zip
-//!   <dev_path>/delivery/<id>.zip              entries == manifest.files
+// The layout is fixed; the manifest is the allowlist and stays outside the
+// zip:
+//   <dev_path>/delivery/<id>/                 client files only
+//   <dev_path>/delivery/<id>.manifest.toml    allowlist, outside the zip
+//   <dev_path>/delivery/<id>.zip              entries == manifest.files
 
 pub mod build;
 pub mod manifest;

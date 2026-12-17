@@ -1,5 +1,5 @@
-//! v1 -> v2 migration. Reads the old database read-only, maps every row per
-//! docs/v2/SPEC.md section 6, and writes a fresh v2 database.
+// Maps every row per docs/v2/SPEC.md section 6 into a fresh v2 database; the
+// v1 database is opened read-only, so a failed run leaves it as it was.
 
 use crate::clock::{self, LegacyStamp};
 use crate::models::{Channel, DraftStatus, OrderStatus, PackageKind, PackageStatus, ProjectType};
@@ -15,12 +15,12 @@ pub struct Options {
     pub from: PathBuf,
     pub to: PathBuf,
     pub dry_run: bool,
-    /// (old prefix, new prefix) rewrites applied to dev_path / archive_path.
+    // (old prefix, new prefix), applied to dev_path and archive_path.
     pub fix_paths: Vec<(String, String)>,
     pub warranty_days: i64,
 }
 
-/// (old_minor, new_minor, reason, created_at)
+// (old_minor, new_minor, reason, created_at)
 pub type PriceEntry = (Option<i64>, Option<i64>, Option<String>, String);
 
 #[derive(Debug, Serialize)]
@@ -715,7 +715,7 @@ pub fn run(opts: &Options) -> Result<Report> {
 mod tests {
     use super::*;
 
-    /// A v1 database with the real v1 schema and synthetic rows covering every mapping.
+    // The real v1 schema, with synthetic rows covering every mapping.
     fn v1_fixture(dir: &Path) -> PathBuf {
         let p = dir.join("gig.db");
         let c = Connection::open(&p).unwrap();

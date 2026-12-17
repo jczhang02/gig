@@ -1,4 +1,4 @@
-//! Secrets: environment first, then `secrets.toml` (0600). Never config.toml.
+// The environment wins over secrets.toml (0600); config.toml refuses secrets.
 
 use crate::config::{Config, Paths, S3};
 use crate::delivery::UploaderName;
@@ -27,7 +27,6 @@ pub struct ShortLinkSecrets {
     pub token: String,
 }
 
-/// Everything the S3 uploader needs, assembled at the call site.
 #[derive(Debug, Clone)]
 pub struct ResolvedS3 {
     pub name: String,
@@ -91,7 +90,6 @@ fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
-/// Resolve the configured S3 uploader with its credentials.
 pub fn resolve_s3(config: &Config, paths: &Paths) -> Result<ResolvedS3> {
     let name = config.s3_uploader_name().ok_or_else(|| {
         Error::Config("delivery.uploader is not set to an s3:<name> target".into())
@@ -99,8 +97,6 @@ pub fn resolve_s3(config: &Config, paths: &Paths) -> Result<ResolvedS3> {
     resolve_s3_named(config, paths, name)
 }
 
-/// Resolve the S3 uploader `s3:<name>` with its credentials, whatever the
-/// configured default is.
 pub fn resolve_s3_named(config: &Config, paths: &Paths, name: &str) -> Result<ResolvedS3> {
     let s3 = config.s3_table(name)?;
     let file = load_file(&paths.secrets_file)?;
@@ -140,7 +136,6 @@ pub fn resolve_s3_named(config: &Config, paths: &Paths, name: &str) -> Result<Re
     })
 }
 
-/// The short-link bearer token, when short links are enabled.
 pub fn resolve_short_link_token(config: &Config, paths: &Paths) -> Result<Option<String>> {
     if !config.delivery.short_link.enabled {
         return Ok(None);
@@ -158,7 +153,7 @@ pub fn resolve_short_link_token(config: &Config, paths: &Paths) -> Result<Option
     )))
 }
 
-/// Which secrets are available, without revealing them (for `gig doctor`).
+// `gig doctor` prints these, so they name what is missing, never a value.
 pub fn availability(config: &Config, paths: &Paths) -> Vec<String> {
     let mut problems = Vec::new();
     if config.s3_uploader_name().is_some() {
@@ -182,7 +177,7 @@ pub fn availability(config: &Config, paths: &Paths) -> Vec<String> {
     problems
 }
 
-/// Write secrets.toml with mode 0600.
+// 0600 because load_file refuses a file that group or others can read.
 pub fn write_file(path: &Path, text: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)

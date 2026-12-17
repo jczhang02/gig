@@ -1,4 +1,5 @@
-//! Row types and enums. Everything here serializes straight into the JSON envelope.
+// Everything here serializes straight into the JSON envelope, so renaming a
+// field changes the CLI's output.
 
 use crate::clock::Zone;
 use crate::money::format_minor;
@@ -103,7 +104,7 @@ pub struct Order {
     pub status: OrderStatus,
     pub currency: String,
     pub price_minor: Option<i64>,
-    /// Decimal string of `price_minor`, for readers.
+    // `price_minor` as a decimal string, for readers of the JSON.
     pub price: Option<String>,
     pub cut_ratio: f64,
     pub dev_path: Option<String>,
@@ -114,7 +115,7 @@ pub struct Order {
     pub started_at: Option<String>,
     pub delivered_at: Option<String>,
     pub paid_at: Option<String>,
-    /// Date the platform paid JC out; `paid_at` is the client's confirmation.
+    // The date the platform paid JC out; `paid_at` is the client's confirmation.
     pub received_at: Option<String>,
     pub warranty_until: Option<String>,
     pub archived_at: Option<String>,
@@ -129,8 +130,7 @@ impl Order {
         self
     }
 
-    /// Confirmed by the client but not yet paid out by the platform. Orders
-    /// that were never paid (cancelled, then archived) are not waiting.
+    // Orders that were never paid (cancelled, then archived) are not waiting.
     pub fn awaiting_payout(&self) -> bool {
         matches!(self.status, OrderStatus::Paid | OrderStatus::Archived)
             && self.paid_at.is_some()
@@ -167,7 +167,7 @@ impl Order {
         zone.days_since(self.status_since(revised_at)?, today)
     }
 
-    /// What the skill should do next. Computed, never stored.
+    // Computed, never stored.
     pub fn next_action(&self, today: &str) -> String {
         match self.status {
             OrderStatus::Queued => "start".into(),
