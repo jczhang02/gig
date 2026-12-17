@@ -1,8 +1,5 @@
-//! Any JSON value as aligned text: objects become `label  value` rows,
-//! arrays of objects become tables (or blocks when a table would not fit),
-//! nested values become sections drawn as `└` trees. Nulls and empty
-//! collections are left out; a `*_minor` money field is left out when its
-//! display sibling exists (`price` beside `price_minor`).
+// Every command without a view of its own prints through here (ADR 0003),
+// so it takes any JSON value.
 
 use super::{
     at_spaces, cell, gap, heading, is_url, link, pairs, prose, status_chip, tree, words, Look, TREE,
@@ -31,6 +28,8 @@ fn shown(map: &Map<String, Value>, key: &str, v: &Value) -> bool {
         Value::Object(o) => o.is_empty(),
         _ => false,
     };
+    // A `*_minor` field beside its display sibling (`price_minor` beside
+    // `price`) is the same amount again.
     let shadowed = key
         .strip_suffix("_minor")
         .is_some_and(|base| map.contains_key(base));
@@ -139,8 +138,7 @@ fn array(items: &[Value], width: usize, look: &Look) -> Vec<Line<'static>> {
     lines
 }
 
-/// A table of the rows' scalar fields; `None` when it would be wider than
-/// `width`.
+// None when it would be wider than `width`: the caller prints blocks then.
 fn table(rows: &[&Map<String, Value>], width: usize, look: &Look) -> Option<Vec<Line<'static>>> {
     let mut cols: Vec<&String> = Vec::new();
     for row in rows {
@@ -206,7 +204,6 @@ fn table(rows: &[&Map<String, Value>], width: usize, look: &Look) -> Option<Vec<
     Some(lines)
 }
 
-/// `requirement_changes` -> `Requirement changes`.
 fn sentence(key: &str) -> String {
     let w = words(key);
     let mut chars = w.chars();

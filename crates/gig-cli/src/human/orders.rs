@@ -64,7 +64,6 @@ fn summary(g: Group, rows: &[&Value]) -> String {
     parts.join(&format!(" {DOT} "))
 }
 
-/// `gig ls`: one group per status, rows by days in status, longest first.
 pub fn orders(data: &Value, look: &Look) -> Vec<Line<'static>> {
     let t = &look.theme;
     let rows: Vec<&Value> = data
@@ -166,8 +165,6 @@ const DRAFT_GROUPS: [(&str, &str); 3] = [
     ("dropped", "Dropped"),
 ];
 
-/// `gig draft ls`: the Quote drafts group; `--all` adds Promoted and
-/// Dropped.
 pub fn drafts(data: &Value, look: &Look) -> Vec<Line<'static>> {
     let t = &look.theme;
     let Some(rows) = data.as_array().filter(|a| !a.is_empty()) else {

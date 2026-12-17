@@ -19,8 +19,6 @@ fn list<'a>(data: &'a Value, key: &str) -> Option<&'a Vec<Value>> {
         .filter(|a| !a.is_empty())
 }
 
-/// `gig show`: title, meta line, then one section per kind of record; the
-/// empty ones are named together last.
 pub fn show(data: &Value, look: &Look) -> Vec<Line<'static>> {
     let t = &look.theme;
     let empty = Value::Null;
@@ -478,7 +476,8 @@ fn artifact_rows(arts: &[Value], width: usize, look: &Look) -> Vec<Line<'static>
     lines
 }
 
-/// `gig package ls`: the Client packages section of `gig show`.
+// `gig package ls` prints the Client packages section of `gig show`, so a
+// package looks the same in both (TUI-DESIGN section 16).
 pub fn packages(data: &Value, look: &Look) -> Vec<Line<'static>> {
     let Some(pkgs) = data.as_array().filter(|a| !a.is_empty()) else {
         return vec![Line::from(Span::styled(

@@ -1,16 +1,13 @@
-//! Upload progress on stderr for `package upload --yes` and
-//! `artifact upload --yes`. stdout stays the one JSON document.
-//!
-//! The line, in both modes:
-//! `upload <sent> / <total> (<pct>%) <rate>/s ETA <eta>`, for example
-//! `upload 12.3 GiB / 32.7 GiB (37%) 18.2 MiB/s ETA 19m05s`. Agents read it,
-//! so its fields and their order stay fixed. A rate or ETA not known yet
-//! shows as `--`; a total of 0 counts as done (100%, ETA 0s).
-//!
-//! The rate is the average since the first report, so time the uploader
-//! spends before it sends (hashing, say) does not count. When the first
-//! report is the only one (an uploader that reports once at the end), the
-//! rate is the average since the renderer started.
+// Progress goes to stderr so stdout stays the one JSON document. Agents
+// read the line, so its fields and their order stay fixed (docs/v2/SPEC.md
+// section 5, Packages): `upload 12.3 GiB / 32.7 GiB (37%) 18.2 MiB/s ETA
+// 19m05s`, `--` for a rate or ETA not known yet, and a total of 0 counts as
+// done (100%, ETA 0s).
+//
+// The rate is the average since the first report, so time the uploader
+// spends before it sends (hashing, say) does not count. When the first
+// report is the only one (an uploader that reports once at the end), the
+// rate is the average since the renderer started.
 
 use gig_core::delivery::{Uploader, WithProgress};
 use gig_core::Result;
@@ -18,8 +15,6 @@ use std::io::{IsTerminal, Write};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Run `upload` with `uploader` reporting to stderr: [`Mode::Terminal`] when
-/// stderr is a terminal, else [`Mode::Plain`].
 pub fn to_stderr<T>(
     uploader: &dyn Uploader,
     upload: impl FnOnce(&dyn Uploader) -> Result<T>,
@@ -35,8 +30,8 @@ pub fn to_stderr<T>(
     with_progress(&Arc::new(Mutex::new(renderer)), uploader, upload)
 }
 
-/// Run `upload` with `uploader` reporting to `renderer`, then finish the
-/// renderer, whether the upload worked or not.
+// The renderer finishes after a failed upload too, so the terminal line ends
+// before the error prints.
 pub fn with_progress<T, W, C>(
     renderer: &Arc<Mutex<Renderer<W, C>>>,
     uploader: &dyn Uploader,
@@ -62,37 +57,32 @@ where
     result
 }
 
-/// How the progress goes out.
+// docs/v2/SPEC.md section 5 (Packages) sets when each mode writes a line.
+// Plain is for a pipe or file, where an agent reads the lines: no `\r`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    /// stderr is a terminal: one line redrawn after `\r`, at most 4 times a
-    /// second, the last report always drawn but 100% only once, a newline
-    /// at the end.
     Terminal,
-    /// stderr is a pipe or file (an agent runs gig): a line each time
-    /// another 10% is done or 60 s have passed since the last line (since
-    /// the start for the first), whichever comes first. No `\r`.
     Plain,
 }
 
-/// Turns `(sent, total)` reports into progress text on `out`. `clock` gives
-/// the time since the upload started. Write errors are ignored: progress
-/// must never fail an upload.
+// Write errors are ignored: progress must never fail an upload. `clock` is
+// a parameter so tests can move time by hand.
 pub struct Renderer<W, C> {
     out: W,
     clock: C,
     mode: Mode,
-    /// Time and bytes of the first report.
+    // The rate counts from here (time, bytes), so time spent before the
+    // first report is left out.
     first: Option<(Duration, u64)>,
-    /// When the last line was written (plain) or drawn (terminal).
     last_line_at: Option<Duration>,
-    /// Tenths done at the last plain line.
     last_tenth: u64,
-    /// Terminal: length of the line on screen, 0 before the first draw.
+    // A shorter redraw pads to this to blank what the longer line left; 0
+    // also means no newline is owed at finish.
     drawn_len: usize,
-    /// Terminal: the last report's line when it was not drawn.
+    // finish draws it, so the screen ends on the last report even when the
+    // rate limit skipped it.
     skipped: Option<String>,
-    /// Terminal: a 100% line is on screen; later 100% reports are not drawn.
+    // baidupcs reports 100% a second time when it shares the upload.
     done_drawn: bool,
 }
 
@@ -111,7 +101,6 @@ impl<W: Write, C: Fn() -> Duration> Renderer<W, C> {
         }
     }
 
-    /// One report from the uploader.
     pub fn report(&mut self, sent: u64, total: u64) {
         let now = (self.clock)();
         let first = *self.first.get_or_insert((now, sent));
@@ -147,8 +136,6 @@ impl<W: Write, C: Fn() -> Duration> Renderer<W, C> {
         }
     }
 
-    /// The upload is over (done or failed): the terminal line gets the last
-    /// report and a newline.
     pub fn finish(&mut self) {
         if let Some(line) = self.skipped.take() {
             self.draw(&line);
@@ -160,7 +147,6 @@ impl<W: Write, C: Fn() -> Duration> Renderer<W, C> {
         let _ = self.out.flush();
     }
 
-    /// Redraw the terminal line, blanking what a longer one left.
     fn draw(&mut self, line: &str) {
         let pad = self.drawn_len.saturating_sub(line.len());
         let _ = write!(self.out, "\r{line}{:pad$}", "");
@@ -174,7 +160,6 @@ impl<W: Write, C: Fn() -> Duration> Renderer<W, C> {
     }
 }
 
-/// Whole percent done; a total of 0 is done.
 fn percent(sent: u64, total: u64) -> u64 {
     if total == 0 {
         return 100;
@@ -182,8 +167,6 @@ fn percent(sent: u64, total: u64) -> u64 {
     (u128::from(sent.min(total)) * 100 / u128::from(total)) as u64
 }
 
-/// The progress line at `now` for the report `(sent, total)`, the first
-/// report being `first`.
 fn line(sent: u64, total: u64, now: Duration, first: (Duration, u64)) -> String {
     // The only report so far: measure from the start.
     let (since, base) = if first == (now, sent) {
@@ -213,7 +196,6 @@ fn line(sent: u64, total: u64, now: Duration, first: (Duration, u64)) -> String 
     )
 }
 
-/// `812 B`, `1.5 KiB`, `12.3 GiB`.
 pub(crate) fn human_size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
     if bytes < 1024 {
@@ -228,7 +210,6 @@ pub(crate) fn human_size(bytes: u64) -> String {
     format!("{v:.1} {}", UNITS[unit])
 }
 
-/// `45s`, `19m05s`, `2h03m09s`.
 fn human_duration(secs: u64) -> String {
     let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
     match (h, m) {
@@ -250,7 +231,6 @@ mod tests {
 
     const GIB: u64 = 1024 * 1024 * 1024;
 
-    /// A clock the test moves by hand, in milliseconds since the start.
     #[derive(Clone, Default)]
     struct FakeClock(Arc<AtomicU64>);
 
@@ -333,8 +313,6 @@ mod tests {
         assert_eq!(text(r), "upload 0 B / 0 B (100%) 0 B/s ETA 0s\n");
     }
 
-    /// Reports `parts` of three 40 MiB parts, the clock moving 100 ms per
-    /// part; fails when it stops before the third.
     struct ThreeParts {
         clock: FakeClock,
         parts: u64,

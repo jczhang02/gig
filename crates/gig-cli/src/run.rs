@@ -1,5 +1,3 @@
-//! Dispatch: one clap command -> one service call -> one JSON value.
-
 use crate::cli::*;
 use crate::progress;
 use clap::CommandFactory;
@@ -356,7 +354,6 @@ fn run_with_db(ctx: &Ctx, cmd: Command) -> Result<Output> {
     }
 }
 
-/// The uploader `--uploader` names, else the configured default.
 fn uploader_name<'a>(ctx: &'a Ctx, flag: Option<&'a str>) -> &'a str {
     flag.unwrap_or(&ctx.config.delivery.uploader)
 }

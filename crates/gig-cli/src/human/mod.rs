@@ -1,9 +1,6 @@
-//! The human view of a command's result: what `gig <command>` prints on a
-//! terminal instead of the JSON envelope. It reads the same JSON value the
-//! envelope carries, so the two can never disagree on facts. Look follows
-//! docs/v2/TUI-DESIGN.md sections 2, 3 and 5 as section 16 applies them to
-//! printed output: status chips, `●` result lines, `└` trees, `muted` and
-//! `dim` inks, Nerd Font icons.
+// Views read the JSON value the envelope carries, so the human view and the
+// JSON document can never disagree on facts (ADR 0003). docs/v2/TUI-DESIGN.md
+// section 16 sets the look and each view's layout.
 
 mod ansi;
 mod doctor;
@@ -21,11 +18,9 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
 
-/// Everything a view needs besides the data.
 pub struct Look {
     pub theme: Theme,
     pub icons: Icons,
-    /// Terminal width in cells.
     pub width: usize,
     pub color: bool,
     // Dates in this year print as `MM-DD` (TUI-DESIGN section 11).
@@ -35,7 +30,6 @@ pub struct Look {
 }
 
 impl Look {
-    /// Plain text, no icons: what the tests read.
     #[cfg(test)]
     pub fn plain(width: usize) -> Self {
         Self {
@@ -49,7 +43,6 @@ impl Look {
     }
 }
 
-/// The text printed for a successful command.
 pub fn success(command: &str, data: &Value, warnings: &[String], look: &Look) -> String {
     // A command's own `warnings` close the output with the envelope's,
     // each once, instead of printing as a row of the body.
@@ -117,7 +110,6 @@ pub fn success(command: &str, data: &Value, warnings: &[String], look: &Look) ->
     ansi::to_string(&lines, look.color)
 }
 
-/// The text printed on stderr for a failed command: one result line.
 pub fn failure(command: &str, code: &str, message: &str, look: &Look) -> String {
     let t = &look.theme;
     let message = message.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -151,7 +143,6 @@ pub(crate) fn status_of(v: &Value) -> Option<OrderStatus> {
     str_of(v, "status").and_then(|s| OrderStatus::parse(s).ok())
 }
 
-/// `in_progress` -> `in progress`; any other snake word likewise.
 pub(crate) fn words(s: &str) -> String {
     s.replace('_', " ")
 }
@@ -178,7 +169,6 @@ pub(crate) fn sep(look: &Look) -> Span<'static> {
     Span::styled(format!(" {DOT} "), look.theme.dim())
 }
 
-/// A cell padded or truncated to `cells`, left aligned.
 pub(crate) fn cell(s: &str, cells: usize, style: Style) -> Span<'static> {
     Span::styled(text::fit(s, cells), style)
 }
@@ -252,8 +242,8 @@ fn cut(word: &str, room: usize) -> Vec<String> {
     out
 }
 
-/// Status chip. A paid order past its warranty (next action `archive`) is
-/// `archived` grey, since amber means "in warranty".
+// The next action matters: a paid order past its warranty (next action
+// `archive`) takes the `archived` grey, since amber means "in warranty".
 pub(crate) fn status_chip(
     status: OrderStatus,
     next_action: Option<&str>,
@@ -267,8 +257,6 @@ pub(crate) fn status_chip(
     chip_span(&label, colours, look.color)
 }
 
-/// A section heading: bold, sentence case, one blank row before it unless
-/// it opens the output.
 pub(crate) fn heading(
     lines: &mut Vec<Line<'static>>,
     title: &str,
@@ -300,7 +288,6 @@ pub(crate) fn tree(body: Vec<Line<'static>>, look: &Look) -> Vec<Line<'static>> 
         .collect()
 }
 
-/// `label  value` rows with `muted` labels padded to the widest one.
 pub(crate) fn pairs(rows: Vec<(String, Vec<Span<'static>>)>, look: &Look) -> Vec<Line<'static>> {
     let label_w = rows.iter().map(|(l, _)| text::width(l)).max().unwrap_or(0);
     rows.into_iter()
@@ -312,7 +299,6 @@ pub(crate) fn pairs(rows: Vec<(String, Vec<Span<'static>>)>, look: &Look) -> Vec
         .collect()
 }
 
-/// Prose wrapped at word or CJK boundaries, blank lines kept.
 pub(crate) fn prose(s: &str, width: usize, style: Style) -> Vec<Line<'static>> {
     let measure = width.clamp(20, MEASURE);
     let mut lines = Vec::new();
@@ -366,7 +352,6 @@ pub(crate) fn is_url(s: &str) -> bool {
     s.starts_with("https://") || s.starts_with("http://")
 }
 
-/// Money in minor units, grouped, no decimals when whole.
 pub(crate) fn money(minor: i64) -> String {
     text::money(minor)
 }
