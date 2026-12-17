@@ -3,9 +3,10 @@
 Agent-facing store for freelance orders. `gig` records drafts, orders, client
 packages, deliveries, payments and archives in a local SQLite file. Agents and
 pipes get one JSON document per command; on a terminal the same result prints
-as a readable view (`--json` after the command forces JSON). It is driven by
-the `partjob` skill (`skill/partjob/`); JC reads it with `gig ls`, `gig show`,
-`gig doctor` or the dashboard (bare `gig`).
+as a readable view in the dashboard's look (`--json` after the command forces
+JSON, `--no-icons` leaves the Nerd Font icons out, `NO_COLOR` the colours). It
+is driven by the `partjob` skill (`skill/partjob/`); JC reads it with `gig ls`,
+`gig show`, `gig doctor` or the dashboard (bare `gig`).
 
 - Spec: `docs/v2/SPEC.md`
 - Workflow the skill implements: `skill/partjob/references/workflow.md`

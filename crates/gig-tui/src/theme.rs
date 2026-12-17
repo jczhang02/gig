@@ -351,19 +351,6 @@ impl Theme {
         }]
     }
 
-    /// Status words in the CLI's human output (ADR 0003), until issue 08
-    /// moves it to the chips: unpaid red, warranty amber, in progress
-    /// `text`, queued blue, archived and cancelled grey.
-    pub fn status_color(&self, status: OrderStatus) -> Color {
-        match status {
-            OrderStatus::Delivered => self.unpaid,
-            OrderStatus::Paid => self.warranty,
-            OrderStatus::InProgress => self.text,
-            OrderStatus::Queued => self.queued,
-            OrderStatus::Archived | OrderStatus::Cancelled => self.archived,
-        }
-    }
-
     pub fn base(&self) -> Style {
         Style::new().fg(self.text).bg(self.bg)
     }
@@ -414,10 +401,6 @@ impl Theme {
 
     pub fn selected(&self) -> Style {
         Style::new().bg(self.sel)
-    }
-
-    pub fn status(&self, status: OrderStatus) -> Style {
-        Style::new().fg(self.status_color(status))
     }
 
     /// The first rule of TUI-DESIGN.md section 14.4 this theme breaks, as a
@@ -775,21 +758,6 @@ fn hex_channel(hex: &str) -> Option<u8> {
 mod tests {
     use super::contrast::{failures, pow_2_4, ratio};
     use super::*;
-
-    #[test]
-    fn status_colours_of_the_cli_are_fixed() {
-        for theme in Theme::BUILTIN {
-            assert_eq!(theme.status_color(OrderStatus::InProgress), theme.text);
-            assert_eq!(
-                theme.status_color(OrderStatus::Archived),
-                theme.status_color(OrderStatus::Cancelled)
-            );
-            assert_ne!(
-                theme.status_color(OrderStatus::Delivered),
-                theme.status_color(OrderStatus::Paid)
-            );
-        }
-    }
 
     #[test]
     fn builtins_in_order_with_unique_names() {

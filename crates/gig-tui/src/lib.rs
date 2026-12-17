@@ -104,12 +104,12 @@ pub fn theme_key(settings: &Tui, appearance: Appearance) -> &'static str {
 }
 
 /// Theme and icons for gig's printed output on a terminal: the dashboard's
-/// theme choice (config, then `GIG_TUI_*`) and colour mode, with no
-/// database and no terminal takeover. A config that does not load gives
-/// the defaults; printing never fails over its looks. `auto` takes the dark
-/// slot, as when the terminal does not answer: asking it would need raw
+/// theme choice (config, then `opts`, then `GIG_TUI_*`) and colour mode,
+/// with no database and no terminal takeover. A config that does not load
+/// gives the defaults; printing never fails over its looks. `auto` takes the
+/// dark slot, as when the terminal does not answer: asking it would need raw
 /// mode around every command.
-pub fn print_look() -> (Theme, icons::Icons) {
+pub fn print_look(opts: &Opts) -> (Theme, icons::Icons) {
     let config = Paths::from_env().ok().and_then(|p| {
         gig_core::config::Config::load(&p.config_file)
             .ok()
@@ -119,7 +119,8 @@ pub fn print_look() -> (Theme, icons::Icons) {
         Some((paths, config)) => (Some(paths.themes_dir()), config.tui),
         None => (None, Tui::default()),
     };
-    let settings = resolve_settings(&tui, &Opts::default()).unwrap_or(tui);
+    // A bad `GIG_TUI_*` value drops the environment's overrides, not the flags.
+    let settings = resolve_settings(&tui, opts).unwrap_or_else(|_| apply_flags(&tui, opts));
     let theme = match themes_dir {
         Some(dir) => {
             let name = theme_name(&settings, Appearance::Dark);

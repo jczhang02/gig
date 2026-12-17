@@ -26,7 +26,7 @@ fn main() {
         dashboard(t, "gig tui");
     }
     let command = args.command_name();
-    let look = (!args.json && std::io::stdout().is_terminal()).then(look);
+    let look = (!args.json && std::io::stdout().is_terminal()).then(|| look(&args.tui));
     match run::run(args) {
         Ok(output) => match &look {
             Some(look) => print!(
@@ -63,16 +63,21 @@ fn main() {
     }
 }
 
-/// The human view's theme, icons and width. Status hues follow the
-/// dashboard's theme; `NO_COLOR` turns colour off. The dashboard paints
-/// its own background and printed output does not, so ink that must read
-/// on any background comes from the terminal: its default colour for text,
-/// its grey for labels and separators.
-fn look() -> human::Look {
+/// The human view's theme, icons, width and date. Status hues and chips
+/// follow the dashboard's theme; `--no-icons` (after the command) drops the
+/// Nerd Font glyphs; `NO_COLOR` turns colour off. The dashboard paints its
+/// own background and printed output does not, so ink that must read on any
+/// background comes from the terminal: its default colour for text and
+/// links (underlined all the same), its grey for labels and separators. A
+/// chip carries its own fill.
+fn look(t: &cli::TuiArgs) -> human::Look {
     use ratatui::style::Color;
-    let (mut theme, icons) = gig_tui::print_look();
+    let (mut theme, icons) = gig_tui::print_look(&t.opts());
     theme.text = Color::Reset;
     theme.key = Color::Reset;
+    // `auto` prints in the dark theme, whose accent fades on a light
+    // terminal (TUI-DESIGN section 16).
+    theme.accent = Color::Reset;
     theme.muted = Color::DarkGray;
     theme.dim = Color::DarkGray;
     let width = crossterm::terminal::size()
@@ -84,6 +89,7 @@ fn look() -> human::Look {
         icons,
         width,
         color,
+        today: gig_core::clock::today(),
     }
 }
 

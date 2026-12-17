@@ -299,7 +299,7 @@ impl<'a> Builder<'a> {
 
 /// `spans` as rows of at most `width` cells; continuation rows start at
 /// `hang` cells.
-fn wrap_spans(spans: &[Span<'static>], width: usize, hang: usize) -> Vec<Line<'static>> {
+pub fn wrap_spans(spans: &[Span<'static>], width: usize, hang: usize) -> Vec<Line<'static>> {
     let mut flat = String::new();
     let mut bounds = Vec::new();
     for s in spans {
@@ -361,7 +361,7 @@ fn ellipsize(line: &mut Line<'static>, width: usize) {
 
 /// `items` packed into rows of at most `width` cells, joined by `sep`;
 /// rows break only between items.
-fn pack(items: &[String], sep: &str, width: usize) -> Vec<String> {
+pub fn pack(items: &[String], sep: &str, width: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for item in items {
         match out.last_mut() {
