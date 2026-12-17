@@ -7,13 +7,49 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+// A temp dir, or a fixed one (the printed views' artifact): the paths a
+// view prints must not change from run to run.
+struct Root {
+    path: PathBuf,
+    _temp: Option<tempfile::TempDir>,
+}
+
+impl Root {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+// Stable per checkout, so two worktrees never share it.
+fn fixed_root(name: &str) -> PathBuf {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in env!("CARGO_MANIFEST_DIR").bytes() {
+        h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+    }
+    std::env::temp_dir().join(format!("{name}-{h:08x}"))
+}
+
 struct Env {
-    root: tempfile::TempDir,
+    root: Root,
 }
 
 impl Env {
     fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        Self::in_root(Root {
+            path: temp.path().to_path_buf(),
+            _temp: Some(temp),
+        })
+    }
+
+    fn fixed(name: &str) -> Self {
+        let path = fixed_root(name);
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        Self::in_root(Root { path, _temp: None })
+    }
+
+    fn in_root(root: Root) -> Self {
         let templates = root.path().join("templates");
         fs::create_dir_all(&templates).unwrap();
         fs::write(
@@ -1868,7 +1904,7 @@ const PRINTED: [(&str, &[&str]); 8] = [
 #[cfg(unix)]
 #[test]
 fn printed_views_fit_the_terminal_in_the_dashboard_look() {
-    let env = Env::new();
+    let env = Env::fixed("gig-cli-shots");
     printed_fixture(&env);
     let width = gig_tui::text::width;
     for (name, args) in PRINTED {

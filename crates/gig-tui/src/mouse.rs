@@ -1078,7 +1078,12 @@ mod events {
 
     fn settings() -> crate::settings::Settings {
         let cfg = gig_core::config::Config::default();
-        crate::settings::Settings::new(Ok(cfg.clone()), &cfg, std::path::Path::new("/tmp/c.toml"))
+        crate::settings::Settings::new(
+            Ok(cfg.clone()),
+            &cfg,
+            std::path::Path::new("/tmp/c.toml"),
+            None,
+        )
     }
 
     #[test]

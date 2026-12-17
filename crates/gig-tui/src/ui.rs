@@ -2950,11 +2950,12 @@ mod tests {
         let file = Config::default();
         let mut running = file.clone();
         running.tui.icons = false;
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/x".into());
+        let home = std::path::Path::new("/home/x");
         let mut s = crate::settings::Settings::new(
             Ok(file),
             &running,
-            &std::path::Path::new(&home).join(".config/gig/config.toml"),
+            &home.join(".config/gig/config.toml"),
+            Some(home),
         );
         let refresh = crate::settings::Settings::index("tui.refresh_seconds").unwrap();
         s.cursor = refresh;
@@ -3061,6 +3062,7 @@ mod tests {
                     Ok(file.clone()),
                     &running,
                     std::path::Path::new("/x/config.toml"),
+                    None,
                 );
                 st.cursor = cursor;
                 // Walk down to the cursor as the keys would, so the kept
@@ -3105,6 +3107,7 @@ mod tests {
             Ok(file.clone()),
             &running,
             std::path::Path::new("/x/config.toml"),
+            None,
         );
         st.cursor = 5;
         let state = UiState {
@@ -3130,6 +3133,7 @@ mod tests {
             Ok(file),
             &running,
             std::path::Path::new("/x/config.toml"),
+            None,
         );
         for (w, h) in [(64u16, 24u16), (80, 24), (160, 45)] {
             let state = UiState {

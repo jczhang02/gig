@@ -1326,7 +1326,13 @@ impl App {
     pub fn open_settings(&mut self) {
         let path = self.ctx.paths.config_file.clone();
         let file = settings::file_config(&path);
-        self.ui.settings = Some(Settings::new(file, &self.running_config(), &path));
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        self.ui.settings = Some(Settings::new(
+            file,
+            &self.running_config(),
+            &path,
+            home.as_deref(),
+        ));
     }
 
     /// The theme picker over the current catalog, writing `key`; `None`
@@ -2561,6 +2567,7 @@ mod tests {
             Ok(Config::default()),
             &Config::default(),
             std::path::Path::new("/x/config.toml"),
+            None,
         ));
         assert!(matches!(s.subject(), Subject::None));
     }
