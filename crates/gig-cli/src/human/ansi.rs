@@ -1,7 +1,6 @@
-//! Styled lines to a string: SGR escapes when colour is on, plain text
-//! otherwise. Foreground colour, bold and underline are used (TUI-DESIGN.md
-//! section 3); a background only under a chip, so the terminal keeps its
-//! own everywhere else.
+// Foreground colour, bold and underline only (TUI-DESIGN.md section 3); a
+// background only under a chip, so the terminal keeps its own everywhere
+// else.
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;

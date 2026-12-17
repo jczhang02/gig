@@ -1,5 +1,3 @@
-//! End-to-end: run the `gig` binary in a temporary GIG_HOME through a whole order.
-
 #[cfg(unix)]
 use gig_core::delivery::baidupcs::fake::{self, FakeBaidupcs, Reply};
 use serde_json::Value;
@@ -1039,9 +1037,9 @@ fn json_flag_is_accepted_after_the_command() {
     assert!(env.ok(&["draft", "ls", "--json"]).is_array());
 }
 
-/// An in-progress order `up` with a checked package `up-v1`, the default
-/// uploader `s3:hk` (no keys), short links enabled (no token), and
-/// `delivery.baidupcs.bin` pointing at a fake baidupcs-go.
+// The default `s3:hk` has no keys, so only an upload that picked baidupcs
+// can succeed; short links are on, so a null short_url shows that baidupcs
+// skips them.
 #[cfg(unix)]
 fn order_with_fake_baidupcs(env: &Env) -> (tempfile::TempDir, FakeBaidupcs) {
     let bin_dir = tempfile::tempdir().unwrap();
@@ -1069,8 +1067,8 @@ fn order_with_fake_baidupcs(env: &Env) -> (tempfile::TempDir, FakeBaidupcs) {
     (bin_dir, fake)
 }
 
-/// Make the fake's `meta` report the size a dry run of `args` names, so
-/// the uploader's remote size check passes.
+// The uploader compares the remote size `meta` reports with the local one,
+// and a dry run names that size.
 #[cfg(unix)]
 fn meta_matches(env: &Env, fake: &FakeBaidupcs, args: &[&str]) {
     let size = env.ok(args)["size"].as_u64().unwrap();
@@ -1150,9 +1148,6 @@ fn artifact_upload_picks_the_uploader() {
         .any(|c| c.starts_with("upload ") && c.contains(" /gig/up/artifacts/")));
 }
 
-/// An in-progress order `fo` with a checked full package `fo-v1` and a
-/// checked one-PDF preview `fo-preview-1`, and `folder:vm` configured to
-/// copy into the returned (existing) directory.
 fn order_with_folder(env: &Env) -> PathBuf {
     let share = env.root.path().join("virtiofs");
     fs::create_dir(&share).unwrap();
@@ -1251,7 +1246,6 @@ fn folder_copy_uploads_a_package_or_an_artifact_into_the_shared_folder() {
     );
 }
 
-/// stdout as exactly one JSON document, and stderr.
 fn json_and_stderr(env: &Env, args: &[&str]) -> (Value, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_gig"))
         .args(args)
@@ -1268,9 +1262,9 @@ fn json_and_stderr(env: &Env, args: &[&str]) -> (Value, String) {
     (v, stderr)
 }
 
-/// Uploads print progress on stderr (plain lines: stderr is a pipe here);
-/// dry runs print none. The fake baidupcs-go reports three times (55%, 86%
-/// and 100% of 50 MiB), so a plain line comes for each.
+// stderr is a pipe here, so progress comes as plain lines. The fake
+// baidupcs-go reports 55%, 86% and 100% of 50 MiB, each another 10% done,
+// so each gets a line.
 #[cfg(unix)]
 #[test]
 fn uploads_print_progress_on_stderr() {
@@ -1319,8 +1313,8 @@ fn uploads_print_progress_on_stderr() {
     assert!(stderr.ends_with(" ETA 0s\n"), "{stderr}");
 }
 
-/// Dry runs check the uploader name as a real run does, and build or run
-/// nothing: an unknown name, or an S3 name without its table, is `config`.
+// A dry run refuses the uploader name the real run would refuse, so a typo
+// in --uploader shows before anything is built or uploaded.
 #[cfg(unix)]
 #[test]
 fn a_dry_run_refuses_an_unknown_uploader() {
@@ -1396,8 +1390,6 @@ mod doctor_baidupcs {
     use std::fs;
     use std::path::Path;
 
-    /// Make `bin` the configured baidupcs-go and baidupcs the default
-    /// uploader.
     fn use_baidupcs(env: &Env, bin: &Path) {
         let cfg = env.root.path().join("config/config.toml");
         let mut text = fs::read_to_string(&cfg).unwrap();
@@ -1407,7 +1399,6 @@ mod doctor_baidupcs {
         fs::write(&cfg, text).unwrap();
     }
 
-    /// `scope: message` for each entry of `data.<key>` in a doctor report.
     fn entries(report: &Value, key: &str) -> Vec<String> {
         report[key]
             .as_array()

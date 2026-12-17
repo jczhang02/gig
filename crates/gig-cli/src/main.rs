@@ -1,6 +1,6 @@
-//! `gig`: one JSON document per invocation for agents and pipes, a human
-//! view of the same result on a terminal. See docs/v2/SPEC.md and
-//! docs/adr/0003-human-output-on-a-terminal.md.
+// Agents and pipes parse one JSON document per invocation; a terminal gets
+// a human view of the same result instead (docs/v2/SPEC.md section 1,
+// docs/adr/0003-human-output-on-a-terminal.md).
 
 mod cli;
 mod human;
@@ -91,13 +91,10 @@ fn emit(stream: Stream, text: &str) {
     }
 }
 
-/// The human view's theme, icons, width and date. Status hues and chips
-/// follow the dashboard's theme; `--no-icons` (after the command) drops the
-/// Nerd Font glyphs; `NO_COLOR` turns colour off. The dashboard paints its
-/// own background and printed output does not, so ink that must read on any
-/// background comes from the terminal: its default colour for text and
-/// links (underlined all the same), its grey for labels and separators. A
-/// chip carries its own fill.
+// The dashboard paints its own background and printed output does not, so
+// ink that must read on any background comes from the terminal: its default
+// colour for text and links (underlined all the same), its grey for labels
+// and separators. A chip carries its own fill (TUI-DESIGN section 16).
 fn look(t: &cli::TuiArgs) -> human::Look {
     use ratatui::style::Color;
     let (mut theme, icons) = gig_tui::print_look(&t.opts());
@@ -133,9 +130,9 @@ fn look(t: &cli::TuiArgs) -> human::Look {
     }
 }
 
-/// Bare `gig`: the dashboard in a terminal. Without one (agents, pipes) it
-/// fails exactly as before the dashboard existed: clap's missing-subcommand
-/// error, exit 2. `--list-themes` works anywhere.
+// Off a terminal (agents, pipes) bare `gig` fails as it did before the
+// dashboard existed, with clap's missing-subcommand error and exit 2, so
+// agents see no change.
 fn bare(t: &cli::TuiArgs) -> ! {
     let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     if !(t.list_themes || terminal) {
@@ -145,8 +142,9 @@ fn bare(t: &cli::TuiArgs) -> ! {
     dashboard(t, "gig")
 }
 
-/// The second raw-output command: a terminal UI, no JSON envelope. Errors
-/// go to stderr after `prefix`, the command as typed (`gig` or `gig tui`).
+// The second raw-output command, after `completion`: a terminal UI has no
+// JSON envelope, so errors go to stderr after `prefix`, the command as typed
+// (`gig` or `gig tui`).
 fn dashboard(t: &cli::TuiArgs, prefix: &str) -> ! {
     let result = if t.list_themes {
         gig_tui::list_themes(&mut std::io::stdout(), &mut std::io::stderr())

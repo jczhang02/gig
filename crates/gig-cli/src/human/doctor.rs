@@ -7,7 +7,6 @@ fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// `gig doctor`: a verdict line, then problems and warnings by scope.
 pub fn doctor(data: &Value, look: &Look) -> Vec<Line<'static>> {
     let t = &look.theme;
     let list = |key: &str| {

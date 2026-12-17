@@ -1,5 +1,6 @@
-//! Command-line surface. Every command prints one JSON document, or a human
-//! view on a terminal; see docs/v2/SPEC.md section 5.
+// docs/v2/SPEC.md section 5 defines these commands and flags; change both
+// together. Help text goes in `about`/`help` attributes: the repo keeps no
+// doc comments, and clap would print one as help.
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
@@ -15,18 +16,20 @@ const ABOUT: &str = "Store for freelance orders. Prints a readable view on a ter
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Command>,
-    /// Dashboard flags for bare `gig`.
+    // Bare `gig` opens the dashboard, so it takes the flags of `gig tui`.
     #[command(flatten)]
     pub tui: TuiArgs,
-    /// Print the JSON document even on a terminal (after the command:
-    /// `gig ls --json`)
-    #[arg(long, global = true)]
+    #[arg(
+        long,
+        global = true,
+        help = "Print the JSON document even on a terminal (after the command: `gig ls --json`)"
+    )]
     pub json: bool,
 }
 
-/// The command surface before bare `gig` opened the dashboard: a subcommand
-/// is required and there are no top-level flags. Bare `gig` without a
-/// terminal parses with this so agents see exactly the old error.
+// The command surface before bare `gig` opened the dashboard: a subcommand
+// is required and there are no top-level flags. Bare `gig` without a
+// terminal parses with this so agents see exactly the old error.
 #[derive(Parser, Debug)]
 #[command(name = "gig", version, about = ABOUT)]
 pub struct CommandRequired {
@@ -69,64 +72,65 @@ impl Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Pre-order drafts: notes in a hidden directory
-    #[command(subcommand)]
+    #[command(subcommand, about = "Pre-order drafts: notes in a hidden directory")]
     Draft(DraftCmd),
-    /// Register an order and scaffold its project directory
+    #[command(about = "Register an order and scaffold its project directory")]
     New(NewArgs),
-    /// List orders with their next action
+    #[command(about = "List orders with their next action")]
     Ls(LsArgs),
-    /// Everything about one order
+    #[command(about = "Everything about one order")]
     Show(KeyArg),
-    /// queued -> in_progress (or delivered -> in_progress for a revision)
+    #[command(about = "queued -> in_progress (or delivered -> in_progress for a revision)")]
     Start(KeyArg),
-    /// Record a requirement change
+    #[command(about = "Record a requirement change")]
     Change(ChangeArgs),
-    /// Set the price with a reason
+    #[command(about = "Set the price with a reason")]
     Price(PriceArgs),
-    /// Append a timestamped note
+    #[command(about = "Append a timestamped note")]
     Note(NoteArgs),
-    /// The client confirmed the settlement (delivered -> paid; starts the warranty), or the platform payout arrived (--received)
+    #[command(
+        about = "The client confirmed the settlement (delivered -> paid; starts the warranty), or the platform payout arrived (--received)"
+    )]
     Paid(PaidArgs),
-    /// Record the per-order scorecard
+    #[command(about = "Record the per-order scorecard")]
     Scorecard(ScorecardArgs),
-    /// Move the project to the archive root (dry run without --yes)
+    #[command(about = "Move the project to the archive root (dry run without --yes)")]
     Archive(ArchiveArgs),
-    /// queued | in_progress -> cancelled
+    #[command(about = "queued | in_progress -> cancelled")]
     Cancel(CancelArgs),
-    /// Print the order's directory
+    #[command(about = "Print the order's directory")]
     Cd(KeyArg),
-    /// Delete an order row (files untouched)
+    #[command(about = "Delete an order row (files untouched)")]
     Delete(DeleteArgs),
-    /// Client packages: build, check, upload, sent, ls
-    #[command(subcommand)]
+    #[command(subcommand, about = "Client packages: build, check, upload, sent, ls")]
     Package(PackageCmd),
-    /// Single files shared outside a package
-    #[command(subcommand)]
+    #[command(subcommand, about = "Single files shared outside a package")]
     Artifact(ArtifactCmd),
-    /// Convert a v1 database into the v2 database
+    #[command(about = "Convert a v1 database into the v2 database")]
     Migrate(MigrateArgs),
-    /// Consistency checks
+    #[command(about = "Consistency checks")]
     Doctor(DoctorArgs),
-    /// Read or change config.toml
-    #[command(subcommand)]
+    #[command(subcommand, about = "Read or change config.toml")]
     Config(ConfigCmd),
-    /// Copy the database into the backups directory
+    #[command(about = "Copy the database into the backups directory")]
     Backup,
-    /// Print a shell completion script
+    #[command(about = "Print a shell completion script")]
     Completion(CompletionArgs),
-    /// Terminal dashboard for humans (not JSON); same as bare `gig`
+    #[command(about = "Terminal dashboard for humans (not JSON); same as bare `gig`")]
     Tui(TuiArgs),
-    /// Print the version
+    #[command(about = "Print the version")]
     Version,
 }
 
 #[derive(Args, Debug, Clone)]
 pub struct KeyArg {
-    /// Order slug or #id; resolved from the working directory when omitted
+    #[arg(help = "Order slug or #id; resolved from the working directory when omitted")]
     pub key: Option<String>,
-    /// Same as the positional, for callers that prefer a flag
-    #[arg(long, conflicts_with = "key")]
+    #[arg(
+        long,
+        conflicts_with = "key",
+        help = "Same as the positional, for callers that prefer a flag"
+    )]
     pub order: Option<String>,
 }
 
@@ -138,11 +142,11 @@ impl KeyArg {
 
 #[derive(Subcommand, Debug)]
 pub enum DraftCmd {
-    /// Create a draft and its NOTES.md
+    #[command(about = "Create a draft and its NOTES.md")]
     New(DraftNewArgs),
-    /// List open drafts
+    #[command(about = "List open drafts")]
     Ls(DraftLsArgs),
-    /// Snapshot the notes into the database and delete the directory
+    #[command(about = "Snapshot the notes into the database and delete the directory")]
     Drop(DraftDropArgs),
 }
 
@@ -231,8 +235,7 @@ pub struct NewArgs {
     pub slug: String,
     #[arg(long)]
     pub title: String,
-    /// Major units, up to two decimals (800 or 800.50)
-    #[arg(long)]
+    #[arg(long, help = "Major units, up to two decimals (800 or 800.50)")]
     pub price: Option<String>,
     #[arg(long)]
     pub currency: Option<String>,
@@ -240,55 +243,67 @@ pub struct NewArgs {
     pub cut_ratio: Option<f64>,
     #[arg(long = "type", value_enum, default_value = "custom")]
     pub project_type: ProjectTypeArg,
-    /// Original materials (usually /mnt/virtiofs/<id>/); read-only
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Original materials (usually /mnt/virtiofs/<id>/); read-only"
+    )]
     pub material: Option<String>,
     #[arg(long)]
     pub platform: Option<String>,
     #[arg(long)]
     pub external_id: Option<String>,
-    /// Verbatim acceptance message; @FILE reads a file, - reads stdin
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Verbatim acceptance message; @FILE reads a file, - reads stdin"
+    )]
     pub client_words: Option<String>,
-    /// Promote the draft with the same slug (its notes go into JOB.md)
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Promote the draft with the same slug (its notes go into JOB.md)"
+    )]
     pub from_draft: bool,
-    /// Register an existing directory as is
-    #[arg(long)]
+    #[arg(long, help = "Register an existing directory as is")]
     pub adopt: bool,
-    /// Initial status for an adopted order
-    #[arg(long, value_enum, requires = "adopt")]
+    #[arg(
+        long,
+        value_enum,
+        requires = "adopt",
+        help = "Initial status for an adopted order"
+    )]
     pub status: Option<StatusArg>,
-    /// Register only; create no files
-    #[arg(long)]
+    #[arg(long, help = "Register only; create no files")]
     pub no_scaffold: bool,
 }
 
 #[derive(Args, Debug)]
 pub struct LsArgs {
-    /// Include archived and cancelled orders
-    #[arg(short, long)]
+    #[arg(short, long, help = "Include archived and cancelled orders")]
     pub all: bool,
 }
 
 #[derive(Args, Debug)]
 pub struct ChangeArgs {
     pub key: Option<String>,
-    /// Same as the positional, for callers that prefer a flag
-    #[arg(long, conflicts_with = "key")]
+    #[arg(
+        long,
+        conflicts_with = "key",
+        help = "Same as the positional, for callers that prefer a flag"
+    )]
     pub order: Option<String>,
     #[arg(long)]
     pub desc: String,
-    /// Major units; may be negative
-    #[arg(long, default_value = "0")]
+    #[arg(long, default_value = "0", help = "Major units; may be negative")]
     pub price_delta: String,
 }
 
 #[derive(Args, Debug)]
 pub struct PriceArgs {
     pub key: Option<String>,
-    /// Same as the positional, for callers that prefer a flag
-    #[arg(long, conflicts_with = "key")]
+    #[arg(
+        long,
+        conflicts_with = "key",
+        help = "Same as the positional, for callers that prefer a flag"
+    )]
     pub order: Option<String>,
     #[arg(long)]
     pub amount: String,
@@ -298,8 +313,10 @@ pub struct PriceArgs {
 
 #[derive(Args, Debug)]
 pub struct NoteArgs {
-    /// Order slug or #id; resolved from the working directory when omitted
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Order slug or #id; resolved from the working directory when omitted"
+    )]
     pub order: Option<String>,
     pub text: String,
 }
@@ -307,28 +324,39 @@ pub struct NoteArgs {
 #[derive(Args, Debug)]
 pub struct PaidArgs {
     pub key: Option<String>,
-    /// Same as the positional, for callers that prefer a flag
-    #[arg(long, conflicts_with = "key")]
+    #[arg(
+        long,
+        conflicts_with = "key",
+        help = "Same as the positional, for callers that prefer a flag"
+    )]
     pub order: Option<String>,
-    /// YYYY-MM-DD the client confirmed the settlement, default today
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "YYYY-MM-DD the client confirmed the settlement, default today"
+    )]
     pub date: Option<String>,
-    /// Final amount when it differs from the recorded price
-    #[arg(long)]
+    #[arg(long, help = "Final amount when it differs from the recorded price")]
     pub amount: Option<String>,
-    /// YYYY-MM-DD: count the warranty from this date, not the confirmation date
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "YYYY-MM-DD: count the warranty from this date, not the confirmation date"
+    )]
     pub warranty_start: Option<String>,
-    /// YYYY-MM-DD: the platform paid JC out on this date (also valid later, on a paid or archived order)
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "YYYY-MM-DD: the platform paid JC out on this date (also valid later, on a paid or archived order)"
+    )]
     pub received: Option<String>,
 }
 
 #[derive(Args, Debug)]
 pub struct ScorecardArgs {
     pub key: Option<String>,
-    /// Same as the positional, for callers that prefer a flag
-    #[arg(long, conflicts_with = "key")]
+    #[arg(
+        long,
+        conflicts_with = "key",
+        help = "Same as the positional, for callers that prefer a flag"
+    )]
     pub order: Option<String>,
     #[arg(long)]
     pub decisions: i64,
@@ -338,8 +366,7 @@ pub struct ScorecardArgs {
     pub cleanups: i64,
     #[arg(long)]
     pub report_reworks: i64,
-    /// 1..5
-    #[arg(long)]
+    #[arg(long, help = "1..5")]
     pub score: i64,
     #[arg(long)]
     pub note: Option<String>,
@@ -348,8 +375,11 @@ pub struct ScorecardArgs {
 #[derive(Args, Debug)]
 pub struct ArchiveArgs {
     pub key: Option<String>,
-    /// Same as the positional, for callers that prefer a flag
-    #[arg(long, conflicts_with = "key")]
+    #[arg(
+        long,
+        conflicts_with = "key",
+        help = "Same as the positional, for callers that prefer a flag"
+    )]
     pub order: Option<String>,
     #[arg(long)]
     pub yes: bool,
@@ -357,19 +387,20 @@ pub struct ArchiveArgs {
     pub before_warranty_end: bool,
     #[arg(long)]
     pub no_scorecard: bool,
-    /// Delete the directory instead of moving it
-    #[arg(long)]
+    #[arg(long, help = "Delete the directory instead of moving it")]
     pub purge: bool,
-    /// List every dirty and large file, not the first 10
-    #[arg(long)]
+    #[arg(long, help = "List every dirty and large file, not the first 10")]
     pub full: bool,
 }
 
 #[derive(Args, Debug)]
 pub struct CancelArgs {
     pub key: Option<String>,
-    /// Same as the positional, for callers that prefer a flag
-    #[arg(long, conflicts_with = "key")]
+    #[arg(
+        long,
+        conflicts_with = "key",
+        help = "Same as the positional, for callers that prefer a flag"
+    )]
     pub order: Option<String>,
     #[arg(long)]
     pub reason: String,
@@ -386,17 +417,19 @@ pub struct DeleteArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum PackageCmd {
-    /// Write the zip from the manifest (and optionally the manifest from the directory), then check
+    #[command(
+        about = "Write the zip from the manifest (and optionally the manifest from the directory), then check"
+    )]
     Build(PackageBuildArgs),
-    /// Validate layout, manifest, directory and zip; record the check
+    #[command(about = "Validate layout, manifest, directory and zip; record the check")]
     Check(PackageIdArgs),
-    /// Upload the checked zip and record the link
+    #[command(about = "Upload the checked zip and record the link")]
     Upload(PackageUploadArgs),
-    /// Record a package sent by hand (phone, other)
+    #[command(about = "Record a package sent by hand (phone, other)")]
     Sent(PackageSentArgs),
-    /// Remove a package that was never sent (row, directory, manifest, zip)
+    #[command(about = "Remove a package that was never sent (row, directory, manifest, zip)")]
     Drop(PackageDropArgs),
-    /// Packages of an order
+    #[command(about = "Packages of an order")]
     Ls(KeyArg),
 }
 
@@ -429,17 +462,21 @@ pub enum ChannelArg {
 
 #[derive(Args, Debug)]
 pub struct PackageBuildArgs {
-    /// Order slug or #id, or omit to resolve from the working directory
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Order slug or #id, or omit to resolve from the working directory"
+    )]
     pub order: Option<String>,
     pub package_id: String,
     #[arg(long, value_enum, default_value = "full")]
     pub kind: KindArg,
-    /// Derive the manifest from the package directory
-    #[arg(long)]
+    #[arg(long, help = "Derive the manifest from the package directory")]
     pub write_manifest: bool,
-    /// Directory prefix (ending in /) whose files keep client-derived names; repeatable, with --write-manifest
-    #[arg(long = "client-named", requires = "write_manifest")]
+    #[arg(
+        long = "client-named",
+        requires = "write_manifest",
+        help = "Directory prefix (ending in /) whose files keep client-derived names; repeatable, with --write-manifest"
+    )]
     pub client_named: Vec<String>,
 }
 
@@ -455,8 +492,10 @@ pub struct PackageUploadArgs {
     #[arg(long)]
     pub order: Option<String>,
     pub package_id: String,
-    /// Uploader for this upload: baidupcs, s3:<name> or folder:<name> (default: delivery.uploader)
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Uploader for this upload: baidupcs, s3:<name> or folder:<name> (default: delivery.uploader)"
+    )]
     pub uploader: Option<String>,
     #[arg(long)]
     pub yes: bool,
@@ -486,9 +525,9 @@ pub struct PackageSentArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ArtifactCmd {
-    /// Upload one file
+    #[command(about = "Upload one file")]
     Upload(ArtifactUploadArgs),
-    /// Artifacts of an order
+    #[command(about = "Artifacts of an order")]
     Ls(KeyArg),
 }
 
@@ -506,8 +545,10 @@ pub struct ArtifactUploadArgs {
     #[arg(long)]
     pub order: Option<String>,
     pub file: String,
-    /// Uploader for this upload: baidupcs, s3:<name> or folder:<name> (default: delivery.uploader)
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Uploader for this upload: baidupcs, s3:<name> or folder:<name> (default: delivery.uploader)"
+    )]
     pub uploader: Option<String>,
     #[arg(long)]
     pub yes: bool,
@@ -515,16 +556,16 @@ pub struct ArtifactUploadArgs {
 
 #[derive(Args, Debug)]
 pub struct MigrateArgs {
-    /// v1 database (default: gig.db next to the v2 database)
-    #[arg(long)]
+    #[arg(long, help = "v1 database (default: gig.db next to the v2 database)")]
     pub from: Option<String>,
-    /// v2 database to create (default: the configured v2 path)
-    #[arg(long)]
+    #[arg(long, help = "v2 database to create (default: the configured v2 path)")]
     pub to: Option<String>,
     #[arg(long)]
     pub dry_run: bool,
-    /// OLD=NEW path prefix rewrite for dev_path / archive_path; repeatable
-    #[arg(long = "fix-path")]
+    #[arg(
+        long = "fix-path",
+        help = "OLD=NEW path prefix rewrite for dev_path / archive_path; repeatable"
+    )]
     pub fix_paths: Vec<String>,
 }
 
@@ -536,15 +577,15 @@ pub struct DoctorArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ConfigCmd {
-    /// Print the whole effective config, defaults included (no secrets)
+    #[command(about = "Print the whole effective config, defaults included (no secrets)")]
     Show,
-    /// Print one value (dot notation)
+    #[command(about = "Print one value (dot notation)")]
     Get { key: String },
-    /// Set one value
+    #[command(about = "Set one value")]
     Set { key: String, value: String },
-    /// Print resolved paths
+    #[command(about = "Print resolved paths")]
     Path,
-    /// Move v1 secrets out of config.toml into secrets.toml
+    #[command(about = "Move v1 secrets out of config.toml into secrets.toml")]
     SplitSecrets {
         #[arg(long)]
         yes: bool,
@@ -571,31 +612,42 @@ pub struct CompletionArgs {
 
 #[derive(Args, Debug, Default)]
 pub struct TuiArgs {
-    /// Dashboard theme: auto follows the terminal's background, or a
-    /// built-in or themes/<name>.toml file pins one ([tui] theme, default auto)
-    #[arg(long, value_name = "NAME|auto")]
+    #[arg(
+        long,
+        value_name = "NAME|auto",
+        help = "Dashboard theme: auto follows the terminal's background, or a built-in or themes/<name>.toml file pins one ([tui] theme, default auto)"
+    )]
     pub theme: Option<String>,
-    /// Text labels without Nerd Font glyphs, in the dashboard and in the
-    /// views printed on a terminal (after the command: `gig ls --no-icons`;
-    /// [tui] icons = false)
-    #[arg(long, global = true)]
+    #[arg(
+        long,
+        global = true,
+        help = "Text labels without Nerd Font glyphs, in the dashboard and in the views printed on a terminal (after the command: `gig ls --no-icons`; [tui] icons = false)"
+    )]
     pub no_icons: bool,
-    /// Auto-refresh period in seconds, 0 disables ([tui] refresh_seconds, default 2)
-    #[arg(long, value_name = "SECONDS")]
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        help = "Auto-refresh period in seconds, 0 disables ([tui] refresh_seconds, default 2)"
+    )]
     pub refresh: Option<u64>,
-    /// Mouse clicks and wheel ([tui] mouse, default on)
-    #[arg(long, overrides_with = "no_mouse")]
+    #[arg(
+        long,
+        overrides_with = "no_mouse",
+        help = "Mouse clicks and wheel ([tui] mouse, default on)"
+    )]
     pub mouse: bool,
-    /// Leave the mouse to the terminal for native text selection ([tui] mouse = false)
-    #[arg(long, overrides_with = "mouse")]
+    #[arg(
+        long,
+        overrides_with = "mouse",
+        help = "Leave the mouse to the terminal for native text selection ([tui] mouse = false)"
+    )]
     pub no_mouse: bool,
-    /// Print the available theme names, one per line, and exit
-    #[arg(long)]
+    #[arg(long, help = "Print the available theme names, one per line, and exit")]
     pub list_themes: bool,
 }
 
 impl TuiArgs {
-    /// Only flags actually given override the config.
+    // A flag not given stays None, so the [tui] value in config.toml stands.
     pub fn opts(&self) -> gig_tui::Opts {
         gig_tui::Opts {
             theme: self.theme.clone(),
