@@ -21,21 +21,19 @@ pub mod ui;
 pub mod upload;
 pub mod views;
 
-use gig_core::config::{Paths, Tui};
+use gig_core::config::{Paths, Tui, THEME_AUTO};
 use gig_core::services::Ctx;
 use gig_core::Result;
 use std::io::Write;
-use theme::Theme;
+use theme::{Appearance, Theme};
 use themes::Catalog;
 
 /// Command-line flags of the dashboard (bare `gig` or `gig tui`). `None`
 /// means "not given", so config and environment values survive.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Opts {
-    /// `--theme <name>`
+    /// `--theme <name|auto>`
     pub theme: Option<String>,
-    /// `--light`, the alias of `--theme gig-light`.
-    pub light: Option<bool>,
     /// `--no-icons` maps to `Some(false)`.
     pub icons: Option<bool>,
     /// `--refresh <seconds>`; 0 disables the timer.
@@ -44,20 +42,12 @@ pub struct Opts {
     pub mouse: Option<bool>,
 }
 
-/// Effective settings: config file, then flags, then `GIG_TUI_*` (spec
-/// section 5). `theme` holds the chosen name, `None` for the default.
+/// Effective settings: config file, then flags, then `GIG_TUI_*` (TUI-SPEC
+/// section 8).
 pub fn resolve_settings(config: &Tui, opts: &Opts) -> Result<Tui> {
     resolve_with_env(config, opts, |k| {
         std::env::var(k).ok().filter(|v| !v.is_empty())
     })
-}
-
-/// The theme a layer selects: its `theme`, else `gig-light` when its `light`
-/// is true (`light = false` selects nothing). TUI-DESIGN.md section 14.2.
-fn layer_theme(theme: Option<&str>, light: bool) -> Option<String> {
-    theme
-        .map(str::to_string)
-        .or_else(|| light.then(|| Theme::LIGHT_NAME.to_string()))
 }
 
 fn resolve_with_env(
@@ -65,26 +55,15 @@ fn resolve_with_env(
     opts: &Opts,
     env: impl Fn(&str) -> Option<String>,
 ) -> Result<Tui> {
-    let from_config = layer_theme(config.theme.as_deref(), config.light);
-    let from_flags = layer_theme(opts.theme.as_deref(), opts.light == Some(true));
     let mut tui = apply_flags(config, opts);
-    // The env layer starts with no theme of its own so its alias applies alone.
-    tui.theme = None;
-    tui.light = false;
     tui.apply_overrides(env)?;
-    let from_env = layer_theme(tui.theme.as_deref(), tui.light);
-    tui.theme = from_env.or(from_flags).or(from_config);
-    tui.light = tui.theme.as_deref() == Some(Theme::LIGHT_NAME);
     Ok(tui)
 }
 
 fn apply_flags(config: &Tui, opts: &Opts) -> Tui {
     let mut tui = config.clone();
     if let Some(v) = &opts.theme {
-        tui.theme = Some(v.clone());
-    }
-    if let Some(v) = opts.light {
-        tui.light = v;
+        tui.theme = v.clone();
     }
     if let Some(v) = opts.icons {
         tui.icons = v;
@@ -98,21 +77,48 @@ fn apply_flags(config: &Tui, opts: &Opts) -> Tui {
     tui
 }
 
+pub fn theme_name(settings: &Tui, appearance: Appearance) -> &str {
+    if settings.theme != THEME_AUTO {
+        return &settings.theme;
+    }
+    match appearance {
+        Appearance::Dark => &settings.theme_dark,
+        Appearance::Light => &settings.theme_light,
+    }
+}
+
+pub fn theme_key(settings: &Tui, appearance: Appearance) -> &'static str {
+    if settings.theme != THEME_AUTO {
+        return "tui.theme";
+    }
+    match appearance {
+        Appearance::Dark => "tui.theme_dark",
+        Appearance::Light => "tui.theme_light",
+    }
+}
+
 /// Theme and icons for gig's printed output on a terminal: the dashboard's
 /// theme choice (config, then `GIG_TUI_*`) and colour mode, with no
 /// database and no terminal takeover. A config that does not load gives
-/// the defaults; printing never fails over its looks.
+/// the defaults; printing never fails over its looks. `auto` takes the dark
+/// slot, as when the terminal does not answer: asking it would need raw
+/// mode around every command.
 pub fn print_look() -> (Theme, icons::Icons) {
-    let config = Paths::from_env()
-        .ok()
-        .and_then(|p| gig_core::config::Config::load(&p.config_file).ok().map(|c| (p, c)));
+    let config = Paths::from_env().ok().and_then(|p| {
+        gig_core::config::Config::load(&p.config_file)
+            .ok()
+            .map(|c| (p, c))
+    });
     let (themes_dir, tui) = match config {
         Some((paths, config)) => (Some(paths.themes_dir()), config.tui),
         None => (None, Tui::default()),
     };
     let settings = resolve_settings(&tui, &Opts::default()).unwrap_or(tui);
     let theme = match themes_dir {
-        Some(dir) => Catalog::load(&dir).pick(settings.theme.as_deref()).0,
+        Some(dir) => {
+            let name = theme_name(&settings, Appearance::Dark);
+            Catalog::load(&dir).pick(name).0
+        }
         None => Theme::DARK,
     };
     let mode = theme::ColorMode::detect(|k| std::env::var(k).ok());
@@ -139,14 +145,20 @@ pub fn run(opts: Opts) -> Result<()> {
     let ctx = Ctx::open()?;
     let settings = resolve_settings(&ctx.config.tui, &opts)?;
     let catalog = Catalog::load(&ctx.paths.themes_dir());
-    let (theme, warning) = catalog.pick(settings.theme.as_deref());
-    let mode = theme::ColorMode::detect(|k| std::env::var(k).ok());
-    let theme = theme.for_mode(mode);
     let here = std::env::current_dir()
         .ok()
         .and_then(|d| gig_core::context::canonical(d).ok())
         .and_then(|d| gig_core::context::resolve_for(&ctx.conn, &d).ok().flatten());
-    let mut app = app::App::new(ctx, &settings, theme, catalog, mode);
+    let mut term = terminal::enter()?;
+    let _guard = terminal::Guard;
+    // Asked in raw mode, before crossterm reads input. A pinned theme is
+    // asked too: choosing auto in the session then takes the slot of the
+    // real background. No answer means dark (TUI-SPEC section 7).
+    let appearance = terminal::background().unwrap_or(Appearance::Dark);
+    let (theme, warning) = catalog.pick(theme_name(&settings, appearance));
+    let mode = theme::ColorMode::detect(|k| std::env::var(k).ok());
+    let theme = theme.for_mode(mode);
+    let mut app = app::App::new(ctx, &settings, theme, catalog, mode, appearance);
     app.refresh();
     if let Some(order) = here {
         app.ui.preselect(order.id);
@@ -154,8 +166,6 @@ pub fn run(opts: Opts) -> Result<()> {
     if let Some(w) = warning {
         app.ui.toast = Some(app::Toast::warn(w));
     }
-    let mut term = terminal::enter()?;
-    let _guard = terminal::Guard;
     // TUI-SPEC 8.2: capture the mouse when `tui.mouse` says so.
     app.set_mouse(settings.mouse);
     app.run_loop(&mut term)
@@ -166,42 +176,36 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
-    fn tui(theme: Option<&str>, light: bool) -> Tui {
-        Tui {
-            theme: theme.map(str::to_string),
-            light,
-            ..Tui::default()
-        }
-    }
-
-    fn opts(theme: Option<&str>, light: bool) -> Opts {
-        Opts {
-            theme: theme.map(str::to_string),
-            light: light.then_some(true),
-            ..Opts::default()
-        }
-    }
-
     fn resolve(config: &Tui, opts: &Opts, env: &[(&str, &str)]) -> Tui {
         let env: BTreeMap<&str, &str> = env.iter().copied().collect();
         resolve_with_env(config, opts, |k| env.get(k).map(|v| v.to_string())).unwrap()
     }
 
+    fn with_theme(theme: &str) -> Tui {
+        Tui {
+            theme: theme.into(),
+            ..Tui::default()
+        }
+    }
+
+    fn flag(theme: &str) -> Opts {
+        Opts {
+            theme: Some(theme.into()),
+            ..Opts::default()
+        }
+    }
+
     #[test]
     fn flags_override_config_only_when_given() {
         let cfg = Tui {
-            theme: None,
-            light: false,
-            icons: true,
             refresh_seconds: 5,
-            mouse: true,
+            ..Tui::default()
         };
         assert_eq!(resolve(&cfg, &Opts::default(), &[]), cfg);
         let got = resolve(
             &cfg,
             &Opts {
-                theme: None,
-                light: Some(true),
+                theme: Some("auto".into()),
                 icons: Some(false),
                 refresh_seconds: Some(0),
                 mouse: Some(false),
@@ -211,89 +215,67 @@ mod tests {
         assert_eq!(
             got,
             Tui {
-                theme: Some("gig-light".into()),
-                light: true,
                 icons: false,
                 refresh_seconds: 0,
                 mouse: false,
+                ..Tui::default()
             }
         );
     }
 
     #[test]
     fn theme_precedence_config_flag_env() {
-        let name = |t: Tui| t.theme;
         let none = Opts::default();
-        assert_eq!(name(resolve(&Tui::default(), &none, &[])), None);
+        assert_eq!(resolve(&Tui::default(), &none, &[]).theme, "auto");
+        assert_eq!(resolve(&with_theme("nord"), &none, &[]).theme, "nord");
         assert_eq!(
-            name(resolve(&tui(Some("nord"), false), &none, &[])).as_deref(),
-            Some("nord")
+            resolve(&with_theme("nord"), &flag("dracula"), &[]).theme,
+            "dracula"
         );
         assert_eq!(
-            name(resolve(
-                &tui(Some("nord"), false),
-                &opts(Some("dracula"), false),
-                &[]
-            ))
-            .as_deref(),
-            Some("dracula")
+            resolve(&with_theme("nord"), &flag("auto"), &[]).theme,
+            "auto"
         );
+        let env = [
+            ("GIG_TUI_THEME", "tokyonight"),
+            ("GIG_TUI_THEME_DARK", "dracula"),
+            ("GIG_TUI_THEME_LIGHT", "catppuccin-latte"),
+        ];
+        let got = resolve(&with_theme("nord"), &flag("auto"), &env);
         assert_eq!(
-            name(resolve(
-                &tui(Some("nord"), false),
-                &opts(Some("dracula"), false),
-                &[("GIG_TUI_THEME", "tokyonight")]
-            ))
-            .as_deref(),
-            Some("tokyonight")
+            (
+                got.theme.as_str(),
+                got.theme_dark.as_str(),
+                got.theme_light.as_str()
+            ),
+            ("tokyonight", "dracula", "catppuccin-latte")
         );
     }
 
     #[test]
-    fn light_is_an_alias_inside_each_layer() {
-        let name = |t: Tui| t.theme;
-        let none = Opts::default();
-        // Config: light only when that layer sets no theme.
-        assert_eq!(
-            name(resolve(&tui(None, true), &none, &[])).as_deref(),
-            Some("gig-light")
-        );
-        assert_eq!(
-            name(resolve(&tui(Some("nord"), true), &none, &[])).as_deref(),
-            Some("nord")
-        );
-        // A higher layer's light beats a lower layer's theme.
-        assert_eq!(
-            name(resolve(&tui(Some("nord"), false), &opts(None, true), &[])).as_deref(),
-            Some("gig-light")
-        );
-        assert_eq!(
-            name(resolve(
-                &tui(Some("nord"), false),
-                &opts(Some("dracula"), false),
-                &[("GIG_TUI_LIGHT", "1")]
-            ))
-            .as_deref(),
-            Some("gig-light")
-        );
-        // Env theme wins over env light; light = false selects nothing.
-        assert_eq!(
-            name(resolve(
-                &tui(None, true),
-                &none,
-                &[("GIG_TUI_LIGHT", "1"), ("GIG_TUI_THEME", "nord")]
-            ))
-            .as_deref(),
-            Some("nord")
-        );
-        assert_eq!(
-            name(resolve(
-                &tui(Some("nord"), false),
-                &none,
-                &[("GIG_TUI_LIGHT", "0")]
-            ))
-            .as_deref(),
-            Some("nord")
-        );
+    fn auto_follows_the_appearance_and_a_name_pins() {
+        let auto = Tui {
+            theme_dark: "nord".into(),
+            theme_light: "catppuccin-latte".into(),
+            ..Tui::default()
+        };
+        assert_eq!(theme_name(&auto, Appearance::Dark), "nord");
+        assert_eq!(theme_name(&auto, Appearance::Light), "catppuccin-latte");
+        assert_eq!(theme_key(&auto, Appearance::Dark), "tui.theme_dark");
+        assert_eq!(theme_key(&auto, Appearance::Light), "tui.theme_light");
+        let pinned = Tui {
+            theme: "dracula".into(),
+            ..auto
+        };
+        for a in [Appearance::Dark, Appearance::Light] {
+            assert_eq!(theme_name(&pinned, a), "dracula");
+            assert_eq!(theme_key(&pinned, a), "tui.theme");
+        }
+        // The defaults name built-ins of the matching appearance.
+        let d = Tui::default();
+        let dark = Theme::builtin(theme_name(&d, Appearance::Dark)).unwrap();
+        let light = Theme::builtin(theme_name(&d, Appearance::Light)).unwrap();
+        assert_eq!(Appearance::of(dark.bg), Appearance::Dark);
+        assert_eq!(Appearance::of(light.bg), Appearance::Light);
     }
 }

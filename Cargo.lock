@@ -1284,6 +1284,7 @@ dependencies = [
  "crossterm",
  "gig-core",
  "gig-tui",
+ "libc",
  "ratatui",
  "rusqlite",
  "serde",

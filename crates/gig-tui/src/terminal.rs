@@ -248,6 +248,17 @@ pub fn suspend_while<T>(term: &mut Term, f: impl FnOnce() -> T) -> io::Result<T>
     Ok(out)
 }
 
+// Only while the dashboard holds the terminal in raw mode and crossterm is
+// not reading input: crossterm would take the reply as keys.
+pub fn background() -> Option<crate::theme::Appearance> {
+    let tty = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .ok()?;
+    crate::theme::detect_background(&tty, crate::theme::BACKGROUND_TIMEOUT)
+}
+
 /// Restores the terminal when dropped, covering early returns and errors.
 pub struct Guard;
 

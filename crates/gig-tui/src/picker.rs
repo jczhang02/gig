@@ -1,8 +1,9 @@
-//! The theme picker (TUI-SPEC section 8.1), opened by `T` and by the
-//! `tui.theme` row of Settings: built-ins first, then user files, then the
-//! files that failed to load. Moving the cursor previews the theme on the
-//! whole screen (`ui::draw` draws with `preview()`); Enter keeps it, Esc
-//! restores the one in use.
+//! The theme picker (TUI-SPEC section 7), opened by `T` and by the theme
+//! rows of Settings: `auto` first when the key takes it, then built-ins,
+//! user files, and the files that failed to load. Moving the cursor
+//! previews the theme on the whole screen (`ui::draw` draws with
+//! `preview()`); Enter writes it to the picker's config key, Esc restores
+//! the one in use.
 
 use crate::mouse::{Hits, Pane, Target};
 use crate::popup::{self, Tone};
@@ -10,6 +11,7 @@ use crate::text;
 use crate::theme::{ColorMode, Theme};
 use crate::themes::Catalog;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use gig_core::config::THEME_AUTO;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
@@ -27,17 +29,22 @@ pub struct Row {
     pub builtin: bool,
     /// Why the file did not load.
     pub error: Option<String>,
+    // The row that writes `auto`. Its `theme` and `builtin` describe the
+    // theme auto shows now, so its preview and `c` act on what the screen
+    // would show.
+    pub auto: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picker {
     pub rows: Vec<Row>,
     pub cursor: usize,
-    /// The theme in use when the picker opened; marked `current`.
+    /// The theme the picker's key held when it opened; marked `current`.
     pub current: String,
+    pub key: &'static str,
     /// The colours in use, kept when their file is gone from the catalogue
-    /// (deleted while the dashboard runs): listed first as `current`, so
-    /// opening the picker previews nothing else.
+    /// (deleted while the dashboard runs): listed first (after `auto`) as
+    /// `current`, so opening the picker previews nothing else.
     pub in_use: Option<Theme>,
     /// First drawn row, kept between frames.
     pub offset: Cell<usize>,
@@ -49,7 +56,7 @@ pub enum PickCmd {
     None,
     /// Esc: close, the theme in use stays.
     Close,
-    /// Enter: write `tui.theme`.
+    /// Enter: write the name to the picker's key.
     Keep(String),
     /// `c` on a built-in: copy it to a file and open it in `$EDITOR`.
     Copy(String),
@@ -58,19 +65,34 @@ pub enum PickCmd {
 }
 
 impl Picker {
-    /// Rows from `catalog` drawn in `mode`, the cursor on `current`.
-    pub fn new(catalog: &Catalog, current: &str, mode: ColorMode) -> Self {
-        let mut rows: Vec<Row> = catalog
-            .themes
-            .iter()
+    /// Rows from `catalog` drawn in `mode`, the cursor on `current`;
+    /// Enter writes `key`. With `auto` (the theme `auto` shows now, for a
+    /// key that takes `auto`) the list starts with a row that writes `auto`.
+    pub fn new(
+        catalog: &Catalog,
+        current: &str,
+        key: &'static str,
+        mode: ColorMode,
+        auto: Option<&Theme>,
+    ) -> Self {
+        let builtin = |name: &str| !catalog.user.contains(name) && Theme::builtin(name).is_some();
+        let mut rows: Vec<Row> = auto
             .map(|t| Row {
-                name: t.name.to_string(),
-                builtin: !catalog.user.contains(t.name.as_ref())
-                    && Theme::builtin(&t.name).is_some(),
+                name: THEME_AUTO.to_string(),
+                builtin: builtin(&t.name),
                 theme: Some(t.for_mode(mode)),
                 error: None,
+                auto: true,
             })
+            .into_iter()
             .collect();
+        rows.extend(catalog.themes.iter().map(|t| Row {
+            name: t.name.to_string(),
+            builtin: builtin(&t.name),
+            theme: Some(t.for_mode(mode)),
+            error: None,
+            auto: false,
+        }));
         rows.extend(catalog.broken.iter().map(|b| Row {
             name: if b.name.is_empty() {
                 b.path.display().to_string()
@@ -80,6 +102,7 @@ impl Picker {
             theme: None,
             builtin: false,
             error: Some(b.detail.clone()),
+            auto: false,
         }));
         let cursor = rows
             .iter()
@@ -89,6 +112,7 @@ impl Picker {
             rows,
             cursor,
             current: current.to_string(),
+            key,
             in_use: None,
             offset: Cell::new(0),
         }
@@ -96,32 +120,41 @@ impl Picker {
 
     /// `theme` is what the screen is drawn with. When the catalogue no
     /// longer lists it (its file was deleted), it gets a row of its own at
-    /// the top, with the cursor on it.
+    /// the top (after `auto`), with the cursor on it.
     pub fn with_in_use(mut self, theme: &Theme) -> Self {
         let listed = self
             .rows
             .iter()
             .any(|r| r.theme.is_some() && r.name == self.current);
-        if !listed {
-            self.rows.insert(
-                0,
-                Row {
-                    name: self.current.clone(),
-                    theme: Some(theme.clone()),
-                    builtin: false,
-                    error: None,
-                },
-            );
-            self.cursor = 0;
-            self.in_use = Some(theme.clone());
+        if listed {
+            return self;
         }
+        let at = self.rows.iter().take_while(|r| r.auto).count();
+        self.rows.insert(
+            at,
+            Row {
+                name: self.current.clone(),
+                theme: Some(theme.clone()),
+                builtin: false,
+                error: None,
+                auto: false,
+            },
+        );
+        self.cursor = at;
+        self.in_use = Some(theme.clone());
         self
     }
 
     /// The same picker over a reloaded catalog, the cursor on `name` when it
-    /// is still there.
-    pub fn rebuilt(&self, catalog: &Catalog, name: &str, mode: ColorMode) -> Self {
-        let mut p = Self::new(catalog, &self.current, mode);
+    /// is still there; `auto` as for `new`.
+    pub fn rebuilt(
+        &self,
+        catalog: &Catalog,
+        name: &str,
+        mode: ColorMode,
+        auto: Option<&Theme>,
+    ) -> Self {
+        let mut p = Self::new(catalog, &self.current, self.key, mode, auto);
         if let Some(t) = &self.in_use {
             p = p.with_in_use(t);
         }
@@ -174,17 +207,25 @@ impl Picker {
             KeyCode::PageDown => go((at + 8).min(ok.len().saturating_sub(1))),
             KeyCode::Esc | KeyCode::Char('T') => return PickCmd::Close,
             KeyCode::Enter => {
-                return match self.preview() {
-                    Some(t) => PickCmd::Keep(t.name.to_string()),
-                    None => PickCmd::None,
+                return match self.rows.get(self.cursor) {
+                    Some(r) if r.auto => PickCmd::Keep(THEME_AUTO.to_string()),
+                    Some(Row { theme: Some(t), .. }) => PickCmd::Keep(t.name.to_string()),
+                    _ => PickCmd::None,
                 }
             }
             KeyCode::Char('c') => {
-                return match self.rows.get(self.cursor) {
-                    Some(r) if r.builtin => PickCmd::Copy(r.name.clone()),
-                    Some(r) => PickCmd::NotBuiltin(r.name.clone()),
-                    None => PickCmd::None,
-                }
+                let Some(r) = self.rows.get(self.cursor) else {
+                    return PickCmd::None;
+                };
+                let name = match (&r.theme, r.auto) {
+                    (Some(t), true) => t.name.to_string(),
+                    _ => r.name.clone(),
+                };
+                return if r.builtin {
+                    PickCmd::Copy(name)
+                } else {
+                    PickCmd::NotBuiltin(name)
+                };
             }
             _ => None,
         };
@@ -257,10 +298,10 @@ pub fn render(frame: &mut Frame, area: Rect, p: &Picker, t: &Theme, hits: &Hits)
                 spans.push(Span::raw("  "));
                 let (tag, style) = if r.name == p.current {
                     ("current", t.accent())
-                } else if !r.builtin {
-                    ("file", t.muted())
-                } else {
+                } else if r.builtin || r.auto {
                     ("", t.muted())
+                } else {
+                    ("file", t.muted())
                 };
                 spans.push(Span::styled(text::fit(tag, TAG_W), style));
                 if show_swatches {
@@ -372,7 +413,7 @@ mod tests {
 
     #[test]
     fn rows_cursor_and_keys() {
-        let mut p = Picker::new(&catalog(), "nord", ColorMode::TrueColor);
+        let mut p = Picker::new(&catalog(), "nord", "tui.theme", ColorMode::TrueColor, None);
         assert_eq!(p.rows.len(), 10);
         assert_eq!(p.highlighted(), Some("nord"));
         assert!(p.rows[0].builtin && !p.rows[8].builtin);
@@ -398,20 +439,89 @@ mod tests {
     }
 
     #[test]
+    fn a_tui_theme_picker_lists_auto_first() {
+        let mode = ColorMode::TrueColor;
+        // Under auto: the auto row is current and previews what auto shows.
+        let mut p = Picker::new(&catalog(), "auto", "tui.theme", mode, Some(&Theme::LIGHT));
+        assert_eq!(p.rows.len(), 11);
+        assert_eq!((p.cursor, p.highlighted()), (0, Some("auto")));
+        assert_eq!(p.preview(), Some(&Theme::LIGHT));
+        assert_eq!(p.key(key(KeyCode::Enter)), PickCmd::Keep("auto".into()));
+        assert_eq!(
+            p.key(key(KeyCode::Char('c'))),
+            PickCmd::Copy("gig-light".into()),
+            "c copies the theme the row shows"
+        );
+        p.key(key(KeyCode::Down));
+        assert_eq!(p.highlighted(), Some("gig-dark"));
+        assert_eq!(p.key(key(KeyCode::Enter)), PickCmd::Keep("gig-dark".into()));
+        p.key(key(KeyCode::Home));
+        assert_eq!(p.highlighted(), Some("auto"));
+
+        // Pinned: the cursor on the pinned theme, auto still first.
+        let p = Picker::new(&catalog(), "nord", "tui.theme", mode, Some(&Theme::DARK));
+        assert_eq!(p.highlighted(), Some("nord"));
+        assert_eq!(p.rows[0].name, "auto");
+
+        // A theme whose file is gone comes after auto, and a rebuild keeps
+        // both rows.
+        let mut gone = Theme::NORD.clone();
+        gone.name = "dracula-copy".into();
+        let p = Picker::new(
+            &catalog(),
+            "dracula-copy",
+            "tui.theme",
+            mode,
+            Some(&Theme::DARK),
+        )
+        .with_in_use(&gone);
+        let names = |p: &Picker| [p.rows[0].name.clone(), p.rows[1].name.clone()];
+        assert_eq!(names(&p), ["auto", "dracula-copy"]);
+        assert_eq!(p.highlighted(), Some("dracula-copy"));
+        let r = p.rebuilt(&catalog(), "auto", mode, Some(&Theme::DARK));
+        assert_eq!(names(&r), ["auto", "dracula-copy"]);
+        assert_eq!(r.highlighted(), Some("auto"));
+
+        // Auto showing a theme file: c says it is a file already.
+        let c = catalog();
+        let mine = c.get("zz-mine").unwrap().clone();
+        let mut p = Picker::new(&c, "auto", "tui.theme", mode, Some(&mine));
+        assert_eq!(
+            p.key(key(KeyCode::Char('c'))),
+            PickCmd::NotBuiltin("zz-mine".into())
+        );
+    }
+
+    #[test]
     fn a_theme_whose_file_is_gone_stays_current() {
         let mut gone = Theme::NORD.clone();
         gone.name = "dracula-copy".into();
-        let p = Picker::new(&catalog(), "dracula-copy", ColorMode::TrueColor).with_in_use(&gone);
+        let p = Picker::new(
+            &catalog(),
+            "dracula-copy",
+            "tui.theme",
+            ColorMode::TrueColor,
+            None,
+        )
+        .with_in_use(&gone);
         assert_eq!(p.cursor, 0);
         assert_eq!(p.rows[0].name, "dracula-copy");
         assert_eq!(p.preview(), Some(&gone), "opening previews nothing else");
         // Listed themes get no extra row.
-        let p = Picker::new(&catalog(), "nord", ColorMode::TrueColor).with_in_use(&Theme::NORD);
+        let p = Picker::new(&catalog(), "nord", "tui.theme", ColorMode::TrueColor, None)
+            .with_in_use(&Theme::NORD);
         assert_eq!(p.rows.iter().filter(|r| r.name == "nord").count(), 1);
         assert_eq!(p.in_use, None);
         // A rebuild keeps the row.
-        let p = Picker::new(&catalog(), "dracula-copy", ColorMode::TrueColor).with_in_use(&gone);
-        let r = p.rebuilt(&catalog(), "dracula-copy", ColorMode::TrueColor);
+        let p = Picker::new(
+            &catalog(),
+            "dracula-copy",
+            "tui.theme",
+            ColorMode::TrueColor,
+            None,
+        )
+        .with_in_use(&gone);
+        let r = p.rebuilt(&catalog(), "dracula-copy", ColorMode::TrueColor, None);
         assert_eq!(r.rows[0].name, "dracula-copy");
     }
 }

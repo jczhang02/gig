@@ -8,26 +8,37 @@ use gig_core::config::{Config, Paths, Tui};
 use gig_core::db;
 use gig_core::services::Ctx;
 use gig_tui::app::{App, Outcome};
-use gig_tui::theme::{ColorMode, Theme};
+use gig_tui::theme::{Appearance, ColorMode, Theme};
 use gig_tui::themes::{self, Catalog};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
 
-/// A gig home laid out as `GIG_HOME=<dir>` gives it.
+/// A gig home laid out as `GIG_HOME=<dir>` gives it, on a dark terminal.
 fn app_in(dir: &Path, settings: &Tui) -> App {
+    app_on(dir, settings, Appearance::Dark)
+}
+
+fn app_on(dir: &Path, settings: &Tui, appearance: Appearance) -> App {
     let paths = Paths::under_root(dir);
     paths.ensure_dirs().unwrap();
     let conn = db::open(&paths.db_file).unwrap();
     let config = Config::load(&paths.config_file).unwrap();
     let catalog = Catalog::load(&paths.themes_dir());
-    let (theme, _) = catalog.pick(settings.theme.as_deref());
+    let (theme, _) = catalog.pick(gig_tui::theme_name(settings, appearance));
     let ctx = Ctx {
         paths,
         config,
         conn,
     };
-    let mut app = App::new(ctx, settings, theme, catalog, ColorMode::TrueColor);
+    let mut app = App::new(
+        ctx,
+        settings,
+        theme,
+        catalog,
+        ColorMode::TrueColor,
+        appearance,
+    );
     app.refresh();
     app
 }
@@ -202,6 +213,179 @@ fn theme_selection_writes_tui_theme_and_esc_restores() {
     assert_eq!(s.session[0], None);
 }
 
+#[test]
+fn t_under_auto_writes_the_slot_of_the_appearance() {
+    let dir = TempDir::new().unwrap();
+    let paths = Paths::under_root(dir.path());
+    let mut app = app_on(dir.path(), &Tui::default(), Appearance::Light);
+    assert_eq!(app.theme.name, "gig-light");
+
+    press(&mut app, KeyCode::Char('T'));
+    let p = app.ui.picker.as_ref().unwrap();
+    assert_eq!(p.key, "tui.theme_light");
+    assert_eq!(p.highlighted(), Some("gig-light"));
+    press(&mut app, KeyCode::End);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.theme, Theme::DRACULA);
+    let text = std::fs::read_to_string(&paths.config_file).unwrap();
+    assert_eq!(text, "[tui]\ntheme_light = \"dracula\"\n");
+    assert_eq!(app.running.theme, "auto", "auto stays on");
+
+    // On a dark terminal T writes the dark slot.
+    let dir = TempDir::new().unwrap();
+    let mut app = app_in(dir.path(), &Tui::default());
+    press(&mut app, KeyCode::Char('T'));
+    assert_eq!(app.ui.picker.as_ref().unwrap().key, "tui.theme_dark");
+}
+
+#[test]
+fn slot_rows_write_their_key_and_only_the_slot_in_use_shows() {
+    let dir = TempDir::new().unwrap();
+    let paths = Paths::under_root(dir.path());
+    let mut app = app_in(dir.path(), &Tui::default());
+    press(&mut app, KeyCode::Char(','));
+
+    // The light slot on a dark terminal: written, the screen stays dark.
+    go_to(&mut app, "tui.theme_light");
+    press(&mut app, KeyCode::Enter);
+    let p = app.ui.picker.as_ref().unwrap();
+    assert_eq!(p.key, "tui.theme_light");
+    assert_eq!(p.highlighted(), Some("gig-light"), "the slot's theme");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.theme.name, "gig-dark");
+    let i = |k| gig_tui::settings::Settings::index(k).unwrap();
+    let s = app.ui.settings.as_ref().unwrap();
+    assert_eq!(s.values[i("tui.theme_light")], "catppuccin-latte");
+    assert_eq!(s.session[i("tui.theme_light")], None);
+
+    // The dark slot is the one on screen.
+    go_to(&mut app, "tui.theme_dark");
+    press(&mut app, KeyCode::Enter);
+    let p = app.ui.picker.as_ref().unwrap();
+    assert_eq!(p.highlighted(), Some("gig-dark"));
+    for _ in 0..6 {
+        press(&mut app, KeyCode::Down);
+    }
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.theme, Theme::NORD);
+
+    // Pinning one theme leaves auto; T then writes tui.theme.
+    go_to(&mut app, "tui.theme");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.ui.picker.as_ref().unwrap().key, "tui.theme");
+    press(&mut app, KeyCode::End);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.theme, Theme::DRACULA);
+    assert_eq!(app.running.theme, "dracula");
+    press(&mut app, KeyCode::Char('T'));
+    assert_eq!(app.ui.picker.as_ref().unwrap().key, "tui.theme");
+    press(&mut app, KeyCode::Esc);
+
+    let text = std::fs::read_to_string(&paths.config_file).unwrap();
+    assert_eq!(
+        text,
+        "[tui]\ntheme_light = \"catppuccin-latte\"\ntheme_dark = \"nord\"\ntheme = \"dracula\"\n"
+    );
+}
+
+#[test]
+fn the_auto_row_unpins_the_theme() {
+    let dir = TempDir::new().unwrap();
+    let paths = Paths::under_root(dir.path());
+    let mut app = app_on(dir.path(), &Tui::default(), Appearance::Light);
+    assert_eq!(app.theme, Theme::LIGHT);
+    press(&mut app, KeyCode::Char(','));
+    go_to(&mut app, "tui.theme");
+
+    // Under auto the picker opens on the auto row, previewing the screen
+    // as it is.
+    press(&mut app, KeyCode::Enter);
+    let p = app.ui.picker.as_ref().unwrap();
+    assert_eq!((p.cursor, p.highlighted()), (0, Some("auto")));
+    assert_eq!(p.preview(), Some(&Theme::LIGHT));
+    press(&mut app, KeyCode::End);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.theme, Theme::DRACULA);
+    assert_eq!(app.running.theme, "dracula");
+
+    // Pinned: auto still heads the list, showing the light slot's theme.
+    press(&mut app, KeyCode::Enter);
+    let p = app.ui.picker.as_ref().unwrap();
+    assert_eq!(p.highlighted(), Some("dracula"));
+    assert_eq!(p.rows[0].name, "auto");
+    press(&mut app, KeyCode::Home);
+    assert_eq!(
+        app.ui.picker.as_ref().unwrap().preview(),
+        Some(&Theme::LIGHT)
+    );
+    press(&mut app, KeyCode::Enter);
+
+    assert!(app.ui.picker.is_none());
+    let text = std::fs::read_to_string(&paths.config_file).unwrap();
+    assert_eq!(text, "[tui]\ntheme = \"auto\"\n");
+    assert_eq!(app.running.theme, "auto");
+    assert_eq!(app.theme, Theme::LIGHT, "the slot of the appearance");
+    let s = app.ui.settings.as_ref().unwrap();
+    assert_eq!(s.values[s.cursor], "auto");
+    assert_eq!(
+        app.ui.toast.as_ref().unwrap().text,
+        "saved tui.theme = auto"
+    );
+    // T writes the slot again.
+    press(&mut app, KeyCode::Char('T'));
+    assert_eq!(app.ui.picker.as_ref().unwrap().key, "tui.theme_light");
+    press(&mut app, KeyCode::Esc);
+
+    // T on a pinned theme lists auto too, previewing the slot of the
+    // terminal's appearance.
+    let pinned = Tui {
+        theme: "nord".into(),
+        ..Tui::default()
+    };
+    let dir = TempDir::new().unwrap();
+    let mut app = app_on(dir.path(), &pinned, Appearance::Light);
+    press(&mut app, KeyCode::Char('T'));
+    let p = app.ui.picker.as_ref().unwrap();
+    assert_eq!(p.key, "tui.theme");
+    assert_eq!(p.highlighted(), Some("nord"));
+    assert_eq!(p.rows[0].name, "auto");
+    assert_eq!(p.rows[0].theme.as_ref(), Some(&Theme::LIGHT));
+}
+
+#[test]
+fn a_slot_write_keeps_a_theme_pinned_by_a_flag() {
+    let dir = TempDir::new().unwrap();
+    // `--theme nord` over a config.toml that says nothing.
+    let pinned = Tui {
+        theme: "nord".into(),
+        ..Tui::default()
+    };
+    let mut app = app_in(dir.path(), &pinned);
+    assert_eq!(app.theme, Theme::NORD);
+    press(&mut app, KeyCode::Char(','));
+    go_to(&mut app, "tui.theme_light");
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::End);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.running.theme, "nord");
+    assert_eq!(app.running.theme_light, "dracula");
+    assert_eq!(app.theme, Theme::NORD);
+}
+
+#[test]
+fn an_old_config_with_light_opens_the_dashboard() {
+    let dir = TempDir::new().unwrap();
+    let paths = Paths::under_root(dir.path());
+    paths.ensure_dirs().unwrap();
+    std::fs::write(&paths.config_file, "[tui]\nlight = true\n").unwrap();
+    let config = Config::load(&paths.config_file).unwrap();
+    assert_eq!(config.tui.light, Some(true));
+    let app = app_in(dir.path(), &config.tui);
+    assert_eq!(app.theme.name, "gig-dark", "light selects nothing");
+}
+
 /// The section 15 example, with an accent to change.
 fn theme_file(accent: &str) -> String {
     let t = Theme::CATPPUCCIN_MOCHA;
@@ -222,7 +406,7 @@ fn hot_reload_picks_up_an_edited_theme_file() {
     let file = themes_dir.join("mine.toml");
     std::fs::write(&file, theme_file("#b4befe")).unwrap();
     let settings = Tui {
-        theme: Some("mine".into()),
+        theme: "mine".into(),
         ..Tui::default()
     };
     let mut app = app_in(dir.path(), &settings);
@@ -310,15 +494,10 @@ fn c_copies_a_builtin_in_the_documented_format() {
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.starts_with("# gig theme, copied from the built-in nord."));
     assert!(text.contains("\nbg       = \"#2e3440\"\n"), "{text}");
-    assert!(text.contains("\nbar_now  = \"#c2a3bb\"\n"), "{text}");
-    let loaded = themes::load_file(&path).unwrap();
-    assert_eq!(
-        Theme {
-            name: "nord".into(),
-            ..loaded
-        },
-        Theme::NORD
-    );
+    assert!(text.contains("\nbar_now  = \"#c4a6bd\"\n"), "{text}");
+    let mut loaded = themes::load_file(&path).unwrap();
+    loaded.name = "nord".into();
+    assert_eq!(loaded, Theme::NORD);
 
     // An existing copy is never overwritten.
     std::fs::write(&path, theme_file("#123456")).unwrap();

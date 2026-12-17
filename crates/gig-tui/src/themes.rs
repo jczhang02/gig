@@ -1,12 +1,14 @@
 //! User theme files and the catalogue of available themes
-//! (docs/v2/TUI-DESIGN.md sections 14.2 and 15).
+//! (docs/v2/TUI-DESIGN.md section 14.2; the format is the 2026-09-29
+//! section 15 with the slot `active` added).
 //!
-//! A theme file is `<themes_dir>/<name>.toml` with exactly the 15 slot keys
+//! A theme file is `<themes_dir>/<name>.toml` with exactly the 16 slot keys
 //! of the built-ins, each `"#rrggbb"`. A user file shadows the built-in of
 //! the same name. Broken files never block anything: they are reported and
 //! skipped.
 
 use crate::theme::{Theme, SLOTS};
+use gig_core::config::THEME_AUTO;
 use ratatui::style::Color;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -65,6 +67,13 @@ impl Catalog {
                         broken.push(Broken { path, name, detail });
                         continue;
                     }
+                    // `theme = "auto"` means the terminal's choice, so a
+                    // file of that name could never be selected.
+                    if name == THEME_AUTO {
+                        let detail = "auto is reserved for following the terminal".into();
+                        broken.push(Broken { path, name, detail });
+                        continue;
+                    }
                     match read_and_parse(&path, &name) {
                         Ok(t) => user.push(t),
                         Err(detail) => broken.push(Broken { path, name, detail }),
@@ -101,17 +110,16 @@ impl Catalog {
         self.themes.iter().find(|t| t.name == name)
     }
 
-    /// The theme to open with, plus a warning for the message row. `None`
-    /// selects `gig-dark`. An unknown name or a broken file falls back to
-    /// `gig-dark` with the reason; a theme below the contrast thresholds
-    /// still loads, with its first failure as the warning.
-    pub fn pick(&self, name: Option<&str>) -> (Theme, Option<String>) {
+    /// The theme called `name`, plus a warning for the message row. An
+    /// unknown name or a broken file falls back to `gig-dark` with the
+    /// reason; a theme below the contrast thresholds still loads, with its
+    /// first failure as the warning.
+    pub fn pick(&self, name: &str) -> (Theme, Option<String>) {
         let default = || {
             self.get(Theme::DEFAULT_NAME)
                 .cloned()
                 .unwrap_or(Theme::GIG_DARK)
         };
-        let name = name.unwrap_or(Theme::DEFAULT_NAME);
         if let Some(b) = self.broken.iter().find(|b| b.name == name) {
             let warning = format!("{}, using {}", b.reason(), Theme::DEFAULT_NAME);
             return (default(), Some(warning));
@@ -175,10 +183,8 @@ pub fn parse(name: &str, text: &str) -> Result<Theme, String> {
     if let Some(key) = SLOTS.iter().find(|k| !table.contains_key(**k)) {
         return Err(format!("missing key \"{key}\""));
     }
-    let mut theme = Theme {
-        name: Cow::Owned(name.to_string()),
-        ..Theme::GIG_DARK
-    };
+    let mut theme = Theme::GIG_DARK;
+    theme.name = Cow::Owned(name.to_string());
     for key in SLOTS {
         let colour = table[key]
             .as_str()
@@ -186,10 +192,10 @@ pub fn parse(name: &str, text: &str) -> Result<Theme, String> {
             .ok_or_else(|| format!("\"{key}\" is not #rrggbb"))?;
         *theme.slot_mut(key).expect("slot") = colour;
     }
-    Ok(theme)
+    Ok(theme.with_chips())
 }
 
-/// A theme as a theme file (section 15): the 15 slot keys in file order,
+/// A theme as a theme file (section 14.2): the 16 slot keys in file order,
 /// aligned, each `"#rrggbb"`, after a comment naming where it came from.
 pub fn to_toml(theme: &Theme, comment: &str) -> String {
     let mut out = String::new();
@@ -231,15 +237,15 @@ pub fn copy_builtin(dir: &Path, name: &str) -> std::io::Result<(PathBuf, bool)> 
     let comment = format!(
         "gig theme, copied from the built-in {name}.\n\
          The file name is the theme name; every key is a colour \"#rrggbb\".\n\
-         Slots and rules: docs/v2/TUI-DESIGN.md sections 2 and 15."
+         Slots and rules: docs/v2/TUI-DESIGN.md sections 2 and 14."
     );
     std::fs::write(&path, to_toml(&theme, &comment))?;
     Ok((path, true))
 }
 
 /// Modification times of the `.toml` files in the themes directory, for hot
-/// reload on the refresh tick (TUI-SPEC 8.1). Equal stamps mean nothing was
-/// added, removed or rewritten.
+/// reload on the refresh tick (TUI-SPEC section 7). Equal stamps mean
+/// nothing was added, removed or rewritten.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Stamps(Vec<(PathBuf, Option<std::time::SystemTime>)>);
 
@@ -276,7 +282,8 @@ fn parse_hex(s: &str) -> Option<Color> {
 mod tests {
     use super::*;
 
-    /// The complete example of TUI-DESIGN.md section 15.
+    /// The complete example of the 2026-09-29 TUI-DESIGN.md section 15,
+    /// with `active` added.
     const MOCHA_SOFT: &str = r##"
 bg       = "#1e1e2e"
 surface  = "#181825"
@@ -289,6 +296,7 @@ accent   = "#b4befe"
 key      = "#cdd6f4"
 unpaid   = "#f38ba8"
 warranty = "#fab387"
+active   = "#a6e3a1"
 queued   = "#89b4fa"
 archived = "#969cb4"
 bar      = "#6c7086"
@@ -316,9 +324,54 @@ bar_now  = "#B4BEFE"
         assert!(cat.broken.is_empty());
         assert_eq!(cat.names().len(), 9);
         assert_eq!(cat.names()[8], "mocha-soft");
-        let (picked, warning) = cat.pick(Some("mocha-soft"));
+        let (picked, warning) = cat.pick("mocha-soft");
         assert_eq!(picked, t);
         assert_eq!(warning, None);
+    }
+
+    #[test]
+    fn a_file_without_active_is_invalid() {
+        let old = MOCHA_SOFT.replace("active   = \"#a6e3a1\"\n", "");
+        assert_eq!(
+            parse("mocha-soft", &old).unwrap_err(),
+            "missing key \"active\""
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(dir.path(), "mocha-soft.toml", &old);
+        assert_eq!(
+            load_file(&path).unwrap_err(),
+            "theme mocha-soft: missing key \"active\""
+        );
+        let (t, w) = Catalog::load(dir.path()).pick("mocha-soft");
+        assert_eq!(t, Theme::GIG_DARK);
+        assert_eq!(
+            w.unwrap(),
+            "theme mocha-soft: missing key \"active\", using gig-dark"
+        );
+    }
+
+    #[test]
+    fn a_loaded_file_has_its_own_chips() {
+        let t = parse("mocha-soft", MOCHA_SOFT).unwrap();
+        assert_eq!(
+            t.chip(gig_core::models::OrderStatus::InProgress),
+            Theme::CATPPUCCIN_MOCHA.chip(gig_core::models::OrderStatus::InProgress)
+        );
+        let red = parse("x", &MOCHA_SOFT.replace("\"#a6e3a1\"", "\"#ff0000\"")).unwrap();
+        let (_, fill) = red.chip(gig_core::models::OrderStatus::InProgress);
+        assert_eq!(fill, Color::Rgb(0x4b, 0x18, 0x25), "mix(#ff0000, bg, 0.20)");
+    }
+
+    #[test]
+    fn a_file_named_auto_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "auto.toml", MOCHA_SOFT);
+        let cat = Catalog::load(dir.path());
+        assert_eq!(cat.names().len(), 8);
+        assert_eq!(
+            cat.broken[0].reason(),
+            "theme auto: auto is reserved for following the terminal"
+        );
     }
 
     #[test]
@@ -379,22 +432,22 @@ bar_now  = "#B4BEFE"
         );
         let broken: Vec<&str> = cat.broken.iter().map(|b| b.name.as_str()).collect();
         assert_eq!(broken, ["Upper", "zz-broken"]);
-        let (_, w) = cat.pick(Some("Upper"));
+        let (_, w) = cat.pick("Upper");
         assert_eq!(
             w.unwrap(),
             "theme Upper: file name must be lowercase letters, digits and -, using gig-dark"
         );
 
-        let (t, w) = cat.pick(Some("zz-broken"));
+        let (t, w) = cat.pick("zz-broken");
         assert_eq!(t, Theme::GIG_DARK);
         assert_eq!(
             w.unwrap(),
             "theme zz-broken: missing key \"surface\", using gig-dark"
         );
-        let (t, w) = cat.pick(Some("nrod"));
+        let (t, w) = cat.pick("nrod");
         assert_eq!(t, Theme::GIG_DARK);
         assert_eq!(w.unwrap(), "unknown theme \"nrod\", using gig-dark");
-        assert_eq!(cat.pick(None), (Theme::GIG_DARK, None));
+        assert_eq!(cat.pick("gig-dark"), (Theme::GIG_DARK, None));
     }
 
     #[test]
@@ -405,7 +458,7 @@ bar_now  = "#B4BEFE"
             "murky.toml",
             &MOCHA_SOFT.replace("\"#a6adc8\"", "\"#45475a\""),
         );
-        let (t, w) = Catalog::load(dir.path()).pick(Some("murky"));
+        let (t, w) = Catalog::load(dir.path()).pick("murky");
         assert_eq!(t.name, "murky");
         assert!(w.unwrap().starts_with("theme murky: muted "), "warning");
     }

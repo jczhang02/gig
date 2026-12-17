@@ -608,11 +608,11 @@ mod tests {
     #[test]
     fn toasts_show_on_the_message_row() {
         let mut state = UiState {
-            toast: Some(crate::app::Toast::info("copied go.jczhang.cc/a30bd870")),
+            toast: Some(crate::app::Toast::info("copied go.jczhang.cc/0a1b2c3d")),
             ..UiState::default()
         };
         let buf = render(80, 24, &state, false);
-        assert!(row(&buf, 1).ends_with("copied go.jczhang.cc/a30bd870 "));
+        assert!(row(&buf, 1).ends_with("copied go.jczhang.cc/0a1b2c3d "));
         state.toast = Some(crate::app::Toast::warn(
             "unknown theme \"nrod\", using gig-dark",
         ));
@@ -965,7 +965,7 @@ mod tests {
                 r.packages = vec![gig_core::models::Package {
                     id: 1,
                     order_id: 7,
-                    package_id: "sers-colitis-analysis-delivery-2026-08-26".into(),
+                    package_id: "ftir-polymer-analysis-delivery-2026-08-26".into(),
                     kind: gig_core::models::PackageKind::Full,
                     dir: String::new(),
                     manifest_path: String::new(),
@@ -978,7 +978,7 @@ mod tests {
                     channel: Some(gig_core::models::Channel::Oss),
                     uploader: None,
                     remote_url: None,
-                    short_url: Some("https://go.jczhang.cc/a30bd870".into()),
+                    short_url: Some("https://go.jczhang.cc/0a1b2c3d".into()),
                     expires_at: None,
                     created_at: "2026-08-26T10:00:00Z".into(),
                     updated_at: "2026-08-26T10:00:00Z".into(),
@@ -1009,8 +1009,8 @@ mod tests {
             "take-home      480 CNY",
             "Next",
             "Packages  1",
-            "  sers-colitis-analysis-delivery-2026-08-26",
-            "  full \u{b7} sent \u{b7} oss \u{b7} 08-26  go.jczhang.cc/a30bd870",
+            "  ftir-polymer-analysis-delivery-2026-08-26",
+            "  full \u{b7} sent \u{b7} oss \u{b7} 08-26  go.jczhang.cc/0a1b2c3d",
             "Latest status  1",
             "  09-20  预览已发送, 等客户确认.",
             "Client questions  1",
@@ -1081,7 +1081,7 @@ mod tests {
             assert!(crate::text::width(r) != 1, "a one-character row: {rows:?}");
         }
         assert!(
-            rows.iter().any(|r| r == "go.jczhang.cc/a30bd870"),
+            rows.iter().any(|r| r == "go.jczhang.cc/0a1b2c3d"),
             "{rows:?}"
         );
         // Pane entries are capped at 2 rows, the second ending in an ellipsis.
@@ -1499,7 +1499,7 @@ mod tests {
 
     fn new_order_popup(error: bool) -> popup::Popup {
         use crate::popup::{Field, Form};
-        let mut slug = Field::text("slug", "sers-colitis-v2");
+        let mut slug = Field::text("slug", "ftir-polymer-v2");
         if error {
             slug.error = Some("slug already exists".into());
         }
@@ -1508,7 +1508,7 @@ mod tests {
             crate::actions::FormKind::NewOrder,
             vec![
                 slug,
-                Field::text("title", "小鼠结肠炎 SERS 二期"),
+                Field::text("title", "高分子薄膜 FTIR 二期"),
                 Field::text("price", ""),
                 Field::select("type", &["tool", "cv_ml"], "cv_ml"),
                 Field::toggle("from draft", false),
@@ -1587,11 +1587,11 @@ mod tests {
         .unwrap();
         let buf = term.backend().buffer().clone();
         let text = all(&buf);
-        let (y, slug) = line_of(&text, "sers-colitis-v2").unwrap();
+        let (y, slug) = line_of(&text, "ftir-polymer-v2").unwrap();
         let y = y as u16;
         // Marker in the padding, label right-aligned in 14 cells, the band.
         assert!(
-            slug.contains("\u{2502}\u{258e}           slug  sers-colitis-v2"),
+            slug.contains("\u{2502}\u{258e}           slug  ftir-polymer-v2"),
             "{slug}"
         );
         let mx = crate::text::width(&slug[..slug.find('\u{258e}').unwrap()]) as u16;
@@ -1686,10 +1686,10 @@ mod tests {
         // The pane title shifts one cell left: `与` covered one more cell
         // than `具` now does.
         let titles = [
-            "小鼠结肠炎 SERS 光谱分析与图表改版",
-            "TK DTF 生产图纵向压缩工具",
-            "x小鼠结肠炎 SERS 光谱分析与图表改版",
-            "小鼠结肠炎 SERS 光谱分析与图表改版",
+            "高分子薄膜 FTIR 光谱分析与图表改版",
+            "KB PNG 素材图纵向压缩工具",
+            "x高分子薄膜 FTIR 光谱分析与图表改版",
+            "高分子薄膜 FTIR 光谱分析与图表改版",
         ];
         let mut prev = Buffer::empty(Rect::new(0, 0, w, h));
         let mut screen = Screen::new(w, h);
@@ -1841,8 +1841,9 @@ mod tests {
             &running,
             &std::path::Path::new(&home).join(".config/gig/config.toml"),
         );
-        s.cursor = 2;
-        s.errors[2] =
+        let refresh = crate::settings::Settings::index("tui.refresh_seconds").unwrap();
+        s.cursor = refresh;
+        s.errors[refresh] =
             Some("invalid input: tui.refresh_seconds must be a whole number from 0 to 60".into());
         UiState {
             settings: Some(s),
@@ -1859,8 +1860,12 @@ mod tests {
             if std::env::var_os("GIG_PRINT").is_some() {
                 println!("{text}");
             }
-            // Every schema row: key path, value and help.
-            for e in gig_core::config::schema::ENTRIES {
+            // Every schema row that fits: key path, value and help. At
+            // 80x24 the General rows are below the fold.
+            let fits = |e: &&gig_core::config::schema::Entry| {
+                h >= 45 || e.section == gig_core::config::schema::SECTION_DASHBOARD
+            };
+            for e in gig_core::config::schema::ENTRIES.iter().filter(fits) {
                 assert!(text.contains(e.key), "{w}x{h}: {}\n{text}", e.key);
                 assert!(text.contains(e.help), "{w}x{h}: {}\n{text}", e.help);
             }
@@ -1869,14 +1874,19 @@ mod tests {
                 "writes ~/.config/gig/config.toml",
                 "Dashboard",
                 "General",
+                "\u{2039} auto \u{203a}",
                 "\u{2039} gig-dark \u{203a}",
+                "\u{2039} gig-light \u{203a}",
                 "[x] yes",
                 "this session no",
                 "! invalid input: tui.refresh_seconds must be a whole number",
-                "0.6",
-                "CNY",
             ] {
                 assert!(text.contains(s), "{w}x{h}: {s}\n{text}");
+            }
+            if h >= 45 {
+                assert!(text.contains("0.6") && text.contains("CNY"), "{text}");
+            } else {
+                assert!(text.contains("\u{2193} 5 more"), "{text}");
             }
             // The orders list is hidden; the footer names the row's keys.
             assert!(!text.contains("tk-denoise"), "{text}");
@@ -1906,7 +1916,8 @@ mod tests {
     #[test]
     fn settings_scroll_keeps_the_cursor_row_in_view() {
         let mut state = settings_state();
-        state.settings.as_mut().unwrap().cursor = 6;
+        let last = gig_core::config::schema::ENTRIES.len() - 1;
+        state.settings.as_mut().unwrap().cursor = last;
         let text = all(&render(60, 16, &state, false));
         assert!(text.contains("general.default_cut_ratio"), "{text}");
         assert!(text.contains("above"), "{text}");
@@ -1921,7 +1932,7 @@ mod tests {
         use gig_core::config::Config;
         let file = Config::default();
         let mut running = file.clone();
-        running.tui.theme = Some("mocha-soft".into());
+        running.tui.theme = "mocha-soft".into();
         for (w, h) in [(64u16, 16u16), (60, 16), (80, 17)] {
             for cursor in 0..gig_core::config::schema::ENTRIES.len() {
                 let mut st = crate::settings::Settings::new(
@@ -1992,7 +2003,7 @@ mod tests {
         use gig_core::config::Config;
         let file = Config::default();
         let mut running = file.clone();
-        running.tui.theme = Some("catppuccin-latte".into());
+        running.tui.theme = "catppuccin-latte".into();
         let st = crate::settings::Settings::new(
             Ok(file),
             &running,
@@ -2038,7 +2049,9 @@ mod tests {
             picker: Some(crate::picker::Picker::new(
                 &catalog,
                 current,
+                "tui.theme",
                 crate::theme::ColorMode::TrueColor,
+                None,
             )),
             ..sample()
         }
@@ -2089,5 +2102,30 @@ mod tests {
         // Closing restores (the app's theme was never changed).
         state.picker = None;
         assert_eq!(render(80, 24, &state, true)[(0, 0)].bg, Theme::DARK.bg);
+    }
+
+    #[test]
+    fn the_auto_row_heads_the_picker_and_previews_its_theme() {
+        let catalog = crate::themes::Catalog::load(std::path::Path::new("/nonexistent"));
+        let state = UiState {
+            picker: Some(crate::picker::Picker::new(
+                &catalog,
+                "auto",
+                "tui.theme",
+                crate::theme::ColorMode::TrueColor,
+                Some(&Theme::LIGHT),
+            )),
+            ..sample()
+        };
+        let buf = render(80, 24, &state, true);
+        let text = all(&buf);
+        if std::env::var_os("GIG_PRINT").is_some() {
+            println!("{text}");
+        }
+        let (auto, l) = line_of(&text, " auto ").unwrap();
+        assert!(l.contains("current") && !l.contains("file"), "{l}");
+        let (dark, l) = line_of(&text, " gig-dark ").unwrap();
+        assert!(auto + 1 == dark && !l.contains("current"), "{l}");
+        assert_eq!(buf[(0, 0)].bg, Theme::LIGHT.bg, "the screen previews it");
     }
 }

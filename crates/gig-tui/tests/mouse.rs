@@ -7,7 +7,7 @@ use gig_core::config::{Config, Paths, Tui};
 use gig_core::db;
 use gig_core::services::Ctx;
 use gig_tui::app::{App, Outcome, View};
-use gig_tui::theme::ColorMode;
+use gig_tui::theme::{Appearance, ColorMode};
 use gig_tui::themes::Catalog;
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
@@ -19,18 +19,26 @@ const W: u16 = 120;
 const H: u16 = 36;
 
 fn app_in(dir: &Path, settings: &Tui) -> App {
+    let appearance = Appearance::Dark;
     let paths = Paths::under_root(dir);
     paths.ensure_dirs().unwrap();
     let conn = db::open(&paths.db_file).unwrap();
     let config = Config::load(&paths.config_file).unwrap();
     let catalog = Catalog::load(&paths.themes_dir());
-    let (theme, _) = catalog.pick(settings.theme.as_deref());
+    let (theme, _) = catalog.pick(gig_tui::theme_name(settings, appearance));
     let ctx = Ctx {
         paths,
         config,
         conn,
     };
-    let mut app = App::new(ctx, settings, theme, catalog, ColorMode::TrueColor);
+    let mut app = App::new(
+        ctx,
+        settings,
+        theme,
+        catalog,
+        ColorMode::TrueColor,
+        appearance,
+    );
     app.refresh();
     app
 }
@@ -169,7 +177,7 @@ fn a_deleted_theme_file_in_use_is_reported() {
     // A copy of a built-in, in use, then deleted.
     let (file, _) = gig_tui::themes::copy_builtin(&themes, "dracula").unwrap();
     let settings = Tui {
-        theme: Some("dracula-copy".into()),
+        theme: "dracula-copy".into(),
         ..Tui::default()
     };
     let mut app = app_in(dir.path(), &settings);
@@ -212,7 +220,7 @@ fn a_deleted_theme_file_in_use_is_reported() {
     std::fs::write(&nord, red.join("\n")).unwrap();
     std::fs::remove_file(&copy).unwrap();
     let settings = Tui {
-        theme: Some("nord".into()),
+        theme: "nord".into(),
         ..Tui::default()
     };
     let mut app = app_in(dir.path(), &settings);

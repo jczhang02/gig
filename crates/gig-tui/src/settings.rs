@@ -1,4 +1,4 @@
-//! The `,` Settings overlay (TUI-SPEC section 8.1): one row per entry of
+//! The `,` Settings overlay (TUI-SPEC section 8): one row per entry of
 //! gig-core's settings schema, grouped by section, edited in place. The
 //! overlay only holds what it shows; `App::write_setting` writes through
 //! gig-core and updates the running dashboard.
@@ -52,8 +52,8 @@ pub enum Cmd {
     Close,
     Quit,
     Help,
-    /// Open the theme picker (the `tui.theme` row, or `T`).
-    Pick,
+    /// Open the theme picker: `T` (`None`), or a theme row writing its key.
+    Pick(Option<&'static str>),
     /// `r`: reload the data and check the theme files, as in the views.
     Refresh,
     /// Validate and write `raw` at `key` through gig-core.
@@ -73,19 +73,8 @@ pub fn file_config(path: &Path) -> gig_core::Result<Config> {
     }
 }
 
-/// `key`'s value in `cfg` as the raw string a row shows and edits. An unset
-/// theme shows the theme it resolves to.
+/// `key`'s value in `cfg` as the raw string a row shows and edits.
 pub fn raw_value(cfg: &Config, key: &str) -> String {
-    if key == "tui.theme" {
-        return cfg.tui.theme.clone().unwrap_or_else(|| {
-            let name = if cfg.tui.light {
-                Theme::LIGHT_NAME
-            } else {
-                Theme::DEFAULT_NAME
-            };
-            name.to_string()
-        });
-    }
     match cfg.get(key) {
         Ok(toml::Value::String(s)) => s,
         Ok(toml::Value::Float(f)) => format_number(f),
@@ -294,7 +283,7 @@ impl Settings {
             KeyCode::Esc | KeyCode::Char(',') => return Cmd::Close,
             KeyCode::Char('q') => return Cmd::Quit,
             KeyCode::Char('?') => return Cmd::Help,
-            KeyCode::Char('T') => return Cmd::Pick,
+            KeyCode::Char('T') => return Cmd::Pick(None),
             KeyCode::Char('r') => return Cmd::Refresh,
             KeyCode::Up | KeyCode::Char('k') => self.move_to(i.saturating_sub(1)),
             KeyCode::Down | KeyCode::Char('j') => self.move_to((i + 1).min(last)),
@@ -308,7 +297,9 @@ impl Settings {
                         raw: (!on).to_string(),
                     };
                 }
-                Kind::Select(SelectSource::Theme) => return Cmd::Pick,
+                Kind::Select(SelectSource::Theme | SelectSource::ThemeOrAuto) => {
+                    return Cmd::Pick(Some(e.key))
+                }
                 Kind::Select(SelectSource::Static(options)) => {
                     return Cmd::Write {
                         key: e.key,
@@ -778,10 +769,13 @@ mod tests {
         let file = Config::default();
         let mut running = file.clone();
         running.tui.icons = false;
-        running.tui.theme = Some("nord".into());
+        running.tui.theme = "nord".into();
         let s = Settings::new(Ok(file), &running, Path::new("/x/config.toml"));
         let i = |k| Settings::index(k).unwrap();
-        assert_eq!(s.values[i("tui.theme")], "gig-dark");
+        assert_eq!(s.values[i("tui.theme")], "auto");
+        assert_eq!(s.values[i("tui.theme_dark")], "gig-dark");
+        assert_eq!(s.values[i("tui.theme_light")], "gig-light");
+        assert_eq!(s.session[i("tui.theme_dark")], None);
         assert_eq!(s.values[i("tui.icons")], "true");
         assert_eq!(s.values[i("tui.refresh_seconds")], "2");
         assert_eq!(s.values[i("general.default_cut_ratio")], "0.6");
@@ -793,8 +787,19 @@ mod tests {
     #[test]
     fn keys_by_kind() {
         let mut s = open();
-        // Theme row: Enter opens the picker.
-        assert_eq!(s.key(key(KeyCode::Enter)), Cmd::Pick);
+        // Theme rows: Enter opens the picker for that key.
+        assert_eq!(s.key(key(KeyCode::Enter)), Cmd::Pick(Some("tui.theme")));
+        s.key(key(KeyCode::Down));
+        assert_eq!(
+            s.key(key(KeyCode::Enter)),
+            Cmd::Pick(Some("tui.theme_dark"))
+        );
+        s.key(key(KeyCode::Down));
+        assert_eq!(
+            s.key(key(KeyCode::Enter)),
+            Cmd::Pick(Some("tui.theme_light"))
+        );
+        assert_eq!(s.key(key(KeyCode::Char('T'))), Cmd::Pick(None));
         // Icons: Space flips.
         s.key(key(KeyCode::Down));
         assert_eq!(
@@ -859,10 +864,11 @@ mod tests {
     fn r_refreshes_and_a_refusal_goes_when_the_cursor_leaves() {
         let mut s = open();
         assert_eq!(s.key(key(KeyCode::Char('r'))), Cmd::Refresh);
-        s.cursor = 2;
+        let refresh = Settings::index("tui.refresh_seconds").unwrap();
+        s.cursor = refresh;
         s.refused("tui.refresh_seconds", "must be 0 to 60".into());
         s.key(key(KeyCode::Down));
-        assert_eq!(s.errors[2], None);
+        assert_eq!(s.errors[refresh], None);
         // While typing, `r` is text.
         s.key(key(KeyCode::Up));
         s.key(key(KeyCode::Enter));
