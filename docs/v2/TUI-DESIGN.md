@@ -327,7 +327,7 @@ With these, every built-in passes 14.4; chip text reaches 4.5:1 at `t <= 0.25`, 
 
 ### 14.5 256 colours and NO_COLOR
 
-Unchanged from the 2026-09-29 design sections 14.5 and 14.6, plus: under NO_COLOR chips are drawn as `[delivered]` without fill, group dots stay as `●`, the selected row keeps `❯` and the bold slug.
+Unchanged from the 2026-09-29 design sections 14.5 and 14.6, plus: under NO_COLOR chips are drawn as `[delivered]` without fill, group dots stay as `●`, the selected row keeps `❯` and the bold slug. In 256 colours each slot takes the nearest index (cube or grey ramp) that keeps its rules of 14.4, given the slots placed before it: `bg` first, then `surface` and `sel` off `bg`'s index and within their ranges (so tiles never vanish into the page), the inks at their ratios on the three grounds, the four hues apart from each other and from `accent`, chip fills off `sel`'s index and chip labels at 4.5:1 on their fill. Where the palette has no such index the plain nearest one is used; every built-in theme meets 14.4 in 256 colours (tested).
 
 ## 15. Tests and artifacts
 
