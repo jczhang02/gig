@@ -242,8 +242,8 @@ pub fn panel_height(state: &UiState, area_width: u16, room: u16) -> u16 {
     u16::try_from(rows + 1).unwrap_or(u16::MAX)
 }
 
-// Any key closes the panel, so when the dock is too short for it the
-// wheel scrolls it (`shortcuts_offset`) and the theme row counts the rest.
+// When the dock is too short for the panel, the wheel and the arrow and
+// page keys scroll it (`shortcuts_offset`) and the theme row counts the rest.
 pub fn render_panel(frame: &mut Frame, area: Rect, cx: &RenderCx) {
     let t = cx.theme;
     if area.height == 0 {
@@ -255,6 +255,7 @@ pub fn render_panel(frame: &mut Frame, area: Rect, cx: &RenderCx) {
     let visible = usize::from(area.height.saturating_sub(1));
     let hidden = l.rows().saturating_sub(visible);
     let offset = cx.state.shortcuts_offset.min(hidden);
+    cx.state.shortcuts_fit.set((hidden, visible));
     cx.state.hits.pane(area, Pane::Shortcuts);
     for (i, col) in l.cols.iter().enumerate() {
         let cx0 = x + (l.col_w * i) as u16;

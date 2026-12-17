@@ -1908,7 +1908,10 @@ fn long_warnings_wrap_to_the_terminal() {
         .lines()
         .skip_while(|r| !r.starts_with("● warning"))
         .collect();
-    assert!(rows.len() >= 2 && rows[1].starts_with("  paid --received"), "{out}");
+    assert!(
+        rows.len() >= 2 && rows[1].starts_with("  paid --received"),
+        "{out}"
+    );
 }
 
 #[cfg(unix)]

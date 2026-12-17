@@ -823,6 +823,50 @@ mod tests {
     }
 
     #[test]
+    fn arrow_and_page_keys_scroll_an_overflowing_shortcuts_panel() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut state = UiState {
+            focus: Focus::Panel(Panel::Shortcuts),
+            ..UiState::default()
+        };
+        let key = |state: &mut UiState, code| {
+            state.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        };
+        let text = |state: &UiState| all(&render(60, 16, state, true));
+        assert!(text(&state).contains("\u{2193} 7 more"), "{}", text(&state));
+        assert!(!text(&state).contains("\u{2191} 1 more"));
+        key(&mut state, KeyCode::Down);
+        assert_eq!(state.focus, Focus::Panel(Panel::Shortcuts));
+        assert_eq!(state.shortcuts_offset, 1);
+        assert!(text(&state).contains("\u{2191} 1 more"));
+        key(&mut state, KeyCode::Up);
+        assert_eq!(state.shortcuts_offset, 0);
+        key(&mut state, KeyCode::Up);
+        assert_eq!(state.shortcuts_offset, 0);
+        key(&mut state, KeyCode::PageDown);
+        key(&mut state, KeyCode::PageDown);
+        key(&mut state, KeyCode::PageDown);
+        let end = text(&state);
+        assert!(
+            end.contains("\u{2191} 7 more") && !end.contains("\u{2193} 7"),
+            "{end}"
+        );
+        assert_eq!(state.focus, Focus::Panel(Panel::Shortcuts));
+        key(&mut state, KeyCode::PageUp);
+        assert!(state.shortcuts_offset < 99);
+        key(&mut state, KeyCode::Char('x'));
+        assert_eq!(state.focus, Focus::List);
+        // A panel that fits has nothing to scroll: the arrow closes it.
+        let mut roomy = UiState {
+            focus: Focus::Panel(Panel::Shortcuts),
+            ..UiState::default()
+        };
+        render(120, 36, &roomy, true);
+        key(&mut roomy, KeyCode::Down);
+        assert_eq!(roomy.focus, Focus::List);
+    }
+
+    #[test]
     fn shortcuts_panel_replaces_the_input_box() {
         for (w, h) in [(60, 16), (80, 24), (120, 36), (200, 50)] {
             let mut state = UiState {

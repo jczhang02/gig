@@ -124,9 +124,12 @@ pub struct UiState {
     // until answered, so the two never show at once.
     pub form: Option<Form>,
     pub menu_row: usize,
-    // Rows of the shortcuts panel scrolled off by the wheel when the dock
-    // is too short for it; any key closes the panel, so keys never scroll.
+    // Rows of the shortcuts panel scrolled off when the dock is too short
+    // for it.
     pub shortcuts_offset: usize,
+    // Rows hidden below the first screen and rows shown, as the last frame
+    // of the panel found them; zero hidden means arrows close it.
+    pub shortcuts_fit: std::cell::Cell<(usize, usize)>,
     /// Selected order id in the Orders and History lists. An id rather than a
     /// row index so the selection survives re-sorting on refresh; `None` or a
     /// vanished id means the first row.
@@ -181,6 +184,7 @@ impl Default for UiState {
             form: None,
             menu_row: 0,
             shortcuts_offset: 0,
+            shortcuts_fit: std::cell::Cell::new((0, 0)),
             selected: None,
             selected_draft: None,
             kept: [None; 3],
@@ -747,8 +751,24 @@ impl UiState {
                 }
             };
         }
-        // Any key closes the shortcuts panel and does nothing else.
+        // A panel taller than the dock scrolls on the arrow and page keys;
+        // any other key closes it and does nothing else.
         if let Focus::Panel(_) = self.focus {
+            let (hidden, visible) = self.shortcuts_fit.get();
+            let step = match key.code {
+                _ if hidden == 0 => None,
+                KeyCode::Down => Some(1),
+                KeyCode::Up => Some(-1),
+                KeyCode::PageDown => Some(visible.max(1) as isize),
+                KeyCode::PageUp => Some(-(visible.max(1) as isize)),
+                _ => None,
+            };
+            if let Some(step) = step {
+                let at = self.shortcuts_offset.min(hidden);
+                self.shortcuts_offset = at.saturating_add_signed(step).min(hidden);
+                return Outcome::None;
+            }
+            self.shortcuts_offset = 0;
             self.focus = Focus::List;
             return Outcome::None;
         }
