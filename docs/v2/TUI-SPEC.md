@@ -9,7 +9,7 @@ A terminal dashboard for JC, the one human interface to gig. Agents keep using t
 - Crate `gig-tui` (Rust, ratatui 0.30 + crossterm 0.29, `ratatui-textarea` for multi-line fields), calling `gig-core` directly. Same state machine, same rules as the CLI.
 - Reference: Claude Code's terminal UI (input box, `/` command menu, numbered dialogs, status line, result lines), adapted to a full-screen dashboard. Full screen (alternate screen), because the data refreshes every `--refresh` seconds.
 - Entry: `gig` with no subcommand launches the dashboard when stdin and stdout are terminals; otherwise clap's missing-subcommand error, exit 2. `gig tui` stays as an alias.
-- Flags (on bare `gig` and on `gig tui`): `--theme <name|auto>`, `--refresh <seconds>` (default 2, 0 disables), `--mouse` / `--no-mouse`, `--no-icons` (text labels without Nerd Font glyphs), `--list-themes` (prints the theme names, one per line, and exits). Removed: `--light`. The dashboard is drawn for a Nerd Font (JC uses JetBrainsMono Nerd Font Mono).
+- Flags (on bare `gig` and on `gig tui`): `--theme <name|auto>`, `--refresh <seconds>` (default 2, 0 disables), `--mouse` / `--no-mouse`, `--no-icons` (text labels without Nerd Font glyphs; it also goes after any other command, for its printed view), `--list-themes` (prints the theme names, one per line, and exits). Removed: `--light`. The dashboard is drawn for a Nerd Font (JC uses JetBrainsMono Nerd Font Mono).
 - Inside a project directory it preselects that **Order**.
 
 ## 2. Screen
@@ -134,4 +134,4 @@ Targets decided in issue 07: in Detail a click on a package, artifact or link ro
 
 ## 11. Out of scope
 
-Package building, archive execution, deleting anything, opening a browser, launching agents, inline (non-alternate-screen) rendering, a GUI. CLI human output (ADR 0003) follows this look in a second phase, tracked in `.scratch/tui-redesign/`.
+Package building, archive execution, deleting anything, opening a browser, launching agents, inline (non-alternate-screen) rendering, a GUI. CLI human output (ADR 0003) follows this look as TUI-DESIGN.md section 16 prints it (issue 08).

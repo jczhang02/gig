@@ -575,8 +575,10 @@ pub struct TuiArgs {
     /// built-in or themes/<name>.toml file pins one ([tui] theme, default auto)
     #[arg(long, value_name = "NAME|auto")]
     pub theme: Option<String>,
-    /// Text labels without Nerd Font glyphs ([tui] icons = false)
-    #[arg(long)]
+    /// Text labels without Nerd Font glyphs, in the dashboard and in the
+    /// views printed on a terminal (after the command: `gig ls --no-icons`;
+    /// [tui] icons = false)
+    #[arg(long, global = true)]
     pub no_icons: bool,
     /// Auto-refresh period in seconds, 0 disables ([tui] refresh_seconds, default 2)
     #[arg(long, value_name = "SECONDS")]
@@ -633,6 +635,29 @@ mod tests {
         assert_eq!(theme(&["--theme", "nord"]).as_deref(), Some("nord"));
         let err = parse(&["--light"]).unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+
+    #[test]
+    fn no_icons_goes_after_any_command() {
+        let icons_off = |args: &[&str]| {
+            Cli::try_parse_from([&["gig"], args].concat())
+                .unwrap()
+                .tui
+                .no_icons
+        };
+        assert!(icons_off(&["ls", "--no-icons"]));
+        assert!(icons_off(&["package", "ls", "x", "--no-icons"]));
+        assert!(icons_off(&["--no-icons"]));
+        assert!(!icons_off(&["ls"]));
+        match Cli::try_parse_from(["gig", "tui", "--no-icons"])
+            .unwrap()
+            .command
+        {
+            Some(Command::Tui(t)) => assert_eq!(t.opts().icons, Some(false)),
+            other => panic!("{other:?}"),
+        }
+        // Top-level flags conflict with subcommands, as `--json` does.
+        assert!(Cli::try_parse_from(["gig", "--no-icons", "ls"]).is_err());
     }
 
     #[test]

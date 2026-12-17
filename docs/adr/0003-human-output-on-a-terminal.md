@@ -19,8 +19,12 @@ sessions also showed agents piping every read through `python3 -c` or
   two never disagree. `ls`, `show`, `doctor`, `package ls` and `draft ls`
   have their own views; every other command goes through a generic
   renderer (key/value rows, tables for lists, sections for nested values).
-- The look follows docs/v2/TUI-DESIGN.md and the dashboard's chosen theme
-  (status hues, muted labels, no boxes). `NO_COLOR` turns colour off.
+- The look follows docs/v2/TUI-DESIGN.md sections 2, 3 and 5 (colour
+  roles, typography, glyphs) and the dashboard's chosen theme: status
+  chips, `●` result lines, `└` trees, `muted` and `dim` inks, Nerd Font
+  icons (off with `--no-icons` after the command or `tui.icons = false`).
+  Section 16 there records how each view applies them. `NO_COLOR` turns
+  colour off.
 - On a terminal an error is one line on stderr: command, message, code.
   Exit codes do not change.
 

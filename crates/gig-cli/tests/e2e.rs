@@ -1106,21 +1106,14 @@ mod doctor_baidupcs {
     }
 }
 
-// The test plays the terminal on a pty: it answers OSC 11 with
-// `background` (`None`: DA1 only, as a terminal without OSC 11 does), then
-// sends `q` once a frame is drawn.
+// The terminal's end and the program's end of a new pty of `cols` x `rows`.
 #[cfg(unix)]
-fn dashboard_on_a_terminal(args: &[&str], background: Option<&str>) -> (String, bool) {
-    use std::io::{Read, Write};
-    use std::os::fd::{AsRawFd, FromRawFd};
-    use std::os::unix::process::CommandExt;
-    use std::time::{Duration, Instant};
-
-    let root = tempfile::tempdir().unwrap();
+fn openpty(cols: u16, rows: u16) -> (fs::File, fs::File) {
+    use std::os::fd::FromRawFd;
     let (mut terminal, mut program) = (0, 0);
     let size = libc::winsize {
-        ws_row: 24,
-        ws_col: 80,
+        ws_row: rows,
+        ws_col: cols,
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
@@ -1138,23 +1131,30 @@ fn dashboard_on_a_terminal(args: &[&str], background: Option<&str>) -> (String, 
     };
     assert_eq!(rc, 0, "openpty: {}", std::io::Error::last_os_error());
     // SAFETY: both descriptors are open and owned by nothing else.
-    let (mut terminal, program) = unsafe {
+    unsafe {
         (
             fs::File::from_raw_fd(terminal),
             fs::File::from_raw_fd(program),
         )
-    };
+    }
+}
+
+// `gig` with the pty's program end as stdin, stdout, stderr and
+// controlling terminal, so it can open /dev/tty as a program in a
+// terminal does.
+#[cfg(unix)]
+fn gig_on(program: &fs::File, home: &Path, args: &[&str]) -> Command {
+    use std::os::unix::process::CommandExt;
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_gig"));
     cmd.args(args)
-        .env("GIG_HOME", root.path())
+        .env("GIG_HOME", home)
         .env("COLORTERM", "truecolor")
         .env("TERM", "xterm-256color")
         .stdin(program.try_clone().unwrap())
         .stdout(program.try_clone().unwrap())
         .stderr(program.try_clone().unwrap());
     // SAFETY: setsid and ioctl are async-signal-safe; the child gets its
-    // own session with the pty as controlling terminal, so it can open
-    // /dev/tty as a program in a terminal does.
+    // own session with the pty as controlling terminal.
     unsafe {
         cmd.pre_exec(|| {
             if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
@@ -1163,7 +1163,21 @@ fn dashboard_on_a_terminal(args: &[&str], background: Option<&str>) -> (String, 
             Ok(())
         });
     }
-    let mut child = cmd.spawn().unwrap();
+    cmd
+}
+
+// The test plays the terminal on a pty: it answers OSC 11 with
+// `background` (`None`: DA1 only, as a terminal without OSC 11 does), then
+// sends `q` once a frame is drawn.
+#[cfg(unix)]
+fn dashboard_on_a_terminal(args: &[&str], background: Option<&str>) -> (String, bool) {
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
+    use std::time::{Duration, Instant};
+
+    let root = tempfile::tempdir().unwrap();
+    let (mut terminal, program) = openpty(80, 24);
+    let mut child = gig_on(&program, root.path(), args).spawn().unwrap();
     drop(program);
 
     let mut out = Vec::new();
@@ -1240,3 +1254,487 @@ fn theme_auto_follows_the_terminal_background() {
         assert!(screen.contains(page), "{args:?} {background:?}: no {page}");
     }
 }
+
+// Printed views (README, top: on a terminal the same result prints as a
+// readable view). The fixture has an order in every state, a long CJK
+// title, a Pan Share, a Short Link, a Folder Copy, an artifact, notes, a
+// scorecard and quote drafts, written through gig-core into the real
+// database; dates count back from today, so days in status stay put.
+#[cfg(unix)]
+fn printed_fixture(env: &Env) {
+    use gig_core::clock;
+    use gig_core::config::{Config, Paths};
+    use gig_core::models::{Channel, OrderStatus as S, PackageKind, PackageStatus, ProjectType};
+    use gig_core::repo::{artifacts, events, orders as repo_orders, packages};
+    use gig_core::services::{drafts, orders, Ctx};
+
+    let paths = Paths::under_root(env.root.path());
+    let config = Config::load(&paths.config_file).unwrap();
+    let conn = gig_core::db::open(&paths.db_file).unwrap();
+    let ctx = Ctx {
+        paths,
+        config,
+        conn,
+    };
+    let today = clock::today();
+    let ago = |days: i64| clock::date_plus_days(&today, -days).unwrap();
+    let at = |days: i64| format!("{}T09:00:00Z", ago(days));
+    type Spec<'a> = (
+        &'a str,
+        &'a str,
+        ProjectType,
+        i64,
+        S,
+        Vec<(&'static str, String)>,
+    );
+    let specs: Vec<Spec> = vec![
+        (
+            "lake-sediment-paper-opt",
+            "南方水库底泥重金属预测模型优化与《环境科学学报》矢量图修订",
+            ProjectType::ResearchWriting,
+            160_000,
+            S::Delivered,
+            vec![
+                ("created_at", at(40)),
+                ("started_at", at(39)),
+                ("delivered_at", at(26)),
+            ],
+        ),
+        (
+            "volleyball-spike-gui",
+            "3D CNN 排球扣杀动作识别图形程序",
+            ProjectType::CvMl,
+            100_000,
+            S::Delivered,
+            vec![
+                ("created_at", at(20)),
+                ("started_at", at(19)),
+                ("delivered_at", at(3)),
+            ],
+        ),
+        (
+            "ftir-polymer-analysis",
+            "高分子薄膜 FTIR 光谱分析与图表改版",
+            ProjectType::DataProcessing,
+            120_000,
+            S::Paid,
+            vec![
+                ("created_at", at(30)),
+                ("delivered_at", at(12)),
+                ("paid_at", ago(10)),
+                ("received_at", ago(8)),
+                ("warranty_until", clock::date_plus_days(&today, 15).unwrap()),
+            ],
+        ),
+        (
+            "lidar-ground-filter",
+            "LiDAR point cloud ground filtering script",
+            ProjectType::Tool,
+            310_000,
+            S::Paid,
+            vec![
+                ("created_at", at(60)),
+                ("delivered_at", at(45)),
+                ("paid_at", ago(40)),
+                ("received_at", ago(40)),
+                ("warranty_until", ago(10)),
+            ],
+        ),
+        (
+            "music-education-review-paper",
+            "音乐教育方向核心期刊综述论文",
+            ProjectType::ResearchWriting,
+            1_300_000,
+            S::InProgress,
+            vec![("created_at", at(76)), ("started_at", at(74))],
+        ),
+        (
+            "pump-full-hydraulics",
+            "PUMP 后续单：完整版分段水力与模型整合",
+            ProjectType::Tool,
+            600_000,
+            S::InProgress,
+            vec![("created_at", at(9)), ("started_at", at(8))],
+        ),
+        (
+            "kb-png-compress",
+            "KB PNG 素材图纵向压缩工具",
+            ProjectType::Custom,
+            80_000,
+            S::Queued,
+            vec![("created_at", at(2))],
+        ),
+        (
+            "invoice-ocr-batch",
+            "发票识别与报销单批量整理",
+            ProjectType::CvMl,
+            450_000,
+            S::Archived,
+            vec![
+                ("created_at", at(200)),
+                ("delivered_at", at(180)),
+                ("paid_at", ago(176)),
+                ("warranty_until", ago(146)),
+                ("archived_at", at(140)),
+            ],
+        ),
+        (
+            "stock-crawler",
+            "股票数据爬虫",
+            ProjectType::DataProcessing,
+            50_000,
+            S::Cancelled,
+            vec![("created_at", at(100)), ("cancelled_at", at(98))],
+        ),
+    ];
+    for (slug, title, kind, price, status, dates) in &specs {
+        let created = orders::new(
+            &ctx,
+            &orders::NewOrderInput {
+                slug,
+                title,
+                price_minor: Some(*price),
+                currency: None,
+                cut_ratio: None,
+                project_type: *kind,
+                material_path: None,
+                platform: Some("xianyu"),
+                external_id: None,
+                client_words: (*slug == "lake-sediment-paper-opt").then_some(
+                    "图要矢量格式, 《环境科学学报》的模板; 两周内交初稿, 之后按审稿意见改",
+                ),
+                from_draft: false,
+                adopt: false,
+                adopt_status: None,
+                no_scaffold: true,
+            },
+        )
+        .unwrap();
+        let id = created.order.id;
+        repo_orders::set_status(&ctx.conn, id, *status).unwrap();
+        if *status == S::Cancelled {
+            repo_orders::set_text(&ctx.conn, id, "cancel_reason", Some("客户另找他人")).unwrap();
+        }
+        for (col, value) in dates {
+            repo_orders::set_text(&ctx.conn, id, col, Some(value)).unwrap();
+        }
+    }
+    let id = |slug: &str| repo_orders::resolve(&ctx.conn, slug).unwrap().id;
+    let package = |order: &str,
+                   package_id: &str,
+                   kind: PackageKind,
+                   status: PackageStatus,
+                   channel: Option<Channel>,
+                   uploader: Option<&str>,
+                   remote_url: Option<&str>,
+                   short_url: Option<&str>,
+                   days: i64| {
+        let stamp = at(days);
+        let sent = (status == PackageStatus::Sent).then_some(stamp.as_str());
+        packages::upsert(
+            &ctx.conn,
+            &packages::NewPackage {
+                order_id: id(order),
+                package_id,
+                kind,
+                dir: "",
+                manifest_path: "",
+                zip_path: "",
+                zip_sha256: None,
+                file_count: Some(if kind == PackageKind::Full { 86 } else { 1 }),
+                status,
+                checked_at: Some(&stamp),
+                sent_at: sent,
+                channel,
+                uploader,
+                remote_url,
+                short_url,
+                expires_at: None,
+                created_at: &stamp,
+            },
+        )
+        .unwrap();
+    };
+    package(
+        "lake-sediment-paper-opt",
+        "lake-sediment-paper-opt-preview-2026-12-14",
+        PackageKind::Preview,
+        PackageStatus::Sent,
+        Some(Channel::Oss),
+        Some("s3:r2"),
+        Some("https://r2.example.com/soil-preview.pdf"),
+        Some("https://go.jczhang.cc/4d5e6f70"),
+        28,
+    );
+    package(
+        "lake-sediment-paper-opt",
+        "lake-sediment-paper-opt-v1.0.0",
+        PackageKind::Full,
+        PackageStatus::Sent,
+        Some(Channel::Pan),
+        Some("baidupcs"),
+        Some("https://pan.baidu.com/s/1AbCdEfGhIjKlMnOpQr_xYQ?pwd=x7k2"),
+        None,
+        26,
+    );
+    package(
+        "pump-full-hydraulics",
+        "pump-full-hydraulics-preview",
+        PackageKind::Preview,
+        PackageStatus::Sent,
+        Some(Channel::Folder),
+        Some("folder:vm"),
+        Some("/mnt/virtiofs/pump-full-hydraulics/pump-full-hydraulics-preview.pdf"),
+        None,
+        2,
+    );
+    package(
+        "pump-full-hydraulics",
+        "pump-full-hydraulics-v2.1.0",
+        PackageKind::Full,
+        PackageStatus::Checked,
+        None,
+        None,
+        None,
+        None,
+        1,
+    );
+    artifacts::insert(
+        &ctx.conn,
+        &artifacts::NewArtifact {
+            order_id: id("lake-sediment-paper-opt"),
+            local_path: Some("/home/jc/dev/lake-sediment-paper-opt/reviewer-response.pdf"),
+            uploader: Some("s3:r2"),
+            remote_url: Some("https://r2.example.com/reviewer-response.pdf"),
+            short_url: Some("https://go.jczhang.cc/8f9e0d1c"),
+            expires_at: None,
+            uploaded_at: &at(25),
+        },
+    )
+    .unwrap();
+    orders::change(
+        &ctx,
+        Some("lake-sediment-paper-opt"),
+        "加一张矢量版流程图, 并按审稿意见重排图 3 的色标",
+        20_000,
+    )
+    .unwrap();
+    events::insert(
+        &ctx.conn,
+        id("pump-full-hydraulics"),
+        "check_rejected",
+        Some("pump-full-hydraulics-preview: secrets in config/.env"),
+        &at(1),
+    )
+    .unwrap();
+    for (slug, days, text) in [
+        ("lake-sediment-paper-opt", 27, "客户确认收到预览, 等待最终确认"),
+        (
+            "lake-sediment-paper-opt",
+            25,
+            "sent the reviewer response with the vector figures; the client will forward it to the journal",
+        ),
+    ] {
+        repo_orders::append_note(&ctx.conn, id(slug), &at(days), text).unwrap();
+    }
+    orders::scorecard(
+        &ctx,
+        Some("ftir-polymer-analysis"),
+        &orders::ScorecardInput {
+            decisions: 3,
+            repeat_questions: 1,
+            cleanups: 0,
+            report_reworks: 0,
+            score: 4,
+            note: Some("清楚的需求, 一次改版".into()),
+        },
+    )
+    .unwrap();
+    drafts::new(
+        &ctx,
+        "pcb-defect-yolo",
+        Some("PCB 缺陷检测 YOLO 模型训练与部署"),
+        Some("/mnt/materials/pcb"),
+        Some(ProjectType::CvMl),
+    )
+    .unwrap();
+    drafts::new(&ctx, "mono-ocr", Some("Mono OCR"), None, None).unwrap();
+    drafts::drop(&ctx, "mono-ocr", "预算太低, 不做了", true).unwrap();
+}
+
+// What `gig <args>` prints on a pty `cols` wide, the terminal's own `\r\n`
+// back to `\n`.
+#[cfg(unix)]
+fn printed(env: &Env, args: &[&str], cols: u16, vars: &[(&str, &str)]) -> String {
+    use std::io::Read;
+    let (mut terminal, program) = openpty(cols, 40);
+    let mut cmd = gig_on(&program, env.root.path(), args);
+    // The looks come from the test, not from the shell that runs it.
+    for var in [
+        "NO_COLOR",
+        "GIG_TUI_THEME",
+        "GIG_TUI_THEME_DARK",
+        "GIG_TUI_THEME_LIGHT",
+        "GIG_TUI_ICONS",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd.envs(vars.iter().copied());
+    let mut child = cmd.spawn().unwrap();
+    // The read below ends only once no copy of the program's end is open.
+    drop(cmd);
+    drop(program);
+    let mut out = Vec::new();
+    let mut buf = [0u8; 65536];
+    // Linux reports EIO once the program's end is closed.
+    while let Ok(n) = terminal.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    child.wait().unwrap();
+    String::from_utf8(out).unwrap().replace("\r\n", "\n")
+}
+
+#[cfg(unix)]
+fn strip_sgr(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        for c in chars.by_ref() {
+            if c == 'm' {
+                break;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(unix)]
+const PRINTED: [(&str, &[&str]); 8] = [
+    ("ls", &["ls"]),
+    ("ls-all", &["ls", "--all"]),
+    ("show", &["show", "lake-sediment-paper-opt"]),
+    ("show-paid", &["show", "ftir-polymer-analysis"]),
+    ("package-ls", &["package", "ls", "pump-full-hydraulics"]),
+    ("draft-ls", &["draft", "ls", "--all"]),
+    ("doctor", &["doctor"]),
+    (
+        "dry-run",
+        &["cancel", "kb-png-compress", "--reason", "客户改主意"],
+    ),
+];
+
+// README, top: on a terminal the views fit the terminal and wear the
+// dashboard's look; `--no-icons`, NO_COLOR and `--json` work there too.
+// Each view is also written as SVG to target/cli-shots/ (TUI-DESIGN
+// section 16), the repeatable artifact `rsvg-convert` turns into PNG.
+#[cfg(unix)]
+#[test]
+fn printed_views_fit_the_terminal_in_the_dashboard_look() {
+    let env = Env::new();
+    printed_fixture(&env);
+    let width = gig_tui::text::width;
+    for (name, args) in PRINTED {
+        for cols in [80u16, 120] {
+            let out = printed(&env, args, cols, &[]);
+            let plain = strip_sgr(&out);
+            // Paths and links are printed whole, so they can be copied: a
+            // row may pass the width only by one of them.
+            let whole = |row: &str| {
+                row.split(' ').any(|word| {
+                    (word.starts_with('/') || word.starts_with("http"))
+                        && width(row) - width(word) < usize::from(cols)
+                })
+            };
+            for row in plain.lines() {
+                assert!(
+                    width(row) <= usize::from(cols) || whole(row),
+                    "{name} at {cols}: {} cells: {row:?}\n{plain}",
+                    width(row)
+                );
+            }
+            // `auto` prints in the dark theme on any terminal; a light one
+            // is pinned by name.
+            for (theme, terms) in [
+                ("gig-dark", &shots::TERMINALS[..]),
+                ("gig-light", &shots::TERMINALS[1..]),
+            ] {
+                let out = printed(&env, args, cols, &[("GIG_TUI_THEME", theme)]);
+                for term in terms {
+                    shots::write(
+                        &format!("{name}-{theme}-on-{}-{cols}", term.name),
+                        &out,
+                        cols,
+                        term,
+                    );
+                }
+            }
+        }
+    }
+
+    let ls = printed(&env, &["ls"], 80, &[]);
+    let plain = strip_sgr(&ls);
+    // The requirement change put 200 on top of soil's 1,600.
+    assert!(plain.starts_with("● Owed  2 · 2,800 CNY\n"), "{plain}");
+    assert!(
+        !plain.contains(" paid             ·"),
+        "paid orders count days: {plain}"
+    );
+    assert!(
+        plain.contains("\n● In warranty  2 · 4,300 CNY\n"),
+        "{plain}"
+    );
+    // An archived order still waiting for its payout closes the list.
+    assert!(plain.contains("\n● Closed  1\n"), "{plain}");
+    assert!(
+        plain.contains("\u{f0ad} pump-full-hydraulics"),
+        "type icon: {plain}"
+    );
+    // Chips are filled; overdue days are bold.
+    assert!(ls.contains(" \u{f06a} delivered \x1b[0m"), "{ls:?}");
+    assert!(ls.contains("48;2;"), "{ls:?}");
+    assert!(ls.contains("\x1b[1;38;2;"), "{ls:?}");
+
+    let bare = strip_sgr(&printed(&env, &["ls", "--no-icons"], 80, &[]));
+    assert!(
+        !bare.chars().any(|c| ('\u{f000}'..='\u{f2e0}').contains(&c)),
+        "{bare}"
+    );
+    assert!(bare.contains("  pump-full-hydraulics   "), "{bare}");
+
+    let no_color = printed(
+        &env,
+        &["show", "lake-sediment-paper-opt"],
+        80,
+        &[("NO_COLOR", "1")],
+    );
+    assert!(!no_color.contains('\x1b'), "{no_color:?}");
+    assert!(
+        no_color.contains("[\u{f06a} delivered]  #1 lake-sediment-paper-opt"),
+        "{no_color}"
+    );
+
+    // The JSON document does not change by a byte on a terminal.
+    let piped = Command::new(env!("CARGO_BIN_EXE_gig"))
+        .args(["show", "ftir-polymer-analysis"])
+        .env("GIG_HOME", env.root.path())
+        .output()
+        .unwrap();
+    let forced = printed(&env, &["show", "ftir-polymer-analysis", "--json"], 80, &[]);
+    assert_eq!(forced, String::from_utf8(piped.stdout).unwrap());
+
+    let failed = strip_sgr(&printed(&env, &["show", "nope"], 80, &[]));
+    assert_eq!(
+        failed,
+        "● gig show: not found: order \"nope\"  (not_found)\n"
+    );
+}
+
+#[cfg(unix)]
+mod shots;
