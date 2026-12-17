@@ -545,7 +545,7 @@ pub fn menu(query: &str, s: Subject) -> Vec<Item> {
                     };
                     (NAME + exact + m.score, m.positions)
                 }
-                None => (fuzzy::score(q, &description)?.score, Vec::new()),
+                None => (fuzzy::word_prefix(q, &description)?.score, Vec::new()),
             };
             let item = Item {
                 cmd,
@@ -804,6 +804,13 @@ mod tests {
             assert_eq!(top(q, want.len()), *want, "/{q}");
         }
         assert!(menu("zzz", delivered).is_empty());
+        // A description matches where a word starts with the query, so
+        // letters scattered over words (`P`ick `a` theme) list nothing.
+        let pa = names(&menu("pa", delivered));
+        assert!(!pa.contains(&"theme"), "{pa:?}");
+        assert_eq!(pa, ["paid", "upload", "sent"], "package starts a word");
+        assert!(menu("ecord", delivered).is_empty(), "inside a word");
+        assert_eq!(names(&menu("a payment", delivered)), ["paid"]);
         // Matched letters of the name are reported for bold drawing.
         let up = &menu("ud", delivered)[0];
         assert_eq!(up.positions, [0, 5]);
