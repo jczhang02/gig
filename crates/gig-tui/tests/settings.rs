@@ -46,9 +46,7 @@ fn app_on(dir: &Path, settings: &Tui, appearance: Appearance) -> App {
 /// One key through the app's routing, then the outcomes that need no
 /// terminal. Returns what is left (quit, editor, actions).
 fn press(app: &mut App, code: KeyCode) -> Option<Outcome> {
-    let outcome = app
-        .ui
-        .handle_key(KeyEvent::new(code, KeyModifiers::NONE), 160);
+    let outcome = app.ui.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
     app.settle(outcome)
 }
 

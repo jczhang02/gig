@@ -2,6 +2,7 @@
 // the input box, three columns of keys grouped by what they act on.
 
 use crate::app::{UiState, View};
+use crate::commands::{self, Group};
 use crate::dock::TEXT_X;
 use crate::text;
 use crate::ui::RenderCx;
@@ -14,7 +15,9 @@ pub type Pair = (&'static str, &'static str);
 
 pub const COLUMNS: usize = 3;
 
-const GLOBAL: &[Pair] = &[
+// Keys that move around rather than run a command; the commands follow
+// from the registry.
+const NAV: &[Pair] = &[
     ("/", "commands"),
     ("f", "filter"),
     ("tab", "next view"),
@@ -22,41 +25,26 @@ const GLOBAL: &[Pair] = &[
     ("enter", "open"),
     ("esc", "back, clear"),
     ("\u{2191}\u{2193}", "select"),
-    ("r", "refresh"),
-    ("T", "theme"),
-    (",", "settings"),
-    ("M", "mouse on/off"),
-    ("q", "quit"),
 ];
 
-const ORDER: &[Pair] = &[
-    ("s", "start"),
-    ("p", "paid"),
-    ("$", "price"),
-    ("c", "change"),
-    ("n", "note"),
-    ("k", "score"),
-    ("x", "cancel"),
-    ("A", "archive preview"),
-    ("e", "edit JOB.md"),
-    ("y", "copy link"),
-    ("N", "new order"),
-];
+fn commands_of(group: Group) -> Vec<Pair> {
+    commands::ALL
+        .iter()
+        .filter(|c| c.group == group)
+        .map(|c| (c.key, c.label))
+        .collect()
+}
 
-const PACKAGE: &[Pair] = &[
-    ("u", "upload"),
-    ("m", "mark sent"),
-    ("U", "upload artifact"),
-];
+fn global() -> Vec<Pair> {
+    NAV.iter()
+        .copied()
+        .chain(commands_of(Group::Global))
+        .collect()
+}
 
-// Quote drafts are rows of Orders; `enter` on one shows its NOTES.md.
-const DRAFT: &[Pair] = &[("D", "new draft"), ("P", "promote")];
-
-const MONEY: &[Pair] = &[
-    ("enter", "open order"),
-    ("y", "copy link"),
-    ("esc", "close the month"),
-];
+// `y` and the other order keys act on the outstanding row: they are in the
+// `order` group.
+const MONEY: &[Pair] = &[("enter", "open order"), ("esc", "close the month")];
 
 const HISTORY: &[Pair] = &[("enter", "detail")];
 
@@ -75,22 +63,37 @@ const SETTINGS_GLOBAL: &[Pair] = &[
     ("q", "quit"),
 ];
 
-pub fn groups(state: &UiState) -> Vec<(&'static str, &'static [Pair])> {
+pub fn groups(state: &UiState) -> Vec<(&'static str, Vec<Pair>)> {
     if state.settings.is_some() {
-        return vec![("settings", SETTINGS), ("global", SETTINGS_GLOBAL)];
+        return vec![
+            ("settings", SETTINGS.to_vec()),
+            ("global", SETTINGS_GLOBAL.to_vec()),
+        ];
     }
+    let order = ("order", commands_of(Group::Order));
+    let package = ("package", commands_of(Group::Package));
     if state.detail_open {
-        return vec![("global", GLOBAL), ("order", ORDER), ("package", PACKAGE)];
+        return vec![("global", global()), order, package];
     }
     match state.view {
         View::Orders => vec![
-            ("global", GLOBAL),
-            ("order", ORDER),
-            ("package", PACKAGE),
-            ("draft", DRAFT),
+            ("global", global()),
+            order,
+            package,
+            ("draft", commands_of(Group::Draft)),
         ],
-        View::Money => vec![("global", GLOBAL), ("money", MONEY)],
-        View::History => vec![("global", GLOBAL), ("history", HISTORY)],
+        View::Money => vec![
+            ("global", global()),
+            order,
+            package,
+            ("money", MONEY.to_vec()),
+        ],
+        View::History => vec![
+            ("global", global()),
+            order,
+            package,
+            ("history", HISTORY.to_vec()),
+        ],
     }
 }
 
@@ -107,7 +110,7 @@ pub fn grid(state: &UiState) -> Vec<Vec<Cell>> {
     let mut items = Vec::new();
     for (heading, keys) in groups(state) {
         items.push(Cell::Heading(heading));
-        items.extend(keys.iter().map(|&k| Cell::Key(k)));
+        items.extend(keys.into_iter().map(Cell::Key));
     }
     let mut rows = items.len().div_ceil(COLUMNS).max(1);
     loop {
@@ -218,7 +221,7 @@ mod tests {
             let want: usize = groups(&state).iter().map(|(_, k)| k.len()).sum();
             assert_eq!(keys, want, "every key shown once");
         }
-        // Orders: 4 headings and 28 keys fit 11 rows plus the theme row.
+        // Orders: 4 headings and 29 keys fit 11 rows plus the theme row.
         let orders = UiState::default();
         assert_eq!(grid(&orders)[0].first(), Some(&Cell::Heading("global")));
         assert_eq!(panel_height(&orders), 12);

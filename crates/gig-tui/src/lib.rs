@@ -5,9 +5,12 @@
 
 pub mod actions;
 pub mod app;
+pub mod commands;
 pub mod data;
+pub mod dialog;
 pub mod dock;
 pub mod editor;
+pub mod fuzzy;
 pub mod help;
 pub mod icons;
 pub mod mouse;
