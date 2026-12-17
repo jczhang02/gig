@@ -1,7 +1,7 @@
-//! The `,` Settings overlay (TUI-SPEC section 8): one row per entry of
-//! gig-core's settings schema, grouped by section, edited in place. The
-//! overlay only holds what it shows; `App::write_setting` writes through
-//! gig-core and updates the running dashboard.
+// TUI-SPEC section 8: one row per entry of gig-core's settings schema,
+// which also validates every value. The overlay only holds what it shows;
+// `App::write_setting` writes through gig-core and updates the running
+// dashboard.
 
 use crate::text;
 use crate::theme::Theme;
@@ -16,54 +16,48 @@ use ratatui::Frame;
 use std::cell::Cell;
 use std::path::Path;
 
-/// Longest typed value; gig-core refuses anything it does not accept.
+// gig-core refuses anything it does not accept, so this only bounds the
+// typing.
 const EDIT_MAX: usize = 64;
 
-/// Step of `+`/`-` on a number row (the cut ratio).
 const NUMBER_STEP: f64 = 0.05;
 
-/// State of the open overlay. Everything is indexed like `schema::ENTRIES`.
+// Every Vec is indexed like `schema::ENTRIES`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
-    /// Row under the cursor.
     pub cursor: usize,
-    /// The value being typed into the cursor row (numbers and text).
     pub edit: Option<String>,
-    /// The value in config.toml, as a raw string (`true`, `2`, `0.6`, `CNY`).
+    // Raw strings from config.toml (`true`, `2`, `0.6`, `CNY`): the rows show
+    // and edit the file, not the session.
     pub values: Vec<String>,
-    /// The value the running dashboard uses when it differs from the file
-    /// (a flag or a `GIG_*` variable overrides it).
+    // Set only where the running dashboard differs from the file: a flag or a
+    // `GIG_*` variable overrides it.
     pub session: Vec<Option<String>>,
-    /// The last refusal per row, shown under it until the row is edited again.
     pub errors: Vec<Option<String>>,
-    /// Where accepted changes go, as shown in the title row.
     pub file: String,
-    /// config.toml could not be read or parsed: shown under the title.
     pub load_error: Option<String>,
-    /// First drawn line; kept between frames so the list does not jump.
+    // Kept between frames so the list does not jump.
     pub offset: Cell<usize>,
 }
 
-/// What a key in the overlay asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cmd {
     None,
     Close,
     Quit,
     Help,
-    /// Open the theme picker: `T` (`None`), or a theme row writing its key.
+    // `None` is `T`; a theme row passes the key it writes.
     Pick(Option<&'static str>),
-    /// `r`: reload the data and check the theme files, as in the views.
     Refresh,
-    /// Validate and write `raw` at `key` through gig-core.
     Write {
         key: &'static str,
+        // As typed: gig-core parses and validates it, so its refusal is
+        // the one shown.
         raw: String,
     },
 }
 
-/// The file's config (no `GIG_*` overrides): what the rows show and edit.
-/// An absent file is the defaults.
+// No `GIG_*` overrides: the rows show and edit the file itself.
 pub fn file_config(path: &Path) -> gig_core::Result<Config> {
     match std::fs::read_to_string(path) {
         Ok(text) => Config::parse(&text),
@@ -72,7 +66,6 @@ pub fn file_config(path: &Path) -> gig_core::Result<Config> {
     }
 }
 
-/// `key`'s value in `cfg` as the raw string a row shows and edits.
 pub fn raw_value(cfg: &Config, key: &str) -> String {
     match cfg.get(key) {
         Ok(toml::Value::String(s)) => s,
@@ -82,7 +75,6 @@ pub fn raw_value(cfg: &Config, key: &str) -> String {
     }
 }
 
-/// `0.6`, `1`, `0.65`: no trailing zeros.
 fn format_number(f: f64) -> String {
     let s = format!("{:.4}", f);
     let s = s.trim_end_matches('0').trim_end_matches('.');
@@ -93,8 +85,6 @@ fn format_number(f: f64) -> String {
     }
 }
 
-/// A gig-core error as a row shows it: one line, and for a file that does
-/// not parse, the file's name first.
 pub fn describe(e: &gig_core::Error, path: &Path) -> String {
     let msg = one_line(&e.to_string());
     match (e, path.file_name()) {
@@ -103,10 +93,9 @@ pub fn describe(e: &gig_core::Error, path: &Path) -> String {
     }
 }
 
-/// A gig-core error on one line. A TOML parse error spans several lines
-/// (the position, the source line, a `^` marker, the reason); a row has
-/// room for the position and the reason only:
-/// `TOML parse error at line 1, column 5: unclosed table, expected ']'`.
+// A TOML parse error spans several lines (the position, the source line, a
+// `^` marker, the reason); a row has room for the position and the reason
+// only: `TOML parse error at line 1, column 5: unclosed table, expected ']'`.
 pub fn one_line(msg: &str) -> String {
     let lines: Vec<&str> = msg
         .lines()
@@ -141,8 +130,6 @@ pub fn display_path(path: &Path, home: Option<&Path>) -> String {
 }
 
 impl Settings {
-    /// The overlay over `file` (the file's config, or why it failed) and
-    /// `running` (the dashboard's effective config).
     pub fn new(
         file: gig_core::Result<Config>,
         running: &Config,
@@ -171,7 +158,6 @@ impl Settings {
         s
     }
 
-    /// New values after a write (or on opening).
     pub fn update(&mut self, file: &Config, running: &Config) {
         for (i, e) in schema::ENTRIES.iter().enumerate() {
             let v = raw_value(file, e.key);
@@ -181,8 +167,8 @@ impl Settings {
         }
     }
 
-    /// The running dashboard changed without a write (`M`): only the
-    /// `this session` notes move.
+    // `M` changes the running dashboard without a write, so only the
+    // `this session` notes move.
     pub fn update_session(&mut self, running: &Config) {
         for (i, e) in schema::ENTRIES.iter().enumerate() {
             let now = raw_value(running, e.key);
@@ -190,8 +176,8 @@ impl Settings {
         }
     }
 
-    /// Put the cursor on row `i`. A refusal left under the row the cursor
-    /// leaves goes with it: it described a value that was never written.
+    // A refusal left under the row the cursor leaves goes with it: it
+    // described a value that was never written.
     pub fn move_to(&mut self, i: usize) {
         let i = i.min(schema::ENTRIES.len() - 1);
         if i != self.cursor {
@@ -206,12 +192,10 @@ impl Settings {
         &schema::ENTRIES[self.cursor.min(schema::ENTRIES.len() - 1)]
     }
 
-    /// Row index of `key`.
     pub fn index(key: &str) -> Option<usize> {
         schema::ENTRIES.iter().position(|e| e.key == key)
     }
 
-    /// A write of `key` was accepted: its error and any typing go.
     pub fn accepted(&mut self, key: &str) {
         if let Some(i) = Self::index(key) {
             self.errors[i] = None;
@@ -221,8 +205,7 @@ impl Settings {
         }
     }
 
-    /// gig-core refused `key`: the message goes under its row, the typed
-    /// value stays so it can be fixed.
+    // The typed value stays so it can be fixed.
     pub fn refused(&mut self, key: &str, message: String) {
         if let Some(i) = Self::index(key) {
             self.errors[i] = Some(message);
@@ -348,8 +331,8 @@ fn next_option<'a>(options: &[&'a str], current: &str) -> &'a str {
     options.get(next).copied().unwrap_or_default()
 }
 
-/// `+`/`-` on a number row: one up or down. Values past the range are sent
-/// anyway so gig-core's refusal names the range.
+// Values past the range are sent anyway so gig-core's refusal names the
+// range.
 fn step(kind: Kind, current: &str, up: bool) -> Option<String> {
     match kind {
         Kind::Integer { .. } => {
@@ -366,7 +349,8 @@ fn step(kind: Kind, current: &str, up: bool) -> Option<String> {
     }
 }
 
-/// Key hints for the input box placeholder while the overlay is open.
+// Settings takes every key itself, so the input box placeholder names its
+// keys (TUI-DESIGN 13.1).
 pub fn footer_keys(s: &Settings) -> Vec<(&'static str, &'static str)> {
     if s.edit.is_some() {
         return vec![("Enter", "save"), ("Esc", "cancel")];
@@ -379,30 +363,26 @@ pub fn footer_keys(s: &Settings) -> Vec<(&'static str, &'static str)> {
     }
 }
 
-/// Widest the overlay draws (label, key, value and a note fit in it).
+// Label, key, value and a note fit in this measure.
 const MEASURE: u16 = 96;
 
-/// Fewest cells a value keeps when a `now <value>` note needs the room.
+// The file's value gives way to a `now <value>` note, the point of the
+// row, down to this many cells.
 const VALUE_MIN: usize = 6;
 
-/// Label column width.
 const LABEL_W: usize = 14;
 
 // The focused row's bar at the left edge, as a focused form field has it
 // (TUI-DESIGN 13.4).
 const FOCUS_BAR: &str = "\u{258c}";
-/// The label column is dropped below this body width.
 const LABEL_MIN_BODY: usize = 70;
 
-/// One drawn line: its spans and the row it belongs to.
 struct Drawn {
     line: Line<'static>,
     row: Option<usize>,
-    /// The section heading this line is, if it is one.
     heading: Option<&'static str>,
 }
 
-/// The overlay in the view body (the header and the dock stay).
 pub fn render(frame: &mut Frame, area: Rect, cx: &RenderCx, s: &Settings) {
     let t = cx.theme;
     // A table, not a page: past this measure extra width stays margin.
@@ -634,8 +614,8 @@ pub fn render(frame: &mut Frame, area: Rect, cx: &RenderCx, s: &Settings) {
     }
 }
 
-/// The part of the body on screen: `len` lines from `start`, under an
-/// `↑ N above` row when `top`, over a `↓ N more` row when `below > 0`.
+// The `↑ N above` and `↓ N more` rows take body rows of their own, so they
+// never cover a value or its note.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Window {
     start: usize,
@@ -645,8 +625,8 @@ struct Window {
 }
 
 impl Window {
-    /// The window starting at `start` in `body_h` rows. A section heading
-    /// is never the last line shown above `↓ N more` (TUI-DESIGN 9.3).
+    // A section heading, and the blank row above it, is never the last line
+    // shown above `↓ N more`: it would head nothing.
     fn at(lines: &[Drawn], body_h: usize, start: usize) -> Self {
         let total = lines.len();
         let start = start.min(total);
@@ -689,8 +669,8 @@ impl Window {
         }
     }
 
-    /// The window nearest to `prev` that shows lines `want_top..=last`
-    /// whole, without scrolling further than the end needs.
+    // As near to `prev` as showing `want_top..=last` whole allows, so the list
+    // does not jump.
     fn fit(lines: &[Drawn], body_h: usize, prev: usize, want_top: usize, last: usize) -> Self {
         let total = lines.len();
         // Past this start the end of the list would leave rows empty.
@@ -709,7 +689,6 @@ impl Window {
     }
 }
 
-/// A value as a row shows it to a person (`yes`, `gig-dark`, `2`).
 fn display_value(e: &Entry, raw: &str) -> String {
     match e.kind {
         Kind::Toggle => if raw == "true" { "yes" } else { "no" }.into(),
@@ -717,8 +696,8 @@ fn display_value(e: &Entry, raw: &str) -> String {
     }
 }
 
-/// The value cell by kind (section 12.3 anatomy), and the cursor column
-/// inside it while typing.
+// Values follow the form anatomy (TUI-DESIGN 13.4), so a setting reads
+// like a form field.
 fn value_spans(
     t: &Theme,
     e: &Entry,

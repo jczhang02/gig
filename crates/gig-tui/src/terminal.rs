@@ -1,26 +1,23 @@
-//! Terminal setup and teardown: raw mode, alternate screen, and a panic hook
-//! that restores the terminal before the panic message is printed.
-//!
-//! The hook is process-wide, but only a panic on the thread that owns the
-//! terminal restores it. A panic on the upload worker is caught there and
-//! sent back as the upload's failure, shown in the activity line while the
-//! TUI keeps running, so the hook must leave the terminal alone there; it
-//! records the message instead of printing it over the alternate screen
-//! (`take_worker_panic`).
-//!
-//! Mouse capture (TUI-SPEC 8.2) is on while the dashboard owns the terminal
-//! and `tui.mouse` (or `M`) says so. Every way out (quit, error, panic,
-//! `$EDITOR`) goes through `leave`, which always turns it off, and
-//! `suspend_while` turns it back on afterwards.
-//!
-//! Capture asks only for clicks, drags and the wheel (`?1000`, `?1002`,
-//! SGR `?1006`), not for every pointer motion (`?1003`, which crossterm's
-//! `EnableMouseCapture` turns on). The app ignores motion, and a sweep of
-//! the pointer would otherwise queue kilobytes of reports: crossterm 0.29
-//! reads the tty in 1024-byte chunks and can split a report, and a split
-//! report swallows the next reply or key. For the same reason `leave`
-//! throws away input still queued, so reports never reach the shell or
-//! `$EDITOR`, and redraws never ask the terminal for the cursor position.
+// The panic hook is process-wide, but only a panic on the thread that owns
+// the terminal restores it. A panic on the upload worker is caught there and
+// sent back as the upload's failure, shown in the activity line while the
+// TUI keeps running, so the hook must leave the terminal alone there; it
+// records the message instead of printing it over the alternate screen
+// (`take_worker_panic`).
+//
+// Mouse capture (TUI-SPEC section 9) is on while the dashboard owns the
+// terminal and `tui.mouse` (or `M`) says so. Every way out (quit, error,
+// panic, `$EDITOR`) goes through `leave`, which always turns it off, and
+// `suspend_while` turns it back on afterwards.
+//
+// Capture asks only for clicks, drags and the wheel (`?1000`, `?1002`,
+// SGR `?1006`), not for every pointer motion (`?1003`, which crossterm's
+// `EnableMouseCapture` turns on). The app ignores motion, and a sweep of
+// the pointer would otherwise queue kilobytes of reports: crossterm 0.29
+// reads the tty in 1024-byte chunks and can split a report, and a split
+// report swallows the next reply or key. For the same reason `leave`
+// throws away input still queued, so reports never reach the shell or
+// `$EDITOR`, and redraws never ask the terminal for the cursor position.
 
 use crossterm::cursor::Show;
 use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
@@ -42,21 +39,17 @@ pub type Term = Terminal<CrosstermBackend<Stdout>>;
 
 static PANIC_HOOK: Once = Once::new();
 
-/// The thread that entered the terminal (the UI thread).
 static UI_THREAD: OnceLock<ThreadId> = OnceLock::new();
 
-/// Name of the upload worker thread, the only thread whose panics are
-/// recorded (arboard runs its own threads, whose panics must not be
-/// reported as an upload failure).
+// Only this thread's panics are recorded: arboard runs its own threads,
+// whose panics must not be reported as an upload failure.
 pub const WORKER_THREAD: &str = "gig-upload";
 
-/// Last panic message of the upload worker.
 static WORKER_PANIC: Mutex<Option<String>> = Mutex::new(None);
 
-/// The dashboard holds the terminal (between `enter` and `leave`).
 static ENTERED: AtomicBool = AtomicBool::new(false);
 
-/// Mouse capture is wanted: set by `set_mouse`, kept across `$EDITOR`.
+// Kept across `$EDITOR`, so `suspend_while` turns capture back on.
 static MOUSE: AtomicBool = AtomicBool::new(false);
 
 pub fn enter() -> io::Result<Term> {
@@ -76,7 +69,6 @@ pub fn enter() -> io::Result<Term> {
     })
 }
 
-/// Clicks, drags and the wheel in SGR encoding; no motion reports.
 struct EnableMouse;
 
 impl Command for EnableMouse {
@@ -89,7 +81,8 @@ impl Command for EnableMouse {
     }
 }
 
-/// Every mouse mode off, `?1003` included (harmless when it was not on).
+// Also `?1003` and `?1015`, which `EnableMouse` never sets: turning off a
+// mode that is off is harmless, and the shell must get no reports at all.
 struct DisableMouse;
 
 impl Command for DisableMouse {
@@ -102,12 +95,11 @@ impl Command for DisableMouse {
     }
 }
 
-/// Undo `enter`. Safe to call more than once. Mouse capture is always
-/// turned off (harmless when it was not on), so the shell gets its mouse
-/// back after a quit, an error or a panic. The escape codes are sent even
-/// when raw mode cannot be left, and input still queued (mouse reports,
-/// keys typed ahead) is thrown away so it never reaches the next reader of
-/// the terminal. The first error is returned.
+// Safe to call more than once. Capture always goes off, so the shell gets
+// its mouse back after a quit, an error or a panic. The escape codes go out
+// even when raw mode cannot be left, and queued input (mouse reports, keys
+// typed ahead) is thrown away so it never reaches the next reader of the
+// terminal.
 pub fn leave() -> io::Result<()> {
     leave_on(&mut io::stdout(), true)
 }
@@ -163,12 +155,11 @@ fn watch_signals() {
         });
 }
 
-/// Drop what is queued on stdin: crossterm's own buffer, then the tty's.
-/// The terminal was just told to stop reporting the mouse; reports already
-/// on their way are read until the input has been quiet for a moment, and
-/// bytes crossterm left in the tty are made readable with `nudge`, so a
-/// report it had only half read is completed and dropped rather than left
-/// in its parser, where it would eat the first keys typed after `$EDITOR`.
+// Reports already on their way when the terminal was told to stop are read
+// until the input has been quiet for a moment, and bytes crossterm left in
+// the tty are made readable with `nudge`, so a report it had only half read
+// is completed and dropped rather than left in crossterm's parser, where it
+// would eat the first keys typed after `$EDITOR`.
 fn discard_input() {
     let started = std::time::Instant::now();
     for _ in 0..64 {
@@ -199,14 +190,13 @@ fn discard_input() {
     }
 }
 
-/// Input quiet this long counts as drained.
+// A nudge's reply may take longer than a quiet gap, and `DRAIN_MAX` caps
+// the drain however much keeps arriving, so a chatty terminal cannot hold
+// up a quit.
 const DRAIN_QUIET: Duration = Duration::from_millis(30);
-/// How long to wait for the terminal's reply to a nudge.
 const DRAIN_REPLY: Duration = Duration::from_millis(100);
-/// Longest the drain may take, however much keeps arriving.
 const DRAIN_MAX: Duration = Duration::from_millis(500);
 
-/// Bytes the tty holds that nobody has read yet.
 #[cfg(unix)]
 fn pending_input() -> usize {
     let mut n: libc::c_int = 0;
@@ -220,22 +210,22 @@ fn pending_input() -> usize {
     }
 }
 
-/// crossterm 0.29 reads the tty only when new input arrives (its epoll is
-/// edge-triggered) and stops after the first 1024-byte chunk that holds an
-/// event, so the rest of a larger burst waits in the tty until the next key
-/// arrives. When bytes are waiting there, ask the terminal where its cursor
-/// is (`CSI 6 n`): the reply is new input, so crossterm reads again. The
-/// reply must parse to something: crossterm's read loop only returns once a
-/// chunk yields an event, and the tty is a blocking fd, so a reply that
-/// parses to nothing (`CSI 5 n`'s) would leave it blocked in `read` until
-/// the next key. A cursor report is an internal crossterm event that
-/// `event::read` never returns. Returns whether it asked.
+// crossterm 0.29 reads the tty only when new input arrives (its epoll is
+// edge-triggered) and stops after the first 1024-byte chunk that holds an
+// event, so the rest of a larger burst waits in the tty until the next key
+// arrives. When bytes are waiting there, ask the terminal where its cursor
+// is (`CSI 6 n`): the reply is new input, so crossterm reads again. The
+// reply must parse to something: crossterm's read loop only returns once a
+// chunk yields an event, and the tty is a blocking fd, so a reply that
+// parses to nothing (`CSI 5 n`'s) would leave it blocked in `read` until
+// the next key. A cursor report is an internal crossterm event that
+// `event::read` never returns.
 pub fn nudge() -> bool {
     ENTERED.load(Ordering::SeqCst) && ask_status_if_pending()
 }
 
-/// `nudge` without the check that the dashboard holds the terminal (used
-/// by `leave` while it drains).
+// `leave` drains after it has cleared `ENTERED`, so it needs `nudge`
+// without that check.
 fn ask_status_if_pending() -> bool {
     #[cfg(unix)]
     if pending_input() > 0 {
@@ -245,18 +235,18 @@ fn ask_status_if_pending() -> bool {
     false
 }
 
-/// Clear the screen and make the next draw repaint every cell, without
-/// `Terminal::clear`, which asks the terminal for the cursor position: a
-/// reply that arrives inside a split mouse report is never recognised and
-/// the dashboard would wait for it.
+// Not `Terminal::clear`: it asks the terminal for the cursor position, and
+// a reply that arrives inside a split mouse report is never recognised, so
+// the dashboard would wait for it. The resize makes the next draw repaint
+// every cell.
 pub fn full_clear(term: &mut Term) -> io::Result<()> {
     let size = term.size()?;
     term.resize(Rect::new(0, 0, size.width, size.height))?;
     io::stdout().flush()
 }
 
-/// Turn mouse capture on or off. Outside the dashboard (tests, before
-/// `enter`) only the wish is recorded, so no escape codes reach a pipe.
+// Outside the dashboard (tests, before `enter`) only the wish is recorded,
+// so no escape codes reach a pipe.
 pub fn set_mouse(on: bool) -> io::Result<()> {
     MOUSE.store(on, Ordering::SeqCst);
     if !ENTERED.load(Ordering::SeqCst) {
@@ -269,13 +259,11 @@ pub fn set_mouse(on: bool) -> io::Result<()> {
     }
 }
 
-/// True while mouse capture is wanted.
 pub fn mouse() -> bool {
     MOUSE.load(Ordering::SeqCst)
 }
 
-/// Hand the terminal to a child process ($EDITOR) and take it back; the
-/// editor gets the mouse too, and capture comes back with the dashboard.
+// The editor gets the mouse too; capture comes back with the dashboard.
 pub fn suspend_while<T>(term: &mut Term, f: impl FnOnce() -> T) -> io::Result<T> {
     leave()?;
     let out = f();
@@ -340,7 +328,7 @@ impl LateReply {
     }
 }
 
-/// Restores the terminal when dropped, covering early returns and errors.
+// A drop guard, so early returns and errors restore the terminal too.
 pub struct Guard;
 
 impl Drop for Guard {
@@ -349,7 +337,6 @@ impl Drop for Guard {
     }
 }
 
-/// The message of the last upload worker panic, if any, cleared.
 pub fn take_worker_panic() -> Option<String> {
     WORKER_PANIC.lock().ok()?.take()
 }

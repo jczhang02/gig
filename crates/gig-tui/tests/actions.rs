@@ -1,7 +1,5 @@
-//! Action flows driven by key events against gig-core in a temp home
-//! (TUI-SPEC sections 5 and 10): every option of the numbered dialogs, the
-//! forms behind them, the same service calls the CLI makes, no terminal
-//! involved.
+// TUI-SPEC sections 5 and 10: real gig-core in a temp home, driven by key
+// events through the app's own routing, so no terminal is involved.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use gig_core::clock;
@@ -21,8 +19,7 @@ use gig_tui::themes::Catalog;
 use std::path::Path;
 use tempfile::TempDir;
 
-/// A gig home under `root`: database file, config with a temp dev root, and
-/// minimal templates (the skill's real ones live outside this crate).
+// Minimal templates: the skill's real ones live outside this crate.
 fn test_ctx(root: &Path) -> Ctx {
     let paths = Paths::under_root(root);
     paths.ensure_dirs().unwrap();
@@ -888,8 +885,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Reports three parts through the progress callback, then waits until the
-/// drawing side has seen the last report, so the test is not timing bound.
+// Waits until the drawing side has seen the last report, so the test is
+// not timing bound.
 struct FakeUploader {
     seen_done: Arc<AtomicBool>,
     keys: Mutex<Vec<String>>,
@@ -989,7 +986,6 @@ fn run_upload(h: &mut Harness, job: UploadJob) -> (Uploaded, Vec<(u64, u64)>) {
     (copied(h, clip), shown)
 }
 
-/// An order in progress with a checked package `<slug>-v1` of `kind`.
 fn with_checked_package(h: &mut Harness, slug: &str, kind: PackageKind) -> (i64, String) {
     let id = h.register(slug, Some(50_000));
     orders::start(&h.app.ctx, Some(slug)).unwrap();
@@ -1004,9 +1000,8 @@ fn with_checked_package(h: &mut Harness, slug: &str, kind: PackageKind) -> (i64,
     (id, pkg)
 }
 
-/// S3 tables `a` and `b` with `s3:a` as the default, a folder `vm`, and
-/// `[delivery.baidupcs]` pointing at `bin`: configured, so it is offered
-/// whatever this machine's PATH holds.
+// `[delivery.baidupcs]` points at `bin`, so pan is offered whatever this
+// machine's PATH holds.
 fn with_uploaders(h: &mut Harness, bin: &Path) {
     let d = &mut h.app.ctx.config.delivery;
     d.uploader = "s3:a".into();
@@ -1118,9 +1113,9 @@ fn an_unset_default_offers_each_configured_uploader() {
     assert!(h.left.is_empty());
 }
 
-/// The chosen uploader is the one `App::upload` builds and runs: here a fake
-/// baidupcs-go, so the package goes out as a Pan Share, and the spinner row
-/// gets the bytes baidupcs-go reports while it uploads.
+// The chosen uploader is the one `App::upload` builds and runs: here a fake
+// baidupcs-go, so the package goes out as a Pan Share, and the spinner row
+// gets the bytes baidupcs-go reports while it uploads.
 #[cfg(unix)]
 #[test]
 fn the_job_runs_with_the_chosen_uploader_and_shows_the_pwd() {

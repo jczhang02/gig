@@ -1,7 +1,6 @@
-//! Nerd Font glyphs (TUI-DESIGN section 5): project types, statuses, quote
-//! drafts, the money tiles, packages, artifacts and links. All come from
-//! the Font Awesome range every Nerd Font carries. With icons off every
-//! glyph is empty and the text label next to it stays.
+// TUI-DESIGN section 5. All come from the Font Awesome range every Nerd
+// Font carries. With icons off every glyph is empty and the text label next
+// to it stays, so no fact rides on a glyph alone.
 
 use gig_core::models::{OrderStatus, ProjectType};
 
@@ -64,7 +63,6 @@ impl Icons {
         self.pick("\u{f0c1}") // link
     }
 
-    /// "glyph text" with icons on, "text" with icons off.
     pub fn label(&self, glyph: &str, text: &str) -> String {
         if glyph.is_empty() {
             text.to_string()

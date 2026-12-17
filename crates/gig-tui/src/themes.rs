@@ -1,11 +1,7 @@
-//! User theme files and the catalogue of available themes
-//! (docs/v2/TUI-DESIGN.md section 14.2; the format is the 2026-09-29
-//! section 15 with the slot `active` added).
-//!
-//! A theme file is `<themes_dir>/<name>.toml` with exactly the 16 slot keys
-//! of the built-ins, each `"#rrggbb"`. A user file shadows the built-in of
-//! the same name. Broken files never block anything: they are reported and
-//! skipped.
+// docs/v2/TUI-DESIGN.md section 14.2; the format is the 2026-09-29 section
+// 15 with the slot `active` added. A user file shadows the built-in of the
+// same name. Broken files never block anything: they are reported and
+// skipped.
 
 use crate::theme::{Theme, SLOTS};
 use gig_core::config::THEME_AUTO;
@@ -13,36 +9,31 @@ use ratatui::style::Color;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-/// A theme file that could not be loaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Broken {
     pub path: PathBuf,
-    /// Theme name (file stem).
     pub name: String,
-    /// What is wrong, naming the key when there is one.
     pub detail: String,
 }
 
 impl Broken {
-    /// `theme <name>: <detail>`.
     pub fn reason(&self) -> String {
         format!("theme {}: {}", self.name, self.detail)
     }
 }
 
-/// Every available theme: the built-ins in their order (a user file of the
-/// same name takes the built-in's place), then the other user themes
-/// alphabetically.
+// Built-ins first, a shadowing file in its built-in's place, then the other
+// user files alphabetically: the picker lists them in this order (TUI-SPEC
+// section 7).
 #[derive(Debug, Clone, Default)]
 pub struct Catalog {
     pub themes: Vec<Theme>,
     pub broken: Vec<Broken>,
-    /// Names that come from a file (shadowing a built-in or not).
     pub user: std::collections::BTreeSet<String>,
 }
 
 impl Catalog {
-    /// Built-ins plus the files in `dir`. A missing directory is not an error.
+    // A missing directory is not an error: most users have no theme files.
     pub fn load(dir: &Path) -> Self {
         let mut themes: Vec<Theme> = Theme::BUILTIN.to_vec();
         let mut broken = Vec::new();
@@ -101,7 +92,6 @@ impl Catalog {
         }
     }
 
-    /// Names in listing and cycling order.
     pub fn names(&self) -> Vec<&str> {
         self.themes.iter().map(|t| t.name.as_ref()).collect()
     }
@@ -110,10 +100,9 @@ impl Catalog {
         self.themes.iter().find(|t| t.name == name)
     }
 
-    /// The theme called `name`, plus a warning for the message row. An
-    /// unknown name or a broken file falls back to `gig-dark` with the
-    /// reason; a theme below the contrast thresholds still loads, with its
-    /// first failure as the warning.
+    // Never fails, so the dashboard always starts: an unknown name or a broken
+    // file falls back to `gig-dark` with the reason, and a theme below the
+    // contrast thresholds still loads, with its first failure as the warning.
     pub fn pick(&self, name: &str) -> (Theme, Option<String>) {
         let default = || {
             self.get(Theme::DEFAULT_NAME)
@@ -142,7 +131,6 @@ impl Catalog {
     }
 }
 
-/// `Some(stem)` for `<stem>.toml` with a stem of `[a-z0-9][a-z0-9-]*`.
 fn theme_name(path: &Path) -> Option<String> {
     if path.extension()? != "toml" {
         return None;
@@ -155,8 +143,7 @@ fn theme_name(path: &Path) -> Option<String> {
     ok.then(|| stem.to_string())
 }
 
-/// Parse one theme file. The name is the file stem. Errors read
-/// `theme <name>: <reason>` and name the offending key.
+// Errors name the offending key, so the file can be fixed.
 pub fn load_file(path: &Path) -> Result<Theme, String> {
     let name = path
         .file_stem()
@@ -171,7 +158,6 @@ fn read_and_parse(path: &Path, name: &str) -> Result<Theme, String> {
     parse(name, &text)
 }
 
-/// Parse theme file content into a theme called `name`.
 pub fn parse(name: &str, text: &str) -> Result<Theme, String> {
     let table: toml::Table = toml::from_str(text).map_err(|e| {
         let msg = e.message().trim_end().to_string();
@@ -195,8 +181,6 @@ pub fn parse(name: &str, text: &str) -> Result<Theme, String> {
     Ok(theme.with_chips())
 }
 
-/// A theme as a theme file (section 14.2): the 16 slot keys in file order,
-/// aligned, each `"#rrggbb"`, after a comment naming where it came from.
 pub fn to_toml(theme: &Theme, comment: &str) -> String {
     let mut out = String::new();
     for line in comment.lines() {
@@ -213,15 +197,11 @@ pub fn to_toml(theme: &Theme, comment: &str) -> String {
     out
 }
 
-/// Where `c` in the theme picker copies built-in `name`.
 pub fn copy_path(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}-copy.toml"))
 }
 
-/// `c` in the theme picker: write built-in `name` to
-/// `<dir>/<name>-copy.toml`, creating the directory. An existing copy is
-/// never overwritten (it holds the user's edits); the flag says whether the
-/// file was written now.
+// An existing copy is never overwritten: it holds the user's edits.
 pub fn copy_builtin(dir: &Path, name: &str) -> std::io::Result<(PathBuf, bool)> {
     let theme = Theme::builtin(name).ok_or_else(|| {
         std::io::Error::new(
@@ -243,9 +223,8 @@ pub fn copy_builtin(dir: &Path, name: &str) -> std::io::Result<(PathBuf, bool)> 
     Ok((path, true))
 }
 
-/// Modification times of the `.toml` files in the themes directory, for hot
-/// reload on the refresh tick (TUI-SPEC section 7). Equal stamps mean
-/// nothing was added, removed or rewritten.
+// For hot reload on the refresh tick (TUI-SPEC section 7): equal stamps
+// mean nothing was added, removed or rewritten, so nothing is reloaded.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Stamps(Vec<(PathBuf, Option<std::time::SystemTime>)>);
 
@@ -268,7 +247,6 @@ impl Stamps {
     }
 }
 
-/// `#rrggbb`, hex digits in either case.
 fn parse_hex(s: &str) -> Option<Color> {
     let hex = s.strip_prefix('#')?;
     if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -282,8 +260,8 @@ fn parse_hex(s: &str) -> Option<Color> {
 mod tests {
     use super::*;
 
-    /// The complete example of the 2026-09-29 TUI-DESIGN.md section 15,
-    /// with `active` added.
+    // The complete example of the 2026-09-29 TUI-DESIGN.md section 15, with
+    // `active` added, so the documented format stays loadable.
     const MOCHA_SOFT: &str = r##"
 bg       = "#1e1e2e"
 surface  = "#181825"

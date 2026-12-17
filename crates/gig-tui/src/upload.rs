@@ -1,10 +1,8 @@
-//! Package and artifact uploads (TUI-SPEC section 6): which packages can
-//! go out, what the order becomes, and the upload itself on a worker thread
-//! with its own `Ctx`, which sends its progress and its result back over a
-//! channel while the dashboard keeps taking keys.
-//!
-//! The service functions build their own `UploadOpts`, so the progress
-//! callback rides in on gig-core's decorating `WithProgress` uploader.
+// TUI-SPEC section 6: the upload runs on a worker thread with its own
+// `Ctx`, which sends its progress and its result back over a channel while
+// the dashboard keeps taking keys. The service functions build their own
+// `UploadOpts`, so the progress callback rides in on gig-core's decorating
+// `WithProgress` uploader.
 
 use crate::data::OrderRow;
 use crate::dock::ResultLine;
@@ -19,21 +17,17 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-/// What a confirmed upload sends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UploadKind {
-    /// `packages::upload(yes=true)`.
     Package { slug: String, package_id: String },
-    /// `artifacts::upload(yes=true)`.
     Artifact { slug: String, path: PathBuf },
 }
 
-/// One upload the app runs after an uploader was chosen in a dialog, and
-/// the uploader it runs through.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UploadJob {
     pub kind: UploadKind,
-    /// The uploader the app builds (`delivery::uploader_by_name`).
+    // A name: the app builds the uploader on the UI thread, so a `config` or
+    // `secrets` refusal shows at once (TUI-SPEC section 6).
     pub uploader: String,
 }
 
@@ -86,19 +80,15 @@ impl UploadJob {
     }
 }
 
-/// A finished upload, for its result line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Uploaded {
-    /// Package id or file name.
     pub what: String,
-    /// Order status after the upload; `None` for artifacts, which never
-    /// change it.
+    // `None` for artifacts, which never change the order's status.
     pub order_status: Option<OrderStatus>,
     // The Short Link over the URL, since the client gets the stable one;
     // a Folder Copy has no link at all (CONTEXT.md), only its path.
     pub link: Option<String>,
-    /// The Pan Share extraction code, when the uploader returned one (the
-    /// link already carries it).
+    // The link already carries it as `?pwd=`.
     pub pwd: Option<String>,
     pub copied_to: Option<String>,
     // gig-core kept a send recorded while the upload ran (TUI-SPEC 6).
@@ -211,7 +201,6 @@ pub fn busy_with(running: Option<&Running>, slug: Option<&str>) -> Option<Result
     })
 }
 
-/// Packages of the order that can go out: checked and not yet sent.
 pub fn checked_packages(row: &OrderRow) -> Vec<&Package> {
     row.packages
         .iter()
@@ -219,10 +208,10 @@ pub fn checked_packages(row: &OrderRow) -> Vec<&Package> {
         .collect()
 }
 
-/// Order status after a package goes out, as gig-core's `after_send` sets
-/// it: a preview changes nothing; a full package delivers an order in
-/// progress (or re-delivers a delivered one) and keeps a paid one paid (a
-/// warranty revision).
+// Mirrors gig-core's `after_send`, so the dialog can say what the order
+// becomes before anything is sent: a preview changes nothing; a full
+// package delivers an order in progress (or re-delivers a delivered one)
+// and keeps a paid one paid (a warranty revision).
 pub fn state_after(status: OrderStatus, kind: PackageKind) -> OrderStatus {
     match (kind, status) {
         (PackageKind::Full, OrderStatus::InProgress | OrderStatus::Delivered) => {
@@ -232,7 +221,6 @@ pub fn state_after(status: OrderStatus, kind: PackageKind) -> OrderStatus {
     }
 }
 
-/// `1.2 MB` style sizes for dialogs.
 // The binary unit `bytes` reads in: its divisor and name; `None` under
 // 1 KB, which is printed in whole bytes.
 fn size_unit(bytes: u64) -> Option<(f64, &'static str)> {
@@ -277,7 +265,6 @@ pub fn elapsed(d: Duration) -> String {
     }
 }
 
-/// Expand a leading `~/` in a typed path.
 pub fn expand_home(typed: &str) -> PathBuf {
     let typed = typed.trim();
     match std::env::var_os("HOME") {
@@ -402,7 +389,7 @@ impl Worker {
     }
 }
 
-/// Run `job` on this thread through the same service call as the CLI.
+// The same service call as the CLI, so both record a send the same way.
 fn run_job(
     ctx: &Ctx,
     job: &UploadJob,

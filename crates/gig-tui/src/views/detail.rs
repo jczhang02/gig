@@ -1,12 +1,7 @@
-//! Detail (TUI-SPEC 3.2, TUI-DESIGN section 11): one order, or one quote
-//! draft, full screen under the header. An order's sections are trees; its
-//! packages, artifacts and links take a focus that `↑` `↓` move and `Enter`
-//! acts on (`UiState::detail_enter`). A quote draft shows its NOTES.md.
-//!
-//! Rows are built here rather than by a Paragraph, so continuation rows keep
-//! their hanging indent and the page knows its height: a page taller than
-//! the body scrolls (`Page`), counting what it hides as `↑ n more` and
-//! `↓ n more`.
+// TUI-SPEC 3.2, TUI-DESIGN section 11. Rows are built here rather than by a
+// Paragraph, so continuation rows keep their hanging indent and the page
+// knows its height: a page taller than the body scrolls (`Page`), counting
+// what it hides as `↑ n more` and `↓ n more`.
 
 use super::orders::{self, clip, hinted, split_dated, TreeLine};
 use super::DOT;
@@ -26,7 +21,7 @@ use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use std::cell::Cell;
 
-/// Notes shown (the newest).
+// TUI-SPEC 3.2: the last 5 notes.
 pub const NOTES: usize = 5;
 // A long title wraps to this many rows; the rest is cut with `…`.
 const TITLE_ROWS: usize = 2;
@@ -297,8 +292,6 @@ impl<'a> Builder<'a> {
     }
 }
 
-/// `spans` as rows of at most `width` cells; continuation rows start at
-/// `hang` cells.
 pub fn wrap_spans(spans: &[Span<'static>], width: usize, hang: usize) -> Vec<Line<'static>> {
     let mut flat = String::new();
     let mut bounds = Vec::new();
@@ -359,8 +352,7 @@ fn ellipsize(line: &mut Line<'static>, width: usize) {
     line.spans = spans;
 }
 
-/// `items` packed into rows of at most `width` cells, joined by `sep`;
-/// rows break only between items.
+// Rows break only between items, so no item is split.
 pub fn pack(items: &[String], sep: &str, width: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for item in items {

@@ -1,14 +1,11 @@
-//! Mouse support (TUI-SPEC section 9): a hit-test layer filled by every
-//! frame.
-//!
-//! While drawing, each view records what can be clicked (`Target`) and
-//! which pane the wheel scrolls (`Pane`) with the screen rectangle it took.
-//! Recording never changes what is drawn. A mouse event is then resolved
-//! against the last frame: the region recorded last wins, so a link drawn
-//! on a row takes the click from the row. A panel docked in place of the
-//! input box (dialog, form, shortcuts, theme picker) opens a modal layer
-//! (`Hits::modal`) over the dock: only what is recorded after it counts,
-//! and a click above the dock closes the panel as Esc would.
+// TUI-SPEC section 9. Drawing records what can be clicked (`Target`) and
+// which pane the wheel scrolls (`Pane`) with the rectangle it took, so an
+// event resolves against exactly what the last frame showed; recording
+// never changes what is drawn. The region recorded last wins, so a link
+// drawn on a row takes the click from the row. A panel docked in place of
+// the input box (dialog, form, shortcuts, theme picker) opens a modal layer
+// (`Hits::modal`) over the dock: only what is recorded after it counts, and
+// a click above the dock closes the panel as Esc would.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
@@ -16,39 +13,30 @@ use ratatui::text::Line;
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
-/// Two clicks on the same target within this time are a double-click.
 pub const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
-/// Rows scrolled per wheel notch in Detail.
 pub const WHEEL_ROWS: u16 = 3;
 
-/// Something a click acts on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
-    /// A key hint (status line, a row's `Next` line, a form footer): the
-    /// click presses the key, so it goes through the same confirmations.
+    // The click presses the key, so it goes through the same confirmations.
     Key(KeyEvent),
     // The unfocused input box: a click focuses it.
     Input,
-    /// A row of an order: Orders (its expansion included), History, a
-    /// Money row, a Recent item.
     Order(i64),
-    /// A quote-draft row of the Orders list.
     Draft(i64),
     // The Received tiles open Money.
     View(crate::app::View),
-    /// A month slot of the Money chart, by its index (0 is the oldest).
+    // 0 is the oldest month.
     Month(usize),
     // A package, artifact or link of Detail, by its index there: the
     // click focuses it.
     DetailItem(usize),
-    /// A short link; the full URL is copied.
+    // The click copies the full URL; the dashboard never opens a browser
+    // (TUI-SPEC section 9).
     Link(String),
-    /// A Settings row, by schema index.
     Setting(usize),
-    /// A theme picker row.
     Theme(usize),
-    /// A form field, by index.
     Field(usize),
     // A dialog option: the click chooses and confirms it, as its digit.
     Choice(usize),
@@ -56,16 +44,11 @@ pub enum Target {
     Command(&'static str),
 }
 
-/// What the wheel scrolls under the pointer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pane {
-    /// The list of the current view (moves its selection).
     List,
-    /// Detail.
     Detail,
-    /// The Settings overlay (moves its cursor).
     Settings,
-    /// The theme picker (moves its cursor, previewing).
     Picker,
     // The wheel moves its highlight; the window follows.
     Menu,
@@ -73,42 +56,39 @@ pub enum Pane {
     Shortcuts,
 }
 
-/// Regions recorded by one frame.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Map {
     pub targets: Vec<(Rect, Target)>,
     pub panes: Vec<(Rect, Pane)>,
-    /// The dock, while a panel is open in it.
+    // Set while a panel is open in the dock: a click outside it closes the
+    // panel.
     pub modal: Option<Rect>,
 }
 
-/// The hit-test store in `UiState`. Drawing borrows the state immutably,
-/// so recording goes through a `RefCell`, as the scroll limits do.
+// Drawing borrows the state immutably, so recording goes through a
+// `RefCell`, as the scroll limits do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Hits(RefCell<Map>);
 
 impl Hits {
-    /// Forget the last frame (every frame starts here).
     pub fn clear(&self) {
         *self.0.borrow_mut() = Map::default();
     }
 
-    /// Record a clickable region. Empty rectangles are ignored.
     pub fn add(&self, rect: Rect, target: Target) {
         if !rect.is_empty() {
             self.0.borrow_mut().targets.push((rect, target));
         }
     }
 
-    /// Record a wheel pane.
     pub fn pane(&self, rect: Rect, pane: Pane) {
         if !rect.is_empty() {
             self.0.borrow_mut().panes.push((rect, pane));
         }
     }
 
-    /// A panel opened over `rect`: everything recorded before stops
-    /// counting.
+    // Everything recorded before stops counting, so nothing behind an open
+    // panel takes a click.
     pub fn modal(&self, rect: Rect) {
         *self.0.borrow_mut() = Map {
             modal: Some(rect),
@@ -116,12 +96,10 @@ impl Hits {
         };
     }
 
-    /// A copy of what the last frame recorded.
     pub fn map(&self) -> Map {
         self.0.borrow().clone()
     }
 
-    /// Key hints drawn as `line` at `(x, y)`: one region per pair.
     pub fn hints(&self, x: u16, y: u16, line: &Line, right: u16) {
         for (dx, w, key) in hint_spans(line) {
             let Some(key) = key_of(&key) else { continue };
@@ -136,7 +114,6 @@ impl Hits {
 }
 
 impl Map {
-    /// The click target under `(x, y)`: the last one recorded there.
     pub fn target_at(&self, x: u16, y: u16) -> Option<&Target> {
         let p = Position::new(x, y);
         self.targets
@@ -146,7 +123,6 @@ impl Map {
             .map(|(_, t)| t)
     }
 
-    /// The wheel pane under `(x, y)`: the last one recorded there.
     pub fn pane_at(&self, x: u16, y: u16) -> Option<Pane> {
         let p = Position::new(x, y);
         self.panes
@@ -156,15 +132,13 @@ impl Map {
             .map(|(_, t)| *t)
     }
 
-    /// True when a panel is open and `(x, y)` is outside the dock.
     pub fn outside_modal(&self, x: u16, y: u16) -> bool {
         self.modal.is_some_and(|m| !m.contains(Position::new(x, y)))
     }
 }
 
-/// The key a hint names: `Enter`, `Esc`, `Tab`, `Space` (any case), a
-/// `ctrl+` chord, or one character. Compound hints (`1-3`, `+ -`, `↑↓`)
-/// are not buttons.
+// Compound hints (`1-3`, `+ -`, `↑↓`) name several keys, so they are not
+// buttons.
 pub fn key_of(hint: &str) -> Option<KeyEvent> {
     if let Some(c) = hint.strip_prefix("ctrl+") {
         let mut chars = c.chars();
@@ -195,9 +169,8 @@ pub fn key_of(hint: &str) -> Option<KeyEvent> {
     Some(KeyEvent::new(code, mods))
 }
 
-/// Pairs of a hint line (`key` span, then its ` label` span): the offset
-/// from the line start, the width of key and label, and the key text.
-/// Other spans (gaps, the group dot) only advance the offset.
+// A hint line alternates a key span and its ` label` span; other spans
+// (gaps, the group dot) only advance the offset.
 fn hint_spans(line: &Line) -> Vec<(u16, u16, String)> {
     let mut out = Vec::new();
     let mut x = 0u16;
@@ -224,8 +197,7 @@ fn hint_spans(line: &Line) -> Vec<(u16, u16, String)> {
     out
 }
 
-/// Offset and width of the first span of `line` drawn in `style` (links
-/// are the only spans in the link style).
+// Links are the only spans in the link style, so the style finds the link.
 pub fn span_x(line: &Line, style: ratatui::style::Style) -> Option<(u16, u16)> {
     let mut x = 0u16;
     for s in &line.spans {
@@ -238,15 +210,12 @@ pub fn span_x(line: &Line, style: ratatui::style::Style) -> Option<(u16, u16)> {
     None
 }
 
-/// The last click, to spot a double-click.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Click {
     pub at: Instant,
     pub target: Target,
 }
 
-/// True when a click on `target` at `now` completes a double-click on the
-/// same target.
 pub fn is_double(last: Option<&Click>, target: &Target, now: Instant) -> bool {
     last.is_some_and(|c| {
         c.target == *target
@@ -419,8 +388,8 @@ mod tests {
     }
 }
 
-/// Mouse events through the app state: each helper draws a real frame on a
-/// `TestBackend` first, so the regions are the ones the renderer recorded.
+// Each helper draws a real frame on a `TestBackend` first, so the regions
+// are the ones the renderer recorded.
 #[cfg(test)]
 mod events {
     use crate::actions::Effect;
@@ -455,8 +424,6 @@ mod events {
         term.backend().buffer().clone()
     }
 
-    /// Cell of the first match of an ASCII `needle`, searching rows from
-    /// `from_y` down.
     fn find_from(buf: &Buffer, needle: &str, from_y: u16) -> Option<(u16, u16)> {
         let n: Vec<char> = needle.chars().collect();
         for y in from_y..buf.area.height {
@@ -488,13 +455,11 @@ mod events {
 
     const LEFT: MouseEventKind = MouseEventKind::Down(MouseButton::Left);
 
-    /// Draw at `w`x`h`, then click at `(x, y)` at time `now`.
     fn click_xy(s: &mut UiState, w: u16, h: u16, x: u16, y: u16, now: Instant) -> Outcome {
         draw(s, w, h);
         s.handle_mouse(event(LEFT, x, y), now)
     }
 
-    /// Draw, then click on the first cell of `needle` at or below `from_y`.
     fn click_on(
         s: &mut UiState,
         w: u16,
@@ -776,8 +741,9 @@ mod events {
         assert_eq!(s.selected, Some(3));
     }
 
-    /// Order 8 (archived) paid in August next to order 4 (paid, still in
-    /// Orders), and order 3 paid in September.
+    // Order 8 is archived and paid in August next to order 4, paid and still in
+    // Orders, so Money lists an order the Orders view no longer shows; order 3
+    // is paid in September.
     fn money() -> UiState {
         let mut s = state();
         s.view = View::Money;

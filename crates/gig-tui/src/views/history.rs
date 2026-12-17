@@ -1,7 +1,5 @@
-//! History (TUI-SPEC 3.4, TUI-DESIGN section 12): every order, archived
-//! and cancelled included, newest first, as rows of the Orders list with
-//! the scorecard score and the warranty end at Medium and Wide. No
-//! expansion; `Enter` opens Detail; the input box filters it.
+// TUI-SPEC 3.4, TUI-DESIGN section 12. Rows of the Orders list, so an order
+// reads the same in both views.
 
 use super::orders::{self, Columns as RowColumns, Kind, GAP, MARKER};
 use super::{banded, gap, DOT};

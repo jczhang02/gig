@@ -1,5 +1,5 @@
-//! The frame (TUI-SPEC section 2, TUI-DESIGN sections 6 and 7): the header
-//! on row 0, the view body from row 2, and the bottom dock (`dock.rs`).
+// TUI-SPEC section 2 and TUI-DESIGN sections 6 and 7 fix where the header,
+// the body and the dock go.
 
 use crate::app::{UiState, View};
 use crate::dock;
@@ -16,7 +16,6 @@ use ratatui::widgets::{Block, Paragraph};
 use ratatui::Frame;
 use std::time::Instant;
 
-/// Borrowed bundle passed to every render function.
 pub struct RenderCx<'a> {
     pub state: &'a UiState,
     pub theme: &'a Theme,
@@ -51,14 +50,13 @@ pub fn tall_enough(height: u16) -> bool {
     height >= TALL_ENOUGH
 }
 
-/// Smallest frame the dashboard draws into.
+// TUI-DESIGN 6.1: below this the screen shows only a size notice.
 pub const MIN_WIDTH: u16 = 60;
 pub const MIN_HEIGHT: u16 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shell {
     pub header: Rect,
-    /// The view body, inside the margins.
     pub body: Rect,
     pub dock: dock::Dock,
 }
@@ -93,7 +91,7 @@ pub fn draw(frame: &mut Frame, cx: &RenderCx) {
 fn draw_frame(frame: &mut Frame, cx: &RenderCx) {
     let area = frame.area();
     let t = cx.theme;
-    // Every frame records its own mouse regions (TUI-SPEC 8.2).
+    // Every frame records its own mouse regions (TUI-SPEC section 9).
     let hits = &cx.state.hits;
     hits.clear();
     if !t.no_color() {
@@ -140,16 +138,16 @@ fn draw_frame(frame: &mut Frame, cx: &RenderCx) {
     settle_wide_glyphs(frame.buffer_mut(), t);
 }
 
-/// Last pass over the frame (section 14.4: bg on every cell of every frame).
-///
-/// The cells a wide glyph covers are reset to the default cell. Paragraph
-/// leaves them holding the style painted underneath, so after a redraw that
-/// moves CJK text one cell to the left the previous and next frame agree on
-/// such a cell and ratatui's diff skips it, while the terminal has already
-/// cleared it (it was the orphaned half of the old glyph) to its own default
-/// background: a hole in the page. With every covered cell at its default in
-/// every frame, a covered cell that becomes visible always differs and is
-/// redrawn. Any other cell still on the default background gets `bg`.
+// TUI-DESIGN 6.1: `bg` on every cell of every frame.
+//
+// The cells a wide glyph covers are reset to the default cell. Paragraph
+// leaves them holding the style painted underneath, so after a redraw that
+// moves CJK text one cell to the left the previous and next frame agree on
+// such a cell and ratatui's diff skips it, while the terminal has already
+// cleared it (it was the orphaned half of the old glyph) to its own default
+// background: a hole in the page. With every covered cell at its default in
+// every frame, a covered cell that becomes visible always differs and is
+// redrawn. Any other cell still on the default background gets `bg`.
 fn settle_wide_glyphs(buf: &mut ratatui::buffer::Buffer, t: &Theme) {
     let area = buf.area;
     for y in area.top()..area.bottom() {
@@ -403,7 +401,6 @@ mod tests {
         assert!(s.dialog.is_some());
     }
 
-    /// Row `y` as text; the cell after a wide character is skipped.
     fn row(buf: &Buffer, y: u16) -> String {
         span_text(buf, y, 0..buf.area.width)
     }
@@ -1274,8 +1271,8 @@ mod tests {
         );
     }
 
-    /// Sample orders with a long Chinese title, a JOB.md status on the
-    /// selected row, a package, a note and a scorecard.
+    // A long Chinese title, a JOB.md status on the selected row, a package, a
+    // note and a scorecard, so every row part has something to draw.
     fn sample() -> UiState {
         use crate::data::tests::sample_snapshot;
         use crate::data::JobMd;
@@ -1745,8 +1742,8 @@ mod tests {
         assert_eq!(col(true), 5);
     }
 
-    /// `sample()` with a sent package, a client question and a long
-    /// requirement change on the selected order.
+    // Adds what `sample()` lacks on the selected order: a sent package, a
+    // client question and a long requirement change.
     fn rich() -> UiState {
         let mut state = sample();
         for r in &mut state.data.orders {
@@ -2083,8 +2080,8 @@ mod tests {
         assert!(text.contains("\u{25cf} Owed"), "group dots stay");
     }
 
-    /// Money with the months of mockup 17.3: Apr to Jul paid, Sep (the
-    /// current month) zero.
+    // The months of the 2026-09-29 mockup 17.3 (Apr to Jul paid, Sep, the
+    // current month, zero), so the chart can be held against it.
     fn money_state() -> UiState {
         let mut state = sample();
         state.view = View::Money;
@@ -2529,8 +2526,9 @@ mod tests {
         }
     }
 
-    /// A terminal grid that, like tmux or xterm, clears the other half of a
-    /// wide glyph to the default cell when either half is overwritten.
+    // Clears the other half of a wide glyph to the default cell when either
+    // half is overwritten, as tmux and xterm do: the hole `settle_wide_glyphs`
+    // prevents shows only on such a grid.
     struct Screen(Vec<Vec<(ratatui::buffer::Cell, u16)>>);
 
     impl Screen {
@@ -2541,7 +2539,7 @@ mod tests {
             ])
         }
 
-        /// Width 0 marks the covered half of a wide glyph.
+        // Width 0 marks the covered half of a wide glyph.
         fn put(&mut self, x: u16, y: u16, c: &ratatui::buffer::Cell) {
             let row = &mut self.0[usize::from(y)];
             let (x, w) = (usize::from(x), usize::from(c.cell_width().max(1)));
