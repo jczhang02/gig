@@ -7,7 +7,7 @@
 
 use crate::data::OrderRow;
 use gig_core::config::Delivery;
-use gig_core::delivery::{uploader_choices, Progress, Uploader, UploaderName, WithProgress};
+use gig_core::delivery::{uploader_choices, Progress, Uploader, WithProgress};
 use gig_core::models::{OrderStatus, Package, PackageKind, PackageStatus};
 use gig_core::services::{artifacts, packages, Ctx};
 use gig_core::{Error, Result};
@@ -25,54 +25,32 @@ pub enum UploadKind {
     Artifact { slug: String, path: PathBuf },
 }
 
-/// One upload the app runs after a confirmed popup, and the uploader it
-/// runs through.
+/// One upload the app runs after an uploader was chosen in a dialog, and
+/// the uploader it runs through.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UploadJob {
     pub kind: UploadKind,
-    /// The uploader `y` builds (`delivery::uploader_by_name`): the
-    /// configured default at first, "" when that is unset (which the build
-    /// refuses).
+    /// The uploader the app builds (`delivery::uploader_by_name`).
     pub uploader: String,
-    /// What `Tab` in the confirmation switches among
-    /// (`delivery::uploader_choices`).
-    pub choices: Vec<UploaderName>,
+}
+
+// The configured default first, so option 1 is what the config asks for;
+// then the rest of what gig-core offers, once each.
+pub fn uploader_options(delivery: &Delivery) -> Vec<String> {
+    let default = delivery.uploader.trim();
+    let first = (!default.is_empty()).then(|| default.to_string());
+    let rest = uploader_choices(delivery)
+        .into_iter()
+        .map(|c| c.to_string())
+        .filter(|c| c != default);
+    first.into_iter().chain(rest).collect()
 }
 
 impl UploadJob {
-    /// `kind` through the default uploader of `delivery`, switchable among
-    /// its configured uploaders.
-    pub fn new(kind: UploadKind, delivery: &Delivery) -> Self {
+    pub fn new(kind: UploadKind, uploader: &str) -> Self {
         Self {
             kind,
-            uploader: delivery.uploader.clone(),
-            choices: uploader_choices(delivery),
-        }
-    }
-
-    /// The uploader as the confirmation shows it: "none" when unset.
-    pub fn uploader_shown(&self) -> &str {
-        match self.uploader.as_str() {
-            "" => "none",
-            name => name,
-        }
-    }
-
-    /// True when `Tab` would show another uploader.
-    pub fn can_switch(&self) -> bool {
-        self.choices.iter().any(|c| c.to_string() != self.uploader)
-    }
-
-    /// `Tab` in the confirmation: the uploader after the current one in
-    /// the choices, wrapping; the first when the current one is not there.
-    pub fn next_uploader(&mut self) {
-        let at = self
-            .choices
-            .iter()
-            .position(|c| c.to_string() == self.uploader);
-        let next = at.map_or(0, |i| i + 1) % self.choices.len().max(1);
-        if let Some(name) = self.choices.get(next) {
-            self.uploader = name.to_string();
+            uploader: uploader.to_string(),
         }
     }
 
@@ -340,7 +318,7 @@ mod tests {
 
     #[test]
     fn job_titles() {
-        let job = |kind| UploadJob::new(kind, &Delivery::default());
+        let job = |kind| UploadJob::new(kind, "s3:a");
         let p = job(UploadKind::Package {
             slug: "a".into(),
             package_id: "a-v1".into(),
@@ -351,5 +329,32 @@ mod tests {
             path: "/tmp/x/report.pdf".into(),
         });
         assert_eq!(a.title(), "uploading report.pdf");
+    }
+
+    #[test]
+    fn the_default_uploader_comes_first_then_the_others_once() {
+        use gig_core::config::{Folder, S3};
+        let mut d = Delivery::default();
+        // A configured binary is offered whether or not it resolves, so
+        // the order does not depend on this machine's PATH.
+        d.baidupcs.bin = "/nonexistent/baidupcs-go".into();
+        for name in ["a", "b"] {
+            d.s3.insert(name.into(), S3::default());
+        }
+        d.folder.insert("vm".into(), Folder::default());
+        assert_eq!(
+            uploader_options(&d),
+            ["baidupcs", "s3:a", "s3:b", "folder:vm"]
+        );
+        d.uploader = "s3:b".into();
+        assert_eq!(
+            uploader_options(&d),
+            ["s3:b", "baidupcs", "s3:a", "folder:vm"]
+        );
+        // A default that names nothing configured is still offered first;
+        // building it refuses with gig-core's message.
+        d.uploader = "s3:gone".into();
+        assert_eq!(uploader_options(&d)[0], "s3:gone");
+        assert_eq!(uploader_options(&d).len(), 5);
     }
 }

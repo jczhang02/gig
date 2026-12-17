@@ -276,15 +276,17 @@ pub fn render(frame: &mut Frame, area: Rect, cx: &RenderCx, full: bool) {
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-/// The key that performs the next action, when there is one.
+/// The key that performs the next action, when there is one and its
+/// command applies (an order in progress uploads only a checked package).
 fn next_key(r: &OrderRow) -> Option<(&'static str, &'static str)> {
-    match r.order.status {
-        OrderStatus::Delivered => Some(("p", "paid")),
-        OrderStatus::Queued => Some(("s", "start")),
-        OrderStatus::InProgress => Some(("u", "upload")),
-        OrderStatus::Paid if r.next_action == "archive" => Some(("A", "archive")),
-        _ => None,
-    }
+    let name = match r.order.status {
+        OrderStatus::Delivered => "paid",
+        OrderStatus::Queued => "start",
+        OrderStatus::InProgress => "upload",
+        OrderStatus::Paid if r.next_action == "archive" => "archive",
+        _ => return None,
+    };
+    crate::commands::hint(name, crate::commands::Subject::Order(r))
 }
 
 /// The detail as screen rows.

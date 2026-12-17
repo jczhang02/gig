@@ -72,12 +72,12 @@ fn click(app: &mut App, needle: &str, now: Instant) -> Option<Outcome> {
         row: y,
         modifiers: KeyModifiers::NONE,
     };
-    let outcome = app.ui.handle_mouse(ev, now, W);
+    let outcome = app.ui.handle_mouse(ev, now);
     app.settle(outcome)
 }
 
 fn press(app: &mut App, code: KeyCode, mods: KeyModifiers) -> Option<Outcome> {
-    let outcome = app.ui.handle_key(KeyEvent::new(code, mods), W);
+    let outcome = app.ui.handle_key(KeyEvent::new(code, mods));
     app.settle(outcome)
 }
 
@@ -145,8 +145,8 @@ fn the_status_line_switches_views_and_the_input_box_takes_a_command() {
     }
     let outcome = app
         .ui
-        .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), W);
-    assert!(matches!(app.settle(outcome), Some(Outcome::Act(_))));
+        .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.settle(outcome), None);
     assert!(app.ui.popup.is_some());
     // A click outside discards it.
     draw(&app);
@@ -156,7 +156,7 @@ fn the_status_line_switches_views_and_the_input_box_takes_a_command() {
         row: H - 2,
         modifiers: KeyModifiers::NONE,
     };
-    let out = app.ui.handle_mouse(at, t0, W);
+    let out = app.ui.handle_mouse(at, t0);
     assert!(matches!(app.settle(out), Some(Outcome::Act(_))));
     assert!(app.ui.popup.is_none());
 }

@@ -5,12 +5,14 @@
 // `rsvg-convert -z 1.5 in.svg -o out.png` turns them into the PNGs that go
 // into pull requests.
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use gig_core::config::{Config, Paths};
 use gig_core::db;
 use gig_core::models::{Channel, OrderStatus, PackageKind, PackageStatus, ProjectType};
 use gig_core::repo::{events, orders as repo_orders, packages};
-use gig_core::services::{drafts, orders, Ctx};
-use gig_tui::app::{UiState, View};
+use gig_core::services::{drafts, orders, packages as package_service, Ctx};
+use gig_tui::actions::{self, Effect};
+use gig_tui::app::{Outcome, UiState, View};
 use gig_tui::data::Snapshot;
 use gig_tui::dock::{Busy, Focus, InputMode, Panel, ResultLine};
 use gig_tui::icons::Icons;
@@ -45,6 +47,18 @@ fn test_ctx(root: &Path) -> Ctx {
         "# {{ slug }}\n\nmaterial: {{ material_path }}\n",
     )
     .unwrap();
+    // The uploader dialogs offer these; baidupcs is configured, so it is
+    // offered whatever this machine's PATH holds.
+    let d = &mut config.delivery;
+    d.uploader = "s3:r2".into();
+    d.s3.insert("r2".into(), gig_core::config::S3::default());
+    d.folder.insert(
+        "vm".into(),
+        gig_core::config::Folder {
+            path: root.join("vm"),
+        },
+    );
+    d.baidupcs.bin = "/usr/bin/baidupcs-go".into();
     let conn = db::open(&paths.db_file).unwrap();
     Ctx {
         paths,
@@ -354,6 +368,24 @@ fn fixture(root: &Path) -> Ctx {
     ] {
         repo_orders::append_note(&ctx.conn, id(slug), at, text).unwrap();
     }
+    // A checked package and a file to send, for the upload, sent and
+    // artifact dialogs.
+    let bllc = repo_orders::resolve(&ctx.conn, "pump-full-hydraulics").unwrap();
+    let dev = PathBuf::from(bllc.dev_path.unwrap());
+    let pkg = dev.join("delivery/pump-full-hydraulics-v2.1.0");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(pkg.join("hydraulics-model.xlsx"), "model").unwrap();
+    std::fs::write(pkg.join("README.pdf"), "readme").unwrap();
+    package_service::build_package(
+        &ctx,
+        Some("pump-full-hydraulics"),
+        "pump-full-hydraulics-v2.1.0",
+        PackageKind::Full,
+        true,
+        &[],
+    )
+    .unwrap();
+    std::fs::write(dev.join("segment-report.pdf"), "report").unwrap();
     let draft = drafts::new(
         &ctx,
         "pcb-defect-yolo",
@@ -387,6 +419,111 @@ fn base_state(ctx: &Ctx, now: Instant) -> UiState {
         theme_auto: true,
         ..UiState::default()
     }
+}
+
+// Keys as the app routes them; gig-core calls run as `App::apply` runs
+// them, against the fixture.
+fn drive(ctx: &Ctx, mut ui: UiState, keys: &[KeyCode]) -> UiState {
+    for &code in keys {
+        let mods = match code {
+            KeyCode::Char(c) if c.is_ascii_uppercase() => KeyModifiers::SHIFT,
+            _ => KeyModifiers::NONE,
+        };
+        match ui.handle_key(KeyEvent::new(code, mods)) {
+            Outcome::Act(Effect::Call(action)) => {
+                actions::perform(ctx, &mut ui, &action);
+                ui.replace_data(Snapshot::load_at(ctx, TODAY).unwrap());
+            }
+            Outcome::None | Outcome::Act(Effect::None) => {}
+            other => panic!("{code:?} asked for {other:?}"),
+        }
+    }
+    ui
+}
+
+fn text(s: &str) -> Vec<KeyCode> {
+    s.chars().map(KeyCode::Char).collect()
+}
+
+fn select(base: &UiState, slug: &str) -> UiState {
+    let mut ui = base.clone();
+    ui.selected = ui
+        .data
+        .orders
+        .iter()
+        .find(|r| r.order.slug == slug)
+        .map(|r| r.order.id);
+    ui
+}
+
+// The command menu and every numbered dialog, opened by their keys.
+fn dialogs(ctx: &Ctx, base: &UiState) -> Vec<(&'static str, &'static str, UiState)> {
+    let queued = select(base, "kb-png-compress");
+    let bllc = select(base, "pump-full-hydraulics");
+    let report = "segment-report.pdf";
+    let mut artifact = vec![KeyCode::Char('U')];
+    artifact.extend(text(report));
+    artifact.push(KeyCode::Enter);
+    let mut cancel = vec![KeyCode::Char('x')];
+    cancel.extend(text("客户改用自己的脚本, 不再需要压缩工具"));
+    cancel.push(KeyCode::Enter);
+    let mut discard = vec![KeyCode::Char('N')];
+    discard.extend(text("pcb-defect"));
+    discard.push(KeyCode::Esc);
+    let mut out = vec![
+        ("orders", "menu", drive(ctx, base.clone(), &text("/"))),
+        (
+            "orders",
+            "dialog-start",
+            drive(ctx, queued.clone(), &text("s")),
+        ),
+        (
+            "orders",
+            "dialog-paid",
+            drive(ctx, base.clone(), &text("p")),
+        ),
+        ("orders", "dialog-cancel", drive(ctx, queued, &cancel)),
+        (
+            "orders",
+            "dialog-archive",
+            drive(ctx, select(base, "ftir-polymer-analysis"), &text("A")),
+        ),
+        (
+            "orders",
+            "dialog-upload-pick",
+            drive(ctx, bllc.clone(), &text("u")),
+        ),
+        (
+            "orders",
+            "dialog-upload",
+            drive(ctx, bllc.clone(), &text("u1")),
+        ),
+        (
+            "orders",
+            "dialog-sent",
+            drive(ctx, bllc.clone(), &text("m1")),
+        ),
+        ("orders", "dialog-artifact", drive(ctx, bllc, &artifact)),
+        (
+            "orders",
+            "dialog-discard",
+            drive(ctx, base.clone(), &discard),
+        ),
+    ];
+    for (_, name, ui) in &out[1..] {
+        let d = ui.dialog.as_ref().unwrap_or_else(|| {
+            panic!(
+                "{name}: no dialog, result {:?}, popup {:?}",
+                ui.result, ui.popup
+            )
+        });
+        assert!(!d.choices.is_empty(), "{name}");
+    }
+    // A command that does not apply, highlighted in the menu.
+    let mut dim = drive(ctx, base.clone(), &text("/can"));
+    dim.menu_row = 0;
+    out.push(("orders", "menu-dim", dim));
+    out
 }
 
 // Every view and dock state.
@@ -635,7 +772,12 @@ fn shots_of_every_view_and_dock_state() {
     let out = shots_dir();
     std::fs::create_dir_all(&out).unwrap();
     let mut written = 0;
-    for (view, state_name, state) in states(&base) {
+    let all: Vec<_> = states(&base)
+        .into_iter()
+        .chain(dialogs(&ctx, &base))
+        .collect();
+    let count = all.len();
+    for (view, state_name, state) in all {
         for theme in [Theme::GIG_DARK, Theme::GIG_LIGHT] {
             for (w, h) in SIZES {
                 let buf = render(&state, &theme, w, h, now);
@@ -648,7 +790,7 @@ fn shots_of_every_view_and_dock_state() {
             }
         }
     }
-    assert_eq!(written, states(&base).len() * 2 * SIZES.len());
+    assert_eq!(written, count * 2 * SIZES.len());
     // Orders where the tiles fold into the header: Compact, and under 24
     // rows.
     let orders = UiState {

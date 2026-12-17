@@ -48,8 +48,10 @@ pub enum Target {
     Theme(usize),
     /// A form field, by index.
     Field(usize),
-    /// An item of a pick list.
-    Item(usize),
+    // A dialog option: the click chooses and confirms it, as its digit.
+    Choice(usize),
+    // A command menu row: the click runs it, as Enter on it.
+    Command(&'static str),
 }
 
 /// What the wheel scrolls under the pointer.
@@ -63,7 +65,7 @@ pub enum Pane {
     Settings,
     /// The theme picker (moves its cursor, previewing).
     Picker,
-    /// An action popup: its body scrolls, a pick list moves.
+    /// An action popup: its body scrolls.
     Popup,
 }
 
@@ -472,7 +474,7 @@ mod events {
     /// Draw at `w`x`h`, then click at `(x, y)` at time `now`.
     fn click_xy(s: &mut UiState, w: u16, h: u16, x: u16, y: u16, now: Instant) -> Outcome {
         draw(s, w, h);
-        s.handle_mouse(event(LEFT, x, y), now, w)
+        s.handle_mouse(event(LEFT, x, y), now)
     }
 
     /// Draw, then click on the first cell of `needle` at or below `from_y`.
@@ -487,7 +489,7 @@ mod events {
         let buf = draw(s, w, h);
         let (x, y) =
             find_from(&buf, needle, from_y).unwrap_or_else(|| panic!("{needle:?} not on screen"));
-        s.handle_mouse(event(LEFT, x, y), now, w)
+        s.handle_mouse(event(LEFT, x, y), now)
     }
 
     fn wheel_at(s: &mut UiState, w: u16, h: u16, x: u16, y: u16, down: bool) -> Outcome {
@@ -497,7 +499,7 @@ mod events {
         } else {
             MouseEventKind::ScrollUp
         };
-        s.handle_mouse(event(kind, x, y), Instant::now(), w)
+        s.handle_mouse(event(kind, x, y), Instant::now())
     }
 
     fn state() -> UiState {
@@ -547,9 +549,12 @@ mod events {
         let mut s = state();
         // `p paid` on the selected row's Next line presses `p`.
         let out = click_on(&mut s, 120, 36, "p paid", 2, t0);
-        assert_eq!(out, Outcome::Act(Effect::None));
-        assert!(matches!(s.popup, Some(Popup::Form(_))), "{:?}", s.popup);
-        s.popup = None;
+        assert_eq!(out, Outcome::None);
+        assert_eq!(
+            s.dialog.as_ref().map(|d| d.title.as_str()),
+            Some("Record payment")
+        );
+        s.dialog = None;
         // The Owed tile selects the first owed row; the others open Money.
         s.selected = Some(2);
         click_on(&mut s, 120, 36, "Owed", 2, t0 + MS(1000));
@@ -594,7 +599,7 @@ mod events {
         click_on(&mut s, 120, 36, "/ commands", 30, t0);
         assert_eq!(s.focus, Focus::Input(InputMode::Command));
         assert_eq!(s.command, "/");
-        s.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), 120);
+        s.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         s.view = View::Orders;
         click_on(&mut s, 120, 36, "/ commands", 30, t0);
         assert_eq!(s.focus, Focus::Input(InputMode::Filter));
@@ -606,44 +611,71 @@ mod events {
     }
 
     #[test]
-    fn popup_buttons_act_as_their_keys() {
+    fn dialog_options_and_popup_buttons_act_on_click() {
+        use crate::actions::Action;
+        use crate::dialog::{Dialog, Then};
         let t0 = Instant::now();
         let mut s = state();
-        let confirm = || {
-            Popup::confirm(
-                "upload",
-                vec!["kind: full".into(), "Upload it?".into()],
-                Effect::Refresh,
-            )
+        let start = || Action::Start { slug: "o1".into() };
+        let dialog = || {
+            Dialog::new("Start work", "Start this order?")
+                .choice("Start", Then::Call(start()))
+                .choice("No", Then::Nothing)
         };
-        s.popup = Some(confirm());
-        // `y yes` confirms and carries the effect.
+        s.open_dialog(dialog());
+        // An option chooses and confirms at once, as its digit.
         assert_eq!(
-            click_on(&mut s, 120, 36, "y yes", 2, t0),
-            Outcome::Act(Effect::Refresh)
+            click_on(&mut s, 120, 36, "1. Start", 2, t0),
+            Outcome::Act(Effect::Call(start()))
         );
-        assert_eq!(s.popup, None);
-        // `Esc no` cancels.
-        s.popup = Some(confirm());
-        click_on(&mut s, 120, 36, "Esc no", 2, t0);
-        assert_eq!(s.popup, None);
-        // Clicks inside the popup but on nothing keep it open.
-        s.popup = Some(confirm());
-        click_on(&mut s, 120, 36, "Upload it?", 2, t0);
-        assert!(s.popup.is_some());
-        // Outside: cancelled, the effect never runs.
+        assert_eq!(s.dialog, None);
+        // Inside the dialog but on no option: it stays.
+        s.open_dialog(dialog());
+        click_on(&mut s, 120, 36, "Start this order?", 2, t0);
+        assert!(s.dialog.is_some());
+        // Outside the dock: Esc, the last option; nothing runs.
+        assert_eq!(click_xy(&mut s, 120, 36, 1, 10, t0), Outcome::None);
+        assert_eq!(s.dialog, None);
+        // The second click of a double-click on an option does not choose
+        // in the dialog the first click opened.
+        s.open_dialog(dialog());
+        click_on(&mut s, 120, 36, "2. No", 2, t0);
+        s.open_dialog(dialog());
         assert_eq!(
-            click_xy(&mut s, 120, 36, 1, 30, t0),
-            Outcome::Act(Effect::None)
+            click_on(&mut s, 120, 36, "2. No", 2, t0 + MS(100)),
+            Outcome::None
         );
+        assert!(s.dialog.is_some());
+        // A message popup's `Enter close` closes it.
+        s.dialog = None;
+        s.popup = Some(Popup::message("uploaded a-v1", vec!["go.test/abc".into()]));
+        click_on(&mut s, 120, 36, "Enter close", 2, t0 + MS(1000));
         assert_eq!(s.popup, None);
+    }
+
+    #[test]
+    fn a_menu_row_runs_its_command() {
+        let t0 = Instant::now();
+        let mut s = state();
+        s.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        for c in "pa".chars() {
+            s.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        // o7 is delivered: `/paid` opens its dialog and leaves the box.
+        click_on(&mut s, 120, 36, "/paid", 20, t0);
+        assert_eq!(s.focus, Focus::List);
+        assert_eq!(s.command, "");
+        assert_eq!(
+            s.dialog.as_ref().map(|d| d.title.as_str()),
+            Some("Record payment")
+        );
     }
 
     #[test]
     fn form_fields_focus_and_work_on_click() {
         let t0 = Instant::now();
         let mut s = state();
-        s.handle_key(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT), 120);
+        s.handle_key(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT));
         let focus = |s: &UiState| match &s.popup {
             Some(Popup::Form(f)) => (f.focus, f.fields[f.focus].label.clone()),
             _ => panic!("no form"),
@@ -754,7 +786,7 @@ mod events {
         // The outstanding table is still there, below.
         assert!(find_from(&buf, "Outstanding", y4).is_some());
         // Esc closes the month.
-        s.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), 120);
+        s.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert_eq!(s.money_month, None);
         assert_eq!(draw(&s, 120, 36), before, "closing restores the view");
         // The same bar twice: open, then closed.
@@ -819,7 +851,7 @@ mod events {
         assert_eq!(s.focus, Focus::Panel(Panel::Shortcuts));
         let buf = draw(&s, 200, 50);
         let (x, y) = find_from(&buf, "? for", 49).unwrap();
-        s.handle_mouse(event(LEFT, x, y), t0 + MS(100), 200);
+        s.handle_mouse(event(LEFT, x, y), t0 + MS(100));
         assert_eq!(s.focus, Focus::Panel(Panel::Shortcuts));
     }
 
@@ -855,8 +887,8 @@ mod events {
         let mut s = state();
         s.focus = Focus::Input(InputMode::Command);
         s.command = "/pa".into();
-        s.popup = Some(Popup::confirm("upload", vec![], Effect::Refresh));
-        click_on(&mut s, 120, 36, "Esc no", 2, t0);
+        s.popup = Some(Popup::message("uploaded a-v1", vec!["go.test/abc".into()]));
+        click_on(&mut s, 120, 36, "Enter close", 2, t0);
         assert_eq!(s.popup, None);
         assert_eq!(s.focus, Focus::Input(InputMode::Command));
         assert_eq!(s.command, "/pa");
@@ -1029,15 +1061,15 @@ mod events {
     fn m_toggles_the_mouse_except_while_typing() {
         let mut s = state();
         let m = KeyEvent::new(KeyCode::Char('M'), KeyModifiers::SHIFT);
-        assert_eq!(s.handle_key(m, 120), Outcome::ToggleMouse);
+        assert_eq!(s.handle_key(m), Outcome::ToggleMouse);
         s.focus = Focus::Input(InputMode::Filter);
-        assert_eq!(s.handle_key(m, 120), Outcome::None);
+        assert_eq!(s.handle_key(m), Outcome::None);
         assert_eq!(s.filters[0], "M");
         s.focus = Focus::List;
         s.settings = Some(settings());
-        assert_eq!(s.handle_key(m, 120), Outcome::ToggleMouse);
+        assert_eq!(s.handle_key(m), Outcome::ToggleMouse);
         s.popup = Some(Popup::message("done", vec![]));
-        assert_ne!(s.handle_key(m, 120), Outcome::ToggleMouse);
+        assert_ne!(s.handle_key(m), Outcome::ToggleMouse);
     }
 
     #[test]
@@ -1052,7 +1084,7 @@ mod events {
             MouseEventKind::Drag(MouseButton::Left),
         ] {
             assert_eq!(
-                s.handle_mouse(event(kind, 10, 8), Instant::now(), 120),
+                s.handle_mouse(event(kind, 10, 8), Instant::now()),
                 Outcome::None
             );
         }

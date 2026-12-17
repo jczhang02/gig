@@ -223,15 +223,21 @@ pub fn month_name(date: &str) -> &'static str {
         .unwrap_or("Month")
 }
 
+// Tiles, the blank row under them, and the 4 rows the list needs to show
+// the selected row between the lines that count hidden rows.
+const TILES_BODY: u16 = 3 + 1 + 4;
+
 // Orders and Money draw the tiles (Money its 2026-09-29 ones until issue
-// 07); every other view, and these two at Compact or under 24 rows, shows
-// the money summary in the header instead.
+// 07); every other view, and these two at Compact, under 24 rows or while
+// a tall dock leaves the body too few rows, shows the money summary in the
+// header instead: form changes before the list is squeezed.
 pub fn tiles_shown(state: &UiState, area: Rect) -> bool {
     matches!(state.view, View::Orders | View::Money)
         && !state.detail_open
         && state.settings.is_none()
         && WidthClass::of(area.width) != WidthClass::Compact
         && tall_enough(area.height)
+        && shell(area, state).body.height >= TILES_BODY
 }
 
 // The owed chip outranks the rest of a long view name (a slug in Detail),
@@ -602,13 +608,10 @@ mod tests {
             assert_eq!(buf[(5, y)].fg, Theme::DARK.text, "the words stay text");
         }
         // A key does not clear it; 8 seconds do.
-        state.handle_key(
-            crossterm::event::KeyEvent::new(
-                crossterm::event::KeyCode::Down,
-                crossterm::event::KeyModifiers::NONE,
-            ),
-            80,
-        );
+        state.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Down,
+            crossterm::event::KeyModifiers::NONE,
+        ));
         let r = state.result.clone().expect("kept over a key");
         let at = r.until.unwrap() - crate::dock::RESULT_TTL;
         assert!(!r.expired(at + Duration::from_millis(7900)));
@@ -748,7 +751,7 @@ mod tests {
             crossterm::event::KeyCode::Char('q'),
             crossterm::event::KeyModifiers::NONE,
         );
-        assert_eq!(state.handle_key(q, 80), crate::app::Outcome::None);
+        assert_eq!(state.handle_key(q), crate::app::Outcome::None);
         assert_eq!(state.focus, Focus::List);
     }
 
@@ -812,6 +815,201 @@ mod tests {
         let inside = row(&buf, y + 1);
         assert!(inside.starts_with(" \u{2502} \u{276f} /pa "), "{inside}");
         assert!(!inside.contains(" of "), "no count for a command");
+    }
+
+    fn menu_state(typed: &str) -> UiState {
+        UiState {
+            focus: Focus::Input(InputMode::Command),
+            command: typed.into(),
+            ..sample()
+        }
+    }
+
+    #[test]
+    fn the_menu_lists_eight_commands_under_the_input_box() {
+        let state = menu_state("/");
+        let buf = render(80, 24, &state, false);
+        let dock = shell(buf.area, &state).dock;
+        // Box, 8 rows, the `↓ n more` row, then the status line.
+        assert_eq!(dock.middle.height, 3 + 9);
+        let first = dock.middle.y + 3;
+        let rows: Vec<String> = (first..first + 9).map(|y| row(&buf, y)).collect();
+        // o7 is delivered: what applies first, in registry order.
+        assert!(
+            rows[0].starts_with("   /start        Start a revision of tk-denoise"),
+            "{}",
+            rows[0]
+        );
+        assert!(
+            rows[1].starts_with("   /paid         Record a payment for tk-denoise"),
+            "{}",
+            rows[1]
+        );
+        assert_eq!(
+            col_of(&buf, first, "Start a"),
+            17,
+            "descriptions at column 17"
+        );
+        let more = crate::commands::ALL.len() - 8;
+        assert_eq!(rows[8].trim(), format!("\u{2193} {more} more"));
+        assert!(
+            row(&buf, 23).contains("\u{25b8}\u{25b8}"),
+            "status line kept"
+        );
+        // The highlighted name is bold accent, its description text; the
+        // rest muted names and dim descriptions.
+        let t = Theme::DARK;
+        let (name, desc) = (&buf[(4, first)], &buf[(17, first)]);
+        assert_eq!(name.fg, t.accent);
+        assert!(name.modifier.contains(Modifier::BOLD));
+        assert_eq!(desc.fg, t.text);
+        assert_eq!(buf[(4, first + 1)].fg, t.muted);
+        assert_eq!(buf[(17, first + 1)].fg, t.dim);
+        // Down to the commands that do not apply: dim, with the reason.
+        // 14 commands apply to a delivered order; /score and /cancel are
+        // the first two that do not.
+        let state = UiState {
+            menu_row: 15,
+            ..menu_state("/")
+        };
+        let buf = render(120, 36, &state, false);
+        let text = all(&buf);
+        let line = text
+            .lines()
+            .find(|l| l.contains("/cancel"))
+            .unwrap_or_else(|| panic!("{text}"));
+        assert!(
+            line.contains(
+                "Cancel tk-denoise, with a reason \u{b7} needs a queued or in-progress order"
+            ),
+            "{line}"
+        );
+        assert!(text.contains("\u{2191} 8 more  \u{2193} 6 more"), "{text}");
+        let y = (0..36).find(|&y| row(&buf, y).contains("/cancel")).unwrap();
+        // Highlighted but not applying: accent name, muted description.
+        assert_eq!(buf[(4, y)].fg, t.accent);
+        assert_eq!(buf[(17, y)].fg, t.muted);
+    }
+
+    #[test]
+    fn typing_narrows_the_menu_and_bolds_the_matched_letters() {
+        let state = menu_state("/ud");
+        let buf = render(80, 24, &state, false);
+        let y = shell(buf.area, &state).dock.middle.y + 3;
+        assert!(row(&buf, y).starts_with("   /upload "), "{}", row(&buf, y));
+        let t = Theme::DARK;
+        // `u` and `d` of the highlighted /upload are bold; so is the
+        // rest, being highlighted. A row below shows the difference.
+        assert!(buf[(4, y)].modifier.contains(Modifier::BOLD));
+        let state = menu_state("/nothing-matches-this");
+        let buf = render(80, 24, &state, false);
+        let y = shell(buf.area, &state).dock.middle.y + 3;
+        assert_eq!(
+            row(&buf, y).trim(),
+            "no command matches /nothing-matches-this"
+        );
+        assert_eq!(buf[(3, y)].fg, t.muted);
+        // Every size keeps the status line and the header.
+        for (w, h) in [(60, 16), (80, 24), (120, 36), (200, 50)] {
+            let buf = render(w, h, &menu_state("/"), true);
+            assert!(row(&buf, 0).contains("gig"));
+            assert!(row(&buf, h - 1).contains("\u{25b8}\u{25b8}"), "{w}x{h}");
+        }
+    }
+
+    fn with_dialog(d: crate::dialog::Dialog) -> UiState {
+        UiState {
+            dialog: Some(d),
+            ..sample()
+        }
+    }
+
+    #[test]
+    fn a_dialog_docks_in_place_of_the_input_box() {
+        let state = sample();
+        let r = state.data.order(7).unwrap().clone();
+        let state = with_dialog(crate::actions::paid_dialog(&r, "2026-09-29"));
+        let buf = render(80, 24, &state, false);
+        let dock = shell(buf.area, &state).dock;
+        // Frame, title, target, fact, blank, question, 3 options, frame.
+        assert_eq!(dock.middle.height, 10);
+        let y = dock.middle.y;
+        let t = Theme::DARK;
+        assert_eq!(buf[(1, y)].symbol(), "\u{256d}");
+        assert_eq!(buf[(1, y)].fg, t.accent);
+        assert_eq!(buf[(78, y + 9)].symbol(), "\u{256f}");
+        assert!(row(&buf, y + 1).starts_with(" \u{2502} Record payment"));
+        assert_eq!(buf[(3, y + 1)].fg, t.accent);
+        assert!(buf[(3, y + 1)].modifier.contains(Modifier::BOLD));
+        assert!(
+            row(&buf, y + 2).contains("tk-denoise  图像去噪"),
+            "{}",
+            row(&buf, y + 2)
+        );
+        assert!(
+            row(&buf, y + 3).contains("0.01 CNY  paid today, 2026-09-29"),
+            "{}",
+            row(&buf, y + 3)
+        );
+        assert_eq!(row(&buf, y + 4).trim(), "\u{2502}                                                                            \u{2502}".trim());
+        assert!(row(&buf, y + 5).contains("Record this payment?"));
+        assert!(
+            row(&buf, y + 6).starts_with(" \u{2502} \u{276f} 1. Yes"),
+            "{}",
+            row(&buf, y + 6)
+        );
+        assert_eq!(buf[(5, y + 6)].fg, t.accent);
+        assert!(row(&buf, y + 7).starts_with(" \u{2502}   2. Change the amount or date"));
+        assert_eq!(buf[(5, y + 7)].fg, t.text);
+        // The footer sits right-aligned on the last option's row.
+        let last = row(&buf, y + 8);
+        assert!(last.starts_with(" \u{2502}   3. No"), "{last}");
+        assert!(
+            last.trim_end()
+                .ends_with("esc cancel \u{b7} \u{2191}\u{2193} or 1-3 \u{2502}"),
+            "{last}"
+        );
+        // No input box: its placeholder is gone; the status line stays.
+        assert!(!all(&buf).contains(crate::dock::PLACEHOLDER));
+        assert!(row(&buf, 23).contains("\u{25b8}\u{25b8}"));
+        // The destructive dialog draws its frame and title in `unpaid`.
+        let state = with_dialog(crate::actions::cancel_dialog(
+            "tk-denoise",
+            "x",
+            "client left",
+        ));
+        let buf = render(80, 24, &state, false);
+        let y = shell(buf.area, &state).dock.middle.y;
+        assert_eq!(buf[(1, y)].fg, t.unpaid);
+        assert_eq!(buf[(3, y + 1)].fg, t.unpaid);
+    }
+
+    #[test]
+    fn a_long_dialog_gives_its_facts_way_and_never_passes_row_2() {
+        use crate::dialog::{Dialog, Fact, Then, Tone};
+        let mut d = Dialog::new("Archive preview", "Have the agent archive this order.")
+            .target("tk-denoise", "图像去噪");
+        for i in 0..20 {
+            d = d.fact(Fact::labelled("dirty", format!("file {i}"), Tone::Text));
+        }
+        let d = d.choice("OK", Then::Nothing);
+        for (w, h) in [(60, 16), (80, 24), (120, 36), (200, 50)] {
+            let state = with_dialog(d.clone());
+            let buf = render(w, h, &state, true);
+            let dock = shell(buf.area, &state).dock;
+            assert!(dock.middle.y >= 2, "{w}x{h}");
+            let text = all(&buf);
+            assert!(text.contains("1. OK"), "{w}x{h}: {text}");
+            assert!(text.contains("Have the agent archive"), "{w}x{h}");
+            let room = h - 4;
+            if crate::dialog::height(&d) > room {
+                assert!(text.contains("more"), "{w}x{h}: the cut facts are counted");
+                assert!(text.contains("file 0"), "{w}x{h}: the first facts stay");
+            } else {
+                assert!(text.contains("file 19"), "{w}x{h}: every fact");
+            }
+            assert!(row(&buf, 0).contains("gig"));
+        }
     }
 
     #[test]
@@ -1176,6 +1374,41 @@ mod tests {
         }
     }
 
+    // A tall dialog leaves the body few rows: the tiles fold into the
+    // header rather than squeeze the list below the selected row.
+    #[test]
+    fn tiles_fold_when_the_dock_leaves_the_list_under_4_rows() {
+        use crate::dialog::{Dialog, Fact, Then, Tone};
+        let tall = |facts: usize| {
+            let mut d = Dialog::new("Archive preview", "q").target("tk-denoise", "t");
+            for i in 0..facts {
+                d = d.fact(Fact::new(format!("fact {i}"), Tone::Text));
+            }
+            with_dialog(d.choice("OK", Then::Nothing))
+        };
+        // 2 + title + target + 5 facts + blank + question + OK = 12: the
+        // body keeps 8 rows, tiles and 4 list rows.
+        let state = tall(5);
+        let buf = render(80, 24, &state, false);
+        assert_eq!(shell(buf.area, &state).body.height, 8);
+        assert!(row(&buf, 2).contains("Owed"), "{}", row(&buf, 2));
+        assert!(all(&buf).contains("Received in"));
+        // One fact more: the tiles fold, the header shows the money, and
+        // the selected row is in the list.
+        let state = tall(6);
+        let buf = render(80, 24, &state, false);
+        assert!(!all(&buf).contains("Received in"));
+        assert!(row(&buf, 0).contains("owed"), "{}", row(&buf, 0));
+        let body: String = (2..9).map(|y| row(&buf, y)).collect::<Vec<_>>().join("\n");
+        assert!(body.contains("tk-denoise"), "{body}");
+        // At 60x16 a dialog of 9 rows leaves 3: the selected row is one.
+        let state = tall(2);
+        let buf = render(60, 16, &state, false);
+        assert_eq!(shell(buf.area, &state).body.height, 3);
+        let body: String = (2..5).map(|y| row(&buf, y)).collect::<Vec<_>>().join("\n");
+        assert!(body.contains("tk-denoise"), "{body}");
+    }
+
     #[test]
     fn compact_rows_use_short_chip_words_and_no_type_icon() {
         let state = sample();
@@ -1456,10 +1689,10 @@ mod tests {
             }
         }
         let press = |s: &mut UiState, code| {
-            s.handle_key(
-                crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE),
-                80,
-            )
+            s.handle_key(crossterm::event::KeyEvent::new(
+                code,
+                crossterm::event::KeyModifiers::NONE,
+            ))
         };
         let text = all(&render(80, 24, &state, false));
         assert!(text.contains("more  PgDn"), "{text}");
@@ -1743,13 +1976,10 @@ mod tests {
         assert!(!text.contains("owed-19"));
         // The selection moves in the table and stays in view.
         for _ in 0..21 {
-            state.handle_key(
-                crossterm::event::KeyEvent::new(
-                    crossterm::event::KeyCode::Down,
-                    crossterm::event::KeyModifiers::NONE,
-                ),
-                120,
-            );
+            state.handle_key(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Down,
+                crossterm::event::KeyModifiers::NONE,
+            ));
         }
         assert_eq!(state.selected_owed(), Some(119));
         let text = all(&render(120, 36, &state, false));
@@ -1760,8 +1990,15 @@ mod tests {
             crossterm::event::KeyCode::Char('f'),
             crossterm::event::KeyModifiers::NONE,
         );
-        state.handle_key(f, 80);
+        state.handle_key(f);
         assert_eq!(state.focus, Focus::List);
+    }
+
+    fn new_order_form() -> popup::Form {
+        match new_order_popup(false) {
+            popup::Popup::Form(f) => f,
+            _ => unreachable!(),
+        }
     }
 
     fn new_order_popup(error: bool) -> popup::Popup {
@@ -2044,6 +2281,24 @@ mod tests {
             ..money_state()
         });
         states.push(UiState::default());
+        states.push(UiState {
+            focus: Focus::Input(InputMode::Command),
+            command: "/".into(),
+            menu_row: 12,
+            ..base.clone()
+        });
+        let r7 = base.data.order(7).unwrap().clone();
+        for d in [
+            crate::actions::paid_dialog(&r7, "2026-09-29"),
+            crate::actions::start_dialog(&r7),
+            crate::actions::cancel_dialog("tk-denoise", &"图".repeat(80), &"x".repeat(300)),
+            crate::actions::discard_dialog(new_order_form()),
+        ] {
+            states.push(UiState {
+                dialog: Some(d),
+                ..base.clone()
+            });
+        }
         let mut themes: Vec<Theme> = Theme::BUILTIN.to_vec();
         themes.push(Theme::DARK.for_mode(crate::theme::ColorMode::NoColor));
         themes.push(Theme::DARK.for_mode(crate::theme::ColorMode::Indexed));

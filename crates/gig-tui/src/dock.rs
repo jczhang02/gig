@@ -1,7 +1,7 @@
 // The bottom dock of TUI-SPEC section 2 and TUI-DESIGN section 13: the
-// activity line, then the input box or one docked panel, then the status
-// line. Nothing here floats over the body; the body gets what the dock
-// leaves.
+// activity line, then the input box (with the command menu under it) or
+// one docked panel (a dialog, the shortcuts), then the status line.
+// Nothing here floats over the body; the body gets what the dock leaves.
 
 use crate::app::{UiState, View};
 use crate::mouse::Target;
@@ -24,6 +24,12 @@ pub const INPUT_ROWS: u16 = 3;
 pub const TEXT_X: u16 = 3;
 
 pub const PLACEHOLDER: &str = "/ commands \u{b7} f filter \u{b7} ? shortcuts";
+
+// Command menu rows shown at once (TUI-DESIGN section 13.2); one more row
+// says how many are left out.
+pub const MENU_ROWS: usize = 8;
+
+const MENU_NAME: usize = 14;
 
 const SPINNER: [&str; 10] = [
     "\u{280b}", "\u{2819}", "\u{2839}", "\u{2838}", "\u{283c}", "\u{2834}", "\u{2826}", "\u{2827}",
@@ -132,8 +138,10 @@ pub fn layout(area: Rect, state: &UiState) -> Dock {
     let activity = activity_rows(state);
     // The header row and the blank row under it are never given up.
     let room = area.height.saturating_sub(2 + activity + 1);
-    let middle = match state.focus {
-        Focus::Panel(Panel::Shortcuts) => crate::help::panel_height(state).min(room),
+    let middle = match (&state.dialog, state.focus) {
+        (Some(d), _) => crate::dialog::height(d).min(room),
+        (None, Focus::Panel(Panel::Shortcuts)) => crate::help::panel_height(state).min(room),
+        (None, Focus::Input(InputMode::Command)) => (INPUT_ROWS + menu_height(state)).min(room),
         _ => INPUT_ROWS.min(room),
     };
     let status_y = area.bottom().saturating_sub(1);
@@ -149,15 +157,137 @@ pub fn layout(area: Rect, state: &UiState) -> Dock {
 pub fn render(frame: &mut Frame, dock: &Dock, cx: &RenderCx) {
     // An open panel makes the whole dock modal: a click above it is Esc
     // (TUI-SPEC section 9), the status line buttons stay live.
-    if let Focus::Panel(_) = cx.state.focus {
+    let panel = matches!(cx.state.focus, Focus::Panel(_));
+    if panel || cx.state.dialog.is_some() {
         cx.state.hits.modal(dock.activity.union(dock.status));
     }
     render_activity(frame, dock.activity, cx);
-    match cx.state.focus {
-        Focus::Panel(Panel::Shortcuts) => crate::help::render_panel(frame, dock.middle, cx),
-        _ => render_input(frame, dock.middle, cx),
+    if let Some(d) = &cx.state.dialog {
+        crate::dialog::render(frame, dock.middle, d, cx);
+    } else {
+        match cx.state.focus {
+            Focus::Panel(Panel::Shortcuts) => crate::help::render_panel(frame, dock.middle, cx),
+            Focus::Input(InputMode::Command) => {
+                render_input(frame, dock.middle, cx);
+                let below = dock.middle.height.saturating_sub(INPUT_ROWS);
+                let menu = Rect::new(
+                    dock.middle.x,
+                    dock.middle.y + INPUT_ROWS.min(dock.middle.height),
+                    dock.middle.width,
+                    below,
+                );
+                render_menu(frame, menu, cx);
+            }
+            _ => render_input(frame, dock.middle, cx),
+        }
     }
     render_status(frame, dock.status, cx);
+}
+
+pub fn menu_height(state: &UiState) -> u16 {
+    let n = state.menu_items().len();
+    let rows = match n {
+        0 => 1,
+        n if n <= MENU_ROWS => n,
+        _ => MENU_ROWS + 1,
+    };
+    rows as u16
+}
+
+pub fn menu_window(n: usize, highlighted: usize) -> std::ops::Range<usize> {
+    let start = highlighted.saturating_sub(MENU_ROWS - 1);
+    start..n.min(start + MENU_ROWS)
+}
+
+pub fn render_menu(frame: &mut Frame, area: Rect, cx: &RenderCx) {
+    if area.height == 0 {
+        return;
+    }
+    let t = cx.theme;
+    let state = cx.state;
+    let x = area.x + TEXT_X;
+    let width = area.width.saturating_sub(2 * TEXT_X);
+    let w = usize::from(width);
+    let items = state.menu_items();
+    if items.is_empty() {
+        let msg = format!("no command matches /{}", state.menu_query());
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(text::truncate(&msg, w), t.muted()))),
+            Rect::new(x, area.y, width, 1),
+        );
+        return;
+    }
+    let highlighted = state.menu_row.min(items.len() - 1);
+    let window = menu_window(items.len(), highlighted);
+    let (above, below) = (window.start, items.len() - window.end);
+    let mut y = area.y;
+    for i in window {
+        if y >= area.bottom() {
+            return;
+        }
+        let item = &items[i];
+        let chosen = i == highlighted;
+        let applies = item.applies.is_ok();
+        let name_style = match (chosen, applies) {
+            (true, _) => t.accent().add_modifier(Modifier::BOLD),
+            (false, true) => t.muted(),
+            (false, false) => t.dim(),
+        };
+        let desc_style = match (chosen, applies) {
+            (true, true) => t.text(),
+            (true, false) => t.muted(),
+            (false, _) => t.dim(),
+        };
+        let mut spans = vec![Span::styled("/", name_style)];
+        for (at, c) in item.cmd.name.chars().enumerate() {
+            let style = if item.positions.contains(&at) {
+                name_style.add_modifier(Modifier::BOLD)
+            } else {
+                name_style
+            };
+            spans.push(Span::styled(c.to_string(), style));
+        }
+        let name_w = 1 + text::width(item.cmd.name);
+        spans.push(Span::raw(
+            " ".repeat(MENU_NAME.saturating_sub(name_w).max(1)),
+        ));
+        let room = w.saturating_sub(MENU_NAME.max(name_w + 1));
+        // The reason is what the row is for when it does not apply, so the
+        // description gives way to it.
+        let reason = match item.applies {
+            Ok(()) => String::new(),
+            Err(why) => format!(" \u{b7} {why}"),
+        };
+        let desc_room = room.saturating_sub(text::width(&reason));
+        spans.push(Span::styled(
+            text::truncate(&item.description, desc_room),
+            desc_style,
+        ));
+        if !reason.is_empty() {
+            spans.push(Span::styled(text::truncate(&reason, room), desc_style));
+        }
+        let row = Rect::new(x, y, width, 1);
+        frame.render_widget(Paragraph::new(Line::from(spans)), row);
+        state.hits.add(
+            Rect::new(area.x, y, area.width, 1),
+            Target::Command(item.cmd.name),
+        );
+        y += 1;
+    }
+    if y >= area.bottom() || above + below == 0 {
+        return;
+    }
+    let mut more = Vec::new();
+    if above > 0 {
+        more.push(format!("\u{2191} {above} more"));
+    }
+    if below > 0 {
+        more.push(format!("\u{2193} {below} more"));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(more.join("  "), t.muted()))),
+        Rect::new(x, y, width, 1),
+    );
 }
 
 fn inner_width(area: Rect) -> usize {

@@ -1,7 +1,9 @@
 //! Application state, global key routing (spec section 2), and the event loop.
 
 use crate::actions::{self, Action, Effect};
+use crate::commands::{self, Subject};
 use crate::data::{Entry, EntryKey, JobCache, OrderRow, Snapshot};
+use crate::dialog::{Dialog, Then};
 use crate::dock::{Busy, Focus, InputMode, Panel, ResultLine};
 use crate::icons::Icons;
 use crate::mouse::{self, Click, Hits, Pane, Target};
@@ -111,9 +113,13 @@ pub struct UiState {
     pub theme_auto: bool,
     pub mouse_on: bool,
     pub data: Snapshot,
-    /// Open action popup (form, confirmation, result, refusal). Takes every
+    /// Open action popup (form, message, upload progress). Takes every
     /// key while open.
     pub popup: Option<Popup>,
+    // A numbered dialog docked in place of the input box; it takes every
+    // key while open, and never shares the screen with a popup.
+    pub dialog: Option<Dialog>,
+    pub menu_row: usize,
     /// Selected order id in the Orders and History lists. An id rather than a
     /// row index so the selection survives re-sorting on refresh; `None` or a
     /// vanished id means the first row.
@@ -157,6 +163,8 @@ impl Default for UiState {
             mouse_on: true,
             data: Snapshot::default(),
             popup: None,
+            dialog: None,
+            menu_row: 0,
             selected: None,
             selected_draft: None,
             detail_scroll: Scroll::default(),
@@ -200,33 +208,6 @@ pub enum Outcome {
     /// Not a key of this app state: the current view may use it.
     Unhandled(KeyEvent),
 }
-
-// `/name` runs the key of that command until issue 04 brings the command
-// registry and its menu (TUI-SPEC section 5).
-const COMMAND_KEYS: [(&str, char); 22] = [
-    ("start", 's'),
-    ("paid", 'p'),
-    ("price", '$'),
-    ("change", 'c'),
-    ("note", 'n'),
-    ("score", 'k'),
-    ("cancel", 'x'),
-    ("archive", 'A'),
-    ("upload", 'u'),
-    ("sent", 'm'),
-    ("artifact", 'U'),
-    ("edit", 'e'),
-    ("copy", 'y'),
-    ("new", 'N'),
-    ("draft", 'D'),
-    ("promote", 'P'),
-    ("theme", 'T'),
-    ("settings", ','),
-    ("refresh", 'r'),
-    ("mouse", 'M'),
-    ("help", '?'),
-    ("quit", 'q'),
-];
 
 impl UiState {
     pub fn filter(&self) -> &str {
@@ -313,6 +294,57 @@ impl UiState {
         match self.selected_entry()? {
             Entry::Draft(d) => Some(d),
             Entry::Order(_) => None,
+        }
+    }
+
+    // Money's list is its outstanding table, so its commands act on the
+    // owed order there rather than on a row of Orders.
+    pub fn subject(&self) -> Subject<'_> {
+        if self.settings.is_some() {
+            return Subject::None;
+        }
+        if self.detail_open {
+            return self.selected_order().map_or(Subject::None, Subject::Order);
+        }
+        match self.view {
+            View::Orders => match self.selected_entry() {
+                Some(Entry::Order(r)) => Subject::Order(r),
+                Some(Entry::Draft(d)) => Subject::Draft(d),
+                None => Subject::None,
+            },
+            View::History => self.selected_order().map_or(Subject::None, Subject::Order),
+            View::Money => self
+                .selected_owed()
+                .and_then(|id| self.data.order(id))
+                .map_or(Subject::None, Subject::Order),
+        }
+    }
+
+    pub fn open_dialog(&mut self, d: Dialog) {
+        self.popup = None;
+        self.focus = Focus::List;
+        self.command.clear();
+        self.dialog = Some(d);
+    }
+
+    fn choose(&mut self, i: usize) -> Outcome {
+        let Some(d) = self.dialog.take() else {
+            return Outcome::None;
+        };
+        let Some(c) = d.choices.into_iter().nth(i) else {
+            return Outcome::None;
+        };
+        match c.then {
+            Then::Nothing => {
+                self.last_form = None;
+                Outcome::None
+            }
+            Then::Call(action) => Outcome::Act(Effect::Call(action)),
+            Then::Form(form) => {
+                self.popup = Some(Popup::Form(form));
+                Outcome::None
+            }
+            Then::Upload(job) => Outcome::Act(Effect::Upload(job)),
         }
     }
 
@@ -443,13 +475,19 @@ impl UiState {
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect();
+        if self.dialog.is_some() {
+            return;
+        }
         match &mut self.popup {
             Some(Popup::Form(form)) => form.paste(&clean),
             Some(_) => {}
             None if self.picker.is_some() => {}
             None => match self.focus {
                 Focus::Input(InputMode::Filter) => self.filter_mut().push_str(&clean),
-                Focus::Input(InputMode::Command) => self.command.push_str(&clean),
+                Focus::Input(InputMode::Command) => {
+                    self.command.push_str(&clean);
+                    self.menu_row = 0;
+                }
                 Focus::Panel(_) => {}
                 Focus::List => {
                     if let Some(s) = &mut self.settings {
@@ -460,10 +498,9 @@ impl UiState {
         }
     }
 
-    /// Route one key press. Precedence: action popup, theme picker, docked
-    /// panel, input box, Settings, then the list's keys.
-    /// `width` is the terminal width, for the adaptive `Enter`.
-    pub fn handle_key(&mut self, key: KeyEvent, width: u16) -> Outcome {
+    /// Route one key press. Precedence: dialog, action popup, theme picker,
+    /// docked panel, input box, Settings, then the list's keys.
+    pub fn handle_key(&mut self, key: KeyEvent) -> Outcome {
         if key.kind != KeyEventKind::Press {
             return Outcome::None;
         }
@@ -473,6 +510,12 @@ impl UiState {
         }
         if ctrl && key.code == KeyCode::Char('l') {
             return Outcome::Redraw;
+        }
+        if let Some(d) = &mut self.dialog {
+            return match d.key(key) {
+                Some(i) => self.choose(i),
+                None => Outcome::None,
+            };
         }
         if self.popup.is_some() {
             return Outcome::Act(actions::popup_key(self, key));
@@ -504,7 +547,7 @@ impl UiState {
             return Outcome::None;
         }
         if let Focus::Input(mode) = self.focus {
-            return self.input_key(mode, key, width);
+            return self.input_key(mode, key);
         }
         // `M` everywhere but while typing (TUI-SPEC 8.2).
         let typing = self.settings.as_ref().is_some_and(|s| s.edit.is_some());
@@ -536,14 +579,6 @@ impl UiState {
             return Outcome::Unhandled(key);
         }
         match key.code {
-            KeyCode::Char('q') => Outcome::Quit,
-            KeyCode::Char('?') => {
-                self.focus = Focus::Panel(Panel::Shortcuts);
-                Outcome::None
-            }
-            KeyCode::Char('r') => Outcome::Refresh,
-            KeyCode::Char('T') => Outcome::OpenPicker(None),
-            KeyCode::Char(',') => Outcome::OpenSettings,
             KeyCode::Char(c @ '1'..='3') => {
                 if let Some(v) = View::from_digit(c) {
                     self.switch(v);
@@ -565,6 +600,7 @@ impl UiState {
             }
             KeyCode::Char('/') => {
                 self.command = "/".into();
+                self.menu_row = 0;
                 self.focus = Focus::Input(InputMode::Command);
                 Outcome::None
             }
@@ -620,25 +656,29 @@ impl UiState {
                 self.move_selection(1);
                 Outcome::None
             }
-            _ => match actions::view_key(self, key) {
-                Some(effect) => Outcome::Act(effect),
+            KeyCode::Char(c) => match commands::by_key(c) {
+                Some(cmd) => commands::invoke(self, cmd),
                 None => Outcome::Unhandled(key),
             },
+            _ => Outcome::Unhandled(key),
         }
     }
 
     // The input box has the focus: the text filters the list live (`f`) or
-    // names a command (`/`). Up and Down still move the list, so a filtered
-    // row can be picked without leaving the box.
-    fn input_key(&mut self, mode: InputMode, key: KeyEvent, width: u16) -> Outcome {
+    // names a command (`/`). Up and Down move the list while filtering, so
+    // a filtered row can be picked without leaving the box, and the menu
+    // while naming a command.
+    fn input_key(&mut self, mode: InputMode, key: KeyEvent) -> Outcome {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let chord = key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let command = mode == InputMode::Command;
         let text = match mode {
             InputMode::Filter => &mut self.filters[self.view.index()],
             InputMode::Command => &mut self.command,
         };
+        let before = text.len();
         match key.code {
             KeyCode::Esc => {
                 text.clear();
@@ -646,15 +686,15 @@ impl UiState {
             }
             KeyCode::Enter => {
                 self.focus = Focus::List;
-                if mode == InputMode::Command {
+                if command {
                     let typed = std::mem::take(&mut self.command);
-                    return self.run_command(&typed, width);
+                    return self.run_typed(&typed);
                 }
             }
             KeyCode::Backspace => {
                 text.pop();
                 // Deleting the `/` leaves command mode, as Claude Code does.
-                if mode == InputMode::Command && text.is_empty() {
+                if command && text.is_empty() {
                     self.focus = Focus::List;
                 }
             }
@@ -667,49 +707,63 @@ impl UiState {
             // Other chords (Ctrl+H on some terminals, Alt+x) type nothing.
             KeyCode::Char(_) if chord => {}
             KeyCode::Char(c) => text.push(c),
-            KeyCode::Up if mode == InputMode::Filter => self.move_selection(-1),
-            KeyCode::Down if mode == InputMode::Filter => self.move_selection(1),
+            KeyCode::Tab if command => {
+                if let Some(item) = self.menu_items().get(self.menu_row) {
+                    self.command = format!("/{}", item.cmd.name);
+                }
+            }
+            KeyCode::Up if command => self.menu_row = self.menu_row.saturating_sub(1),
+            KeyCode::Down if command => {
+                let last = self.menu_items().len().saturating_sub(1);
+                self.menu_row = (self.menu_row + 1).min(last);
+            }
+            KeyCode::Up => self.move_selection(-1),
+            KeyCode::Down => self.move_selection(1),
             _ => {}
         }
-        if mode == InputMode::Command && self.focus == Focus::List {
+        if command && self.command.len() != before {
+            self.menu_row = 0;
+        }
+        if command && self.focus == Focus::List {
             self.command.clear();
         }
         Outcome::None
     }
 
-    fn run_command(&mut self, typed: &str, width: u16) -> Outcome {
-        let name = typed.trim().trim_start_matches('/');
-        if name.is_empty() {
-            return Outcome::None;
-        }
-        let Some(&(_, c)) = COMMAND_KEYS.iter().find(|(n, _)| *n == name) else {
+    pub fn menu_query(&self) -> &str {
+        self.command.trim_start_matches('/')
+    }
+
+    pub fn menu_items(&self) -> Vec<commands::Item> {
+        commands::menu(self.menu_query(), self.subject())
+    }
+
+    // Enter runs the highlighted command of the menu, not only an exact
+    // name, as Claude Code does.
+    fn run_typed(&mut self, typed: &str) -> Outcome {
+        let query = typed.trim().trim_start_matches('/');
+        let items = commands::menu(query, self.subject());
+        let at = self.menu_row.min(items.len().saturating_sub(1));
+        self.menu_row = 0;
+        let Some(item) = items.get(at) else {
             self.result = Some(ResultLine::refused(format!(
-                "unknown command /{name} \u{b7} ? lists the keys"
+                "unknown command /{query} \u{b7} ? lists the keys"
             )));
             return Outcome::None;
         };
-        let mods = if c.is_ascii_uppercase() {
-            KeyModifiers::SHIFT
-        } else {
-            KeyModifiers::NONE
-        };
-        let out = self.handle_key(KeyEvent::new(KeyCode::Char(c), mods), width);
-        if let Outcome::Unhandled(_) = out {
-            self.result = Some(ResultLine::warning(format!("/{name} does not apply here")));
-        }
-        out
+        commands::invoke(self, item.cmd)
     }
 
     /// A plain key press, as a hint button or a double-click sends it.
-    fn press(&mut self, code: KeyCode, width: u16) -> Outcome {
-        self.handle_key(KeyEvent::new(code, KeyModifiers::NONE), width)
+    fn press(&mut self, code: KeyCode) -> Outcome {
+        self.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
     }
 
     /// Route one mouse event (TUI-SPEC 8.2) against what the last frame
     /// recorded in `hits`. `now` is the event time, passed in so that
     /// double-clicks can be tested. Moves, drags, releases and the other
     /// buttons do nothing.
-    pub fn handle_mouse(&mut self, ev: MouseEvent, now: Instant, width: u16) -> Outcome {
+    pub fn handle_mouse(&mut self, ev: MouseEvent, now: Instant) -> Outcome {
         let map = self.hits.map();
         let (x, y) = (ev.column, ev.row);
         match ev.kind {
@@ -719,7 +773,7 @@ impl UiState {
                 if map.outside_modal(x, y) {
                     // Outside a popup: exactly what Esc does there.
                     self.last_click = None;
-                    return self.press(KeyCode::Esc, width);
+                    return self.press(KeyCode::Esc);
                 }
                 let Some(target) = map.target_at(x, y).cloned() else {
                     self.last_click = None;
@@ -731,13 +785,13 @@ impl UiState {
                     at: now,
                     target: target.clone(),
                 });
-                self.click(target, double, width)
+                self.click(target, double)
             }
             _ => Outcome::None,
         }
     }
 
-    fn click(&mut self, target: Target, double: bool, width: u16) -> Outcome {
+    fn click(&mut self, target: Target, double: bool) -> Outcome {
         match target {
             // A hint is a button, not a toggle to click twice: the second
             // click of a double-click does nothing.
@@ -753,19 +807,22 @@ impl UiState {
                 // The input box would type the key as text; the status line
                 // buttons act as their keys (TUI-SPEC 9), so leave the box
                 // as Enter does without running a half-typed command. A
-                // popup or the picker takes the key first and keeps the box.
-                let to_input = self.popup.is_none() && self.picker.is_none();
+                // dialog, a popup or the picker takes the key first and
+                // keeps the box.
+                let to_input =
+                    self.dialog.is_none() && self.popup.is_none() && self.picker.is_none();
                 if to_input && matches!(self.focus, Focus::Input(_)) {
                     if self.focus == Focus::Input(InputMode::Command) {
                         self.command.clear();
                     }
                     self.focus = Focus::List;
                 }
-                return self.handle_key(key, width);
+                return self.handle_key(key);
             }
             Target::Input => {
                 self.focus = if self.view == View::Money {
                     self.command = "/".into();
+                    self.menu_row = 0;
                     Focus::Input(InputMode::Command)
                 } else {
                     Focus::Input(InputMode::Filter)
@@ -811,7 +868,7 @@ impl UiState {
                     }
                 }
                 if double {
-                    return self.press(KeyCode::Enter, width);
+                    return self.press(KeyCode::Enter);
                 }
             }
             Target::Theme(i) => {
@@ -821,7 +878,7 @@ impl UiState {
                     }
                 }
                 if double {
-                    return self.press(KeyCode::Enter, width);
+                    return self.press(KeyCode::Enter);
                 }
             }
             Target::Field(i) => {
@@ -844,16 +901,18 @@ impl UiState {
                     },
                     _ => return Outcome::None,
                 };
-                return self.press(code, width);
+                return self.press(code);
             }
-            Target::Item(i) => {
-                if let Some(Popup::Pick(p)) = &mut self.popup {
-                    if i < p.items.len() {
-                        p.selected = i;
-                    }
-                }
-                if double {
-                    return self.press(KeyCode::Enter, width);
+            // The first click already chose; the second must not choose
+            // in whatever dialog the first one opened.
+            Target::Choice(_) | Target::Command(_) if double => {}
+            Target::Choice(i) => return self.choose(i),
+            Target::Command(name) => {
+                self.command.clear();
+                self.focus = Focus::List;
+                self.menu_row = 0;
+                if let Some(cmd) = commands::by_name(name) {
+                    return commands::invoke(self, cmd);
                 }
             }
         }
@@ -883,15 +942,11 @@ impl UiState {
                     p.key(key);
                 }
             }
-            Some(Pane::Popup) => match &mut self.popup {
-                Some(Popup::Confirm { scroll, .. } | Popup::Message { scroll, .. }) => {
+            Some(Pane::Popup) => {
+                if let Some(Popup::Message { scroll, .. }) = &mut self.popup {
                     scroll.by(rows)
                 }
-                Some(p @ Popup::Pick(_)) => {
-                    p.handle_key(key);
-                }
-                _ => {}
-            },
+            }
             None => {}
         }
         Outcome::None
@@ -1341,10 +1396,7 @@ impl App {
     /// it asks for no redraw; resize and other events just redraw.
     fn event(&mut self, ev: Event, term: &mut Term) -> Result<Handled> {
         let outcome = match ev {
-            Event::Key(key) => {
-                let width = term.size()?.width;
-                self.ui.handle_key(key, width)
-            }
+            Event::Key(key) => self.ui.handle_key(key),
             Event::Paste(text) => {
                 self.ui.handle_paste(&text);
                 Outcome::None
@@ -1359,10 +1411,7 @@ impl App {
             {
                 return Ok(Handled::Nothing);
             }
-            Event::Mouse(m) => {
-                let width = term.size()?.width;
-                self.ui.handle_mouse(m, Instant::now(), width)
-            }
+            Event::Mouse(m) => self.ui.handle_mouse(m, Instant::now()),
             _ => Outcome::None,
         };
         Ok(if self.outcome(outcome, term)? {
@@ -1660,7 +1709,7 @@ mod tests {
     use crate::dock::{Focus, InputMode, Panel};
 
     fn press(state: &mut UiState, code: KeyCode) -> Outcome {
-        state.handle_key(KeyEvent::new(code, KeyModifiers::NONE), 200)
+        state.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
     }
 
     #[test]
@@ -1699,7 +1748,7 @@ mod tests {
         assert_eq!(s.focus, Focus::List);
         let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         press(&mut s, KeyCode::Char('?'));
-        assert_eq!(s.handle_key(ctrl_c, 80), Outcome::Quit);
+        assert_eq!(s.handle_key(ctrl_c), Outcome::Quit);
     }
 
     #[test]
@@ -1746,36 +1795,41 @@ mod tests {
         assert_eq!(s.focus, Focus::List);
     }
 
+    fn typed(s: &mut UiState, text: &str) -> Outcome {
+        let mut out = Outcome::None;
+        for c in text.chars() {
+            out = press(s, KeyCode::Char(c));
+        }
+        out
+    }
+
     #[test]
-    fn slash_types_a_command_that_runs_its_key() {
+    fn slash_opens_the_menu_and_enter_runs_the_highlighted_command() {
         let mut s = with_orders();
         press(&mut s, KeyCode::Char('/'));
         assert_eq!(s.focus, Focus::Input(InputMode::Command));
         assert_eq!(s.command, "/");
-        for c in "theme".chars() {
-            press(&mut s, KeyCode::Char(c));
-        }
+        assert_eq!(s.menu_items().len(), commands::ALL.len());
+        typed(&mut s, "theme");
         assert_eq!(s.command, "/theme");
         assert_eq!(press(&mut s, KeyCode::Enter), Outcome::OpenPicker(None));
         assert_eq!((s.focus, s.command.as_str()), (Focus::List, ""));
-        // A command acts on the selected order as its key does.
+        // A command acts on the selected order as its key does: o7 is
+        // delivered, `/paid` opens its dialog.
         s.selected = Some(7);
         press(&mut s, KeyCode::Char('/'));
-        for c in "paid".chars() {
-            press(&mut s, KeyCode::Char(c));
-        }
-        assert_eq!(press(&mut s, KeyCode::Enter), Outcome::Act(Effect::None));
-        assert!(matches!(s.popup, Some(crate::popup::Popup::Form(_))));
-        s.popup = None;
+        typed(&mut s, "pa");
+        assert_eq!(press(&mut s, KeyCode::Enter), Outcome::None);
+        assert_eq!(s.dialog.as_ref().unwrap().title, "Record payment");
+        s.dialog = None;
         // Unknown names are refused in the activity line.
         press(&mut s, KeyCode::Char('/'));
-        for c in "nope".chars() {
-            press(&mut s, KeyCode::Char(c));
-        }
+        typed(&mut s, "zzz");
+        assert!(s.menu_items().is_empty());
         assert_eq!(press(&mut s, KeyCode::Enter), Outcome::None);
-        let r = s.result.clone().unwrap();
+        let r = s.result.take().unwrap();
         assert_eq!(r.kind, crate::dock::ResultKind::Refused);
-        assert!(r.text.starts_with("unknown command /nope"), "{}", r.text);
+        assert!(r.text.starts_with("unknown command /zzz"), "{}", r.text);
         // Backspace over the slash leaves the box; Esc drops the text.
         press(&mut s, KeyCode::Char('/'));
         press(&mut s, KeyCode::Backspace);
@@ -1784,21 +1838,53 @@ mod tests {
         press(&mut s, KeyCode::Char('q'));
         assert_eq!(press(&mut s, KeyCode::Esc), Outcome::None);
         assert_eq!((s.focus, s.command.as_str()), (Focus::List, ""));
-        // `/quit` quits; a key that does nothing here says so.
         press(&mut s, KeyCode::Char('/'));
-        for c in "quit".chars() {
-            press(&mut s, KeyCode::Char(c));
-        }
+        typed(&mut s, "quit");
         assert_eq!(press(&mut s, KeyCode::Enter), Outcome::Quit);
-        press(&mut s, KeyCode::Char('2'));
+        // A command that does not apply says why; in Money the target is
+        // the outstanding row, o7, which `/start` would revise.
         press(&mut s, KeyCode::Char('/'));
-        for c in "start".chars() {
-            press(&mut s, KeyCode::Char(c));
-        }
+        typed(&mut s, "cancel");
         press(&mut s, KeyCode::Enter);
-        let r = s.result.clone().unwrap();
+        let r = s.result.take().unwrap();
         assert_eq!(r.kind, crate::dock::ResultKind::Warning);
-        assert_eq!(r.text, "/start does not apply here");
+        assert_eq!(r.text, "/cancel needs a queued or in-progress order");
+        assert_eq!(s.dialog, None);
+    }
+
+    #[test]
+    fn the_menu_moves_completes_and_resets_as_text_changes() {
+        let mut s = with_orders();
+        s.selected = Some(7);
+        press(&mut s, KeyCode::Char('/'));
+        typed(&mut s, "p");
+        let names =
+            |s: &UiState| -> Vec<&str> { s.menu_items().iter().map(|i| i.cmd.name).collect() };
+        assert_eq!(names(&s)[..3], ["paid", "price", "promote"]);
+        press(&mut s, KeyCode::Down);
+        press(&mut s, KeyCode::Down);
+        assert_eq!(s.menu_row, 2);
+        press(&mut s, KeyCode::Up);
+        assert_eq!(s.menu_row, 1);
+        // Tab completes the highlighted name.
+        press(&mut s, KeyCode::Tab);
+        assert_eq!(s.command, "/price");
+        assert_eq!(s.menu_row, 0, "a new text starts at the top");
+        assert_eq!(names(&s)[0], "price");
+        // Down stops at the last match; typing starts at the top again.
+        for _ in 0..40 {
+            press(&mut s, KeyCode::Down);
+        }
+        assert_eq!(s.menu_row, s.menu_items().len() - 1);
+        press(&mut s, KeyCode::Backspace);
+        assert_eq!(s.menu_row, 0);
+        // Enter runs the highlighted one, not only an exact name.
+        assert_eq!(s.command, "/pric");
+        assert_eq!(press(&mut s, KeyCode::Enter), Outcome::None);
+        match &s.popup {
+            Some(crate::popup::Popup::Form(f)) => assert_eq!(f.title, "price o7"),
+            other => panic!("the price form, got {other:?}"),
+        }
     }
 
     #[test]
@@ -1819,22 +1905,22 @@ mod tests {
     fn enter_opens_detail_at_every_width_and_a_draft_its_notes() {
         let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
         let mut s = UiState::default();
-        assert_eq!(s.handle_key(enter, 200), Outcome::None);
+        assert_eq!(s.handle_key(enter), Outcome::None);
         assert!(!s.detail_open, "nothing to open");
         let mut s = with_orders();
         for w in [60, 80, 120, 200] {
-            s.handle_key(enter, w);
+            s.handle_key(enter);
             assert!(s.detail_open, "{w}");
             press(&mut s, KeyCode::Esc);
             assert!(!s.detail_open);
         }
         press(&mut s, KeyCode::Char('3'));
-        s.handle_key(enter, 200);
+        s.handle_key(enter);
         assert!(s.detail_open);
         // A quote draft has no Detail yet: Enter shows its NOTES.md.
         let mut s = with_drafts();
         s.selected_draft = Some(21);
-        s.handle_key(enter, 200);
+        s.handle_key(enter);
         assert!(!s.detail_open);
         let r = s.result.clone().expect("no NOTES.md here");
         assert!(r.text.starts_with("notes dr-a: no NOTES.md"), "{}", r.text);
@@ -1861,15 +1947,10 @@ mod tests {
         press(&mut s, KeyCode::Down);
         assert_eq!(s.selected_draft().map(|d| d.id), Some(21));
         assert_eq!(s.selected_order(), None);
-        // Order keys do nothing on a draft; `P` promotes it.
-        assert!(matches!(
-            press(&mut s, KeyCode::Char('p')),
-            Outcome::Unhandled(_)
-        ));
-        assert_eq!(
-            press(&mut s, KeyCode::Char('P')),
-            Outcome::Act(Effect::None)
-        );
+        // Order keys say they need an order; `P` promotes the draft.
+        assert_eq!(press(&mut s, KeyCode::Char('p')), Outcome::None);
+        assert_eq!(s.result.take().unwrap().text, "/paid needs an order");
+        assert_eq!(press(&mut s, KeyCode::Char('P')), Outcome::None);
         match &s.popup {
             Some(crate::popup::Popup::Form(f)) => assert_eq!(f.get("slug"), "dr-a"),
             other => panic!("new order form expected, got {other:?}"),
@@ -1886,15 +1967,15 @@ mod tests {
         press(&mut s, KeyCode::Up);
         assert_eq!((s.selected, s.selected_draft), (Some(2), None));
         assert_eq!(s.selected_order().map(|r| r.order.id), Some(2));
-        // `P` on an order is no key; `D` opens the new draft form anywhere.
-        assert!(matches!(
-            press(&mut s, KeyCode::Char('P')),
-            Outcome::Unhandled(_)
-        ));
+        // `P` on an order says it needs a draft; `D` opens the new draft
+        // form anywhere.
+        press(&mut s, KeyCode::Char('P'));
         assert_eq!(
-            press(&mut s, KeyCode::Char('D')),
-            Outcome::Act(Effect::None)
+            s.result.take().unwrap().text,
+            "/promote needs a quote draft"
         );
+        assert_eq!(s.popup, None);
+        assert_eq!(press(&mut s, KeyCode::Char('D')), Outcome::None);
         match &s.popup {
             Some(crate::popup::Popup::Form(f)) => {
                 assert!(f.title.starts_with("new draft"), "{}", f.title)
@@ -1940,9 +2021,9 @@ mod tests {
         let mut s = with_orders();
         for c in ['s', 'n', 'u', 'a'] {
             let chord = KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
-            assert!(matches!(s.handle_key(chord, 200), Outcome::Unhandled(_)));
+            assert!(matches!(s.handle_key(chord), Outcome::Unhandled(_)));
             let alt = KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
-            assert!(matches!(s.handle_key(alt, 200), Outcome::Unhandled(_)));
+            assert!(matches!(s.handle_key(alt), Outcome::Unhandled(_)));
         }
         assert_eq!(s.popup, None);
         // `a` toggled archived orders in; History holds them now.
@@ -1952,7 +2033,7 @@ mod tests {
         ));
         // Shift stays allowed: `N` opens the new order form.
         let shift_n = KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT);
-        assert_eq!(s.handle_key(shift_n, 200), Outcome::Act(Effect::None));
+        assert_eq!(s.handle_key(shift_n), Outcome::None);
         assert!(s.popup.is_some());
     }
 
@@ -1995,7 +2076,7 @@ mod tests {
         s.replace_data(data);
         assert_eq!(s.selected, Some(before[before.len() - 2]));
         let ctrl_l = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL);
-        assert_eq!(s.handle_key(ctrl_l, 80), Outcome::Redraw);
+        assert_eq!(s.handle_key(ctrl_l), Outcome::Redraw);
         // A promoted draft leaves the list: its neighbour takes over.
         let mut s = with_drafts();
         s.selected_draft = Some(21);
@@ -2033,11 +2114,70 @@ mod tests {
     }
 
     #[test]
-    fn view_keys_pass_through() {
+    fn keys_that_are_no_command_pass_through_and_commands_without_a_target_say_so() {
         let mut s = UiState::default();
         assert!(matches!(
-            press(&mut s, KeyCode::Char('s')),
+            press(&mut s, KeyCode::Char('z')),
             Outcome::Unhandled(_)
         ));
+        assert!(matches!(
+            press(&mut s, KeyCode::F(2)),
+            Outcome::Unhandled(_)
+        ));
+        assert_eq!(press(&mut s, KeyCode::Char('s')), Outcome::None);
+        assert_eq!(s.result.take().unwrap().text, "/start needs an order");
+    }
+
+    #[test]
+    fn the_target_follows_the_view() {
+        let mut s = with_drafts();
+        s.selected = Some(5);
+        assert_eq!(s.subject().order().map(|r| r.order.id), Some(5));
+        s.selected_draft = Some(21);
+        assert_eq!(s.subject().draft().map(|d| d.id), Some(21));
+        // History: its own row, archived ones included.
+        press(&mut s, KeyCode::Char('3'));
+        s.selected = Some(8);
+        assert_eq!(s.subject().order().map(|r| r.order.id), Some(8));
+        // Money: the outstanding row, whatever is selected elsewhere.
+        press(&mut s, KeyCode::Char('2'));
+        assert_eq!(s.subject().order().map(|r| r.order.id), Some(7));
+        // Detail: the order it shows; Settings: nothing.
+        press(&mut s, KeyCode::Enter);
+        assert!(s.detail_open);
+        assert_eq!(s.subject().order().map(|r| r.order.id), Some(7));
+        s.settings = Some(crate::settings::Settings::new(
+            Ok(Config::default()),
+            &Config::default(),
+            std::path::Path::new("/x/config.toml"),
+        ));
+        assert!(matches!(s.subject(), Subject::None));
+    }
+
+    #[test]
+    fn a_dialog_takes_every_key_until_it_is_answered() {
+        let mut s = with_orders();
+        s.selected = Some(7);
+        press(&mut s, KeyCode::Char('p'));
+        assert!(s.dialog.is_some());
+        // Quit, the slash, other commands and digits past the last option
+        // are not keys of a dialog.
+        for c in ['q', '/', 'x', '4', '0'] {
+            assert_eq!(press(&mut s, KeyCode::Char(c)), Outcome::None, "{c}");
+        }
+        assert_eq!((s.view, s.focus), (View::Orders, Focus::List));
+        assert!(s.dialog.is_some());
+        // 2 opens the paid form; 3 or Esc closes.
+        press(&mut s, KeyCode::Char('2'));
+        assert_eq!(s.dialog, None);
+        assert!(matches!(s.popup, Some(crate::popup::Popup::Form(_))));
+        s.popup = None;
+        press(&mut s, KeyCode::Char('p'));
+        assert_eq!(press(&mut s, KeyCode::Esc), Outcome::None);
+        assert_eq!((&s.dialog, &s.popup), (&None, &None));
+        // Ctrl+C still quits.
+        press(&mut s, KeyCode::Char('p'));
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(s.handle_key(ctrl_c), Outcome::Quit);
     }
 }

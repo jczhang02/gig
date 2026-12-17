@@ -24,7 +24,7 @@ Focus is in one of three places: the list (default), the input box, or a docked 
 
 ### 3.1 Orders
 
-- Tiles (when the terminal has at least 24 rows): **Owed** (delivered, not paid: total, order count, take-home), **Received in <month>**, **Received in <year>** (total, take-home).
+- Tiles (when the terminal has at least 24 rows and the dock leaves the body at least 8 rows): **Owed** (delivered, not paid: total, order count, take-home), **Received in <month>**, **Received in <year>** (total, take-home).
 - One list, grouped in this order: Owed (delivered), In warranty (paid; includes paid orders waiting for archive), In progress, Queued, Quote drafts (open drafts). Each group heading shows its count and total. Sorting inside a group: days in status, descending. Archived and cancelled orders are in History only (the `a` toggle is removed).
 - A row: slug, status chip, days in status, price, title. A quote draft row: slug, chip `draft`, age, title.
 - The selected row expands in place to at most 5 lines: next action with the keys that apply, up to two **Client Packages** (kind, status, channel and date, **Short Link** or **Pan Share**), the latest JOB.md status entry, open client questions (count). A selected quote draft shows its material path and the last NOTES.md line.
@@ -46,39 +46,39 @@ All orders including archived and cancelled, newest first, with status chip, pri
 ## 4. Input box and command menu
 
 - `/` focuses the input box with `/` typed: the command menu opens under it. `f` focuses it empty: the text filters the current list live (slug, title, platform; case-insensitive substring). `Enter` in filter mode keeps the filter and returns focus to the list; `Esc` clears it. While filtering, `↑` `↓` move the selection in the filtered list. `Backspace` over the `/` leaves the input box. A kept filter stays visible in the unfocused input box with its count; `Esc` with the list focused clears it.
-- The command menu lists every command of section 5 as `/name` plus a one-line description that names its target (`Record a payment for lake-sediment-paper-opt`). Typing narrows it by fuzzy match on name and description; `↑` `↓` move; `Tab` completes the name; `Enter` runs. Commands that do not apply to the selected order stay listed, dimmed, with the reason (`needs a delivered order`), and `Enter` on one shows that reason as a result line.
+- The command menu lists every command of section 5 as `/name` plus a one-line description that names its target (`Record a payment for lake-sediment-paper-opt`). Typing narrows it by fuzzy match on name and description (a subsequence; a name match outranks every description match, and a prefix or word starts outrank scattered letters); `↑` `↓` move; `Tab` completes the name; `Enter` runs the highlighted command, so a partial name is enough, and with nothing matching it refuses (`unknown command /xyz`). Commands that do not apply to the selected order stay listed, dimmed, with the reason (`needs a delivered order`), and `Enter` on one shows that reason as a result line. Among equal matches the commands that apply come first, then section 5's order, so a bare `/` lists what can be done now.
 - Placeholder with the list focused: `/ commands · f filter · ? shortcuts`.
 
 ## 5. Commands
 
-Each command has a name in the menu and, where listed, a single key that works with the list or Detail focused. Every write goes through the gig-core function named; a refusal (`invalid_state`, `needs_check`, `secrets`, ...) is shown verbatim as a red result line and the view refreshes; nothing retries.
+Each command has a name in the menu and, where listed, a single key that works with the list or Detail focused. One registry (`commands.rs`) holds them; the keys, the menu, the shortcuts panel and the key hints on a row's `Next` line all read it. A command acts on the selected row: an order or a quote draft in Orders, the order in History, the outstanding order in Money, the order in Detail. One that does not apply (column "Applies to") does nothing but say why in an amber result line (`/paid needs a delivered order`). The column mirrors gig-core's rules; gig-core still decides. Every write goes through the gig-core function named; a refusal (`invalid_state`, `needs_check`, `secrets`, ...) is shown verbatim as a red result line and the view refreshes; nothing retries.
 
-| Key | Command | gig-core call | Flow |
-|---|---|---|---|
-| `s` | `/start` | `orders::start` | dialog: 1 Start, 2 No |
-| `p` | `/paid` | `orders::paid` | dialog: 1 Yes (recorded price, received today), 2 Change the amount or date (form), 3 No |
-| `$` | `/price` | `orders::price` | form: amount, reason |
-| `c` | `/change` | `orders::change` | form: description (multi-line), price delta |
-| `n` | `/note` | `orders::note` | form: text (multi-line) |
-| `k` | `/score` | `orders::scorecard` | form: 4 counts, score 1..5, note |
-| `x` | `/cancel` | `orders::cancel(yes=true)` | form: reason; then dialog: 1 Cancel the order, 2 Keep it |
-| `A` | `/archive` | `archive::archive(yes=false)` | dialog listing blockers, dirty files, large files, unsent packages; 1 OK. The dialog says to have the agent archive. |
-| `u` | `/upload` | `packages::upload(yes=true)` | pick a checked package (numbered), then dialog: id, kind, size, resulting state; 1 Upload with `<delivery.uploader>`, 2..n each other uploader on offer (`baidupcs` when configured or on PATH, each `s3:<name>`, each `folder:<name>`), last No |
-| `m` | `/sent` | `packages::sent(yes=true)` | pick a checked package, then dialog: 1 Phone, 2 Other, 3 No; then an optional note |
-| `U` | `/artifact` | `artifacts::upload(yes=true)` | form: path; then the uploader dialog as for `u` |
-| `e` | `/edit` | `$EDITOR <dev_path>/.gig/JOB.md` | the dashboard suspends and resumes |
-| `y` | `/copy` | | copies the latest Short Link (or URL, or Pan Share with its code) to the clipboard |
-| `N` | `/new` | `orders::new` with scaffold | form: slug, title, price, type, material path, platform, client words (multi-line), from draft; the result line lists created files and says the next step is grill |
-| `D` | `/draft` | `drafts::new` | form: slug, title, material path, type |
-| `P` | `/promote` | `orders::new` from the draft | the `/new` form with `from_draft` set and the slug fixed |
-| `T` | `/theme` | config write `tui.theme*` | theme picker (section 7) |
-| `,` | `/settings` | | Settings view |
-| `r` | `/refresh` | | reload now |
-| `M` | `/mouse` | | toggle mouse capture, for native text selection |
-| `?` | `/help` | | shortcuts panel in the dock |
-| `q` | `/quit` | | |
+| Key | Command | Applies to | gig-core call | Flow |
+|---|---|---|---|---|
+| `s` | `/start` | queued or delivered (a revision) | `orders::start` | dialog: 1 Start, 2 No |
+| `p` | `/paid` | delivered | `orders::paid` | dialog: 1 Yes (recorded price, paid today), 2 Change the amount or date (form), 3 No |
+| `$` | `/price` | any order | `orders::price` | form: amount, reason |
+| `c` | `/change` | active (not archived or cancelled) | `orders::change` | form: description (multi-line), price delta |
+| `n` | `/note` | any order | `orders::note` | form: text (multi-line) |
+| `k` | `/score` | paid or archived | `orders::scorecard` | form: 4 counts, score 1..5, note |
+| `x` | `/cancel` | queued or in progress | `orders::cancel(yes=true)` | form: reason; then dialog: 1 Cancel the order, 2 Keep it |
+| `A` | `/archive` | paid or cancelled | `archive::archive(yes=false)` | dialog listing blockers, dirty files, large files, unsent packages; 1 OK. The dialog says to have the agent archive. |
+| `u` | `/upload` | a checked package | `packages::upload(yes=true)` | pick a checked package (numbered), then dialog: id, kind, size, resulting state; 1 Upload with `<delivery.uploader>`, 2..n each other uploader on offer (`baidupcs` when configured or on PATH, each `s3:<name>`, each `folder:<name>`), last No |
+| `m` | `/sent` | a checked package | `packages::sent(yes=true)` | pick a checked package, then dialog: 1 Phone, 2 Other, 3 No; then an optional note |
+| `U` | `/artifact` | active | `artifacts::upload(yes=true)` | form: path; then the uploader dialog as for `u` |
+| `e` | `/edit` | an order with `.gig/JOB.md` | `$EDITOR <dev_path>/.gig/JOB.md` | the dashboard suspends and resumes |
+| `y` | `/copy` | an order with a link | | copies the latest Short Link (or URL, or Pan Share with its code) to the clipboard |
+| `N` | `/new` | always | `orders::new` with scaffold | form: slug, title, price, type, material path, platform, client words (multi-line), from draft; the result line lists created files and says the next step is grill |
+| `D` | `/draft` | always | `drafts::new` | form: slug, title, material path, type |
+| `P` | `/promote` | a quote draft | `orders::new` from the draft | the `/new` form with `from_draft` set and the slug fixed |
+| `T` | `/theme` | always | config write `tui.theme*` | theme picker (section 7) |
+| `,` | `/settings` | always | | Settings view |
+| `r` | `/refresh` | always | | reload now |
+| `M` | `/mouse` | always | | toggle mouse capture, for native text selection |
+| `?` | `/help` | always | | shortcuts panel in the dock |
+| `q` | `/quit` | always | | |
 
-Dialogs: options are numbered; a digit chooses and confirms at once; `↑` `↓` and `Enter` also work; `Esc` is the last option (No or Cancel). Forms: one row per field; `Tab` / `↓` next, `Shift+Tab` / `↑` previous; `Enter` on the last field or `Ctrl+S` submits; `Ctrl+E` in a multi-line field opens `$EDITOR` with its text; a refused value shows the gig-core error under its field; `Esc` on a changed form opens a dialog: 1 Discard, 2 Keep editing.
+Dialogs: options are numbered; a digit chooses and confirms at once (digits reach the first nine); `↑` `↓` and `Enter` also work; `Esc` is the last option (No or Cancel). The destructive `/cancel` dialog starts with its last option chosen, so an `Enter` typed ahead from the reason form keeps the order. `/paid` 1 records the price on record with today's date as the dialog shows it (`paid` in gig's words: the client confirmed; `received` is the platform payout, which the dashboard does not record). The uploader dialog names a Folder Copy `Copy into folder:<name>`; with no uploader on offer at all, `/upload` and `/artifact` refuse before it with gig-core's `config` error. The `/sent` note is a one-field form; empty records no note. Forms: one row per field; `Tab` / `↓` next, `Shift+Tab` / `↑` previous; `Enter` on the last field or `Ctrl+S` submits; `Ctrl+E` in a multi-line field opens `$EDITOR` with its text; a refused value shows the gig-core error under its field; `Esc` on a changed form opens a dialog: 1 Discard, 2 Keep editing.
 
 Result lines: each finished action leaves one line in the activity line (`●` green done, red refused, amber warning), replaced by the next result and cleared after 8 s; a key does not clear it. No result blocks input. A refusal reads `<code>: <message>`, code first so a cut line keeps it; a refused form opens again with what was typed. Things to read rather than results (an archive report, the files of a new order, a NOTES.md tail) are not result lines.
 

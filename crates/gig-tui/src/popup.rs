@@ -1,8 +1,9 @@
-//! Action popups: forms, confirmations, and messages (results and verbatim
-//! gig-core refusals). Pure state plus drawing; the gig-core calls and the
-//! $EDITOR round trip live in `actions` and `app`.
+//! Action popups: forms, messages (an upload's link, a new order's files,
+//! a NOTES.md tail) and upload progress. Confirmations are numbered dialogs
+//! in the dock (`dialog`). Pure state plus drawing; the gig-core calls and
+//! the $EDITOR round trip live in `actions` and `app`.
 
-use crate::actions::{Effect, FormKind};
+use crate::actions::FormKind;
 use crate::mouse::{Hits, Pane, Target};
 use crate::text;
 use crate::theme::Theme;
@@ -104,20 +105,32 @@ pub struct Form {
     pub kind: FormKind,
     pub fields: Vec<Field>,
     pub focus: usize,
+    // The values it opened with: Esc on a form that differs asks before
+    // dropping what was typed.
+    initial: Vec<String>,
 }
 
 impl Form {
     pub fn new(title: impl Into<String>, kind: FormKind, fields: Vec<Field>) -> Self {
+        let initial = fields.iter().map(|f| f.value().to_string()).collect();
         let mut f = Self {
             title: title.into(),
             kind,
             fields,
             focus: 0,
+            initial,
         };
         if f.fields.first().is_some_and(|x| x.locked) {
             f.move_focus(1);
         }
         f
+    }
+
+    pub fn changed(&self) -> bool {
+        self.fields
+            .iter()
+            .map(Field::value)
+            .ne(self.initial.iter().map(String::as_str))
     }
 
     /// Value of the field labelled `label`; empty when absent.
@@ -218,42 +231,6 @@ impl Form {
     }
 }
 
-/// What a pick list is for, and the order it belongs to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PickFor {
-    /// `u`: upload the picked package.
-    Upload { slug: String },
-    /// `m`: mark the picked package sent.
-    MarkSent { slug: String },
-}
-
-/// Choose one item with Up/Down and Enter.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Pick {
-    pub title: String,
-    pub purpose: PickFor,
-    /// `(value, label)`: the value goes to the action, the label is shown.
-    pub items: Vec<(String, String)>,
-    pub selected: usize,
-}
-
-impl Pick {
-    pub fn value(&self) -> Option<&str> {
-        self.items.get(self.selected).map(|(v, _)| v.as_str())
-    }
-
-    fn key(&mut self, key: KeyEvent) -> PopupKey {
-        let last = self.items.len().saturating_sub(1);
-        match key.code {
-            KeyCode::Up | KeyCode::BackTab => self.selected = self.selected.saturating_sub(1),
-            KeyCode::Down | KeyCode::Tab => self.selected = (self.selected + 1).min(last),
-            KeyCode::Enter if !self.items.is_empty() => return PopupKey::Submit,
-            _ => {}
-        }
-        PopupKey::None
-    }
-}
-
 /// Vertical scroll of a long popup body. `max` is written by the renderer
 /// (it knows the wrapped height), so keys clamp against the last drawn size.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -295,20 +272,6 @@ impl Scroll {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Popup {
     Form(Form),
-    Pick(Pick),
-    /// A dangerous action waits for a typed `y`; scroll keys scroll, any
-    /// other key cancels. An upload also shows its uploader, and `Tab`
-    /// switches it (the choices ride in the job).
-    Confirm {
-        title: String,
-        lines: Vec<String>,
-        /// Carried out on `y`.
-        then: Effect,
-        scroll: Scroll,
-        /// Destructive (cancel): the title is drawn in the error colour.
-        /// Routine steps (upload, mark sent) are not.
-        danger: bool,
-    },
     /// A running upload. Drawn by the blocking upload loop, which reads no
     /// keys, so it never closes by key.
     Progress {
@@ -341,8 +304,6 @@ pub enum PopupKey {
     Submit,
     /// Open $EDITOR on the form field at this index.
     EditField(usize),
-    /// `y` in a confirmation.
-    Confirmed,
 }
 
 impl Popup {
@@ -363,26 +324,6 @@ impl Popup {
         p
     }
 
-    /// A routine confirmation (upload, mark sent).
-    pub fn confirm(title: impl Into<String>, lines: Vec<String>, then: Effect) -> Self {
-        Popup::Confirm {
-            title: title.into(),
-            lines,
-            then,
-            scroll: Scroll::default(),
-            danger: false,
-        }
-    }
-
-    /// A destructive confirmation (cancel an order).
-    pub fn confirm_danger(title: impl Into<String>, lines: Vec<String>, then: Effect) -> Self {
-        let mut p = Self::confirm(title, lines, then);
-        if let Popup::Confirm { danger, .. } = &mut p {
-            *danger = true;
-        }
-        p
-    }
-
     pub fn handle_key(&mut self, key: KeyEvent) -> PopupKey {
         if matches!(self, Popup::Progress { .. }) {
             return PopupKey::None;
@@ -390,40 +331,9 @@ impl Popup {
         if key.code == KeyCode::Esc {
             return PopupKey::Close;
         }
-        let chord = key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         match self {
             Popup::Form(form) => form.key(key),
-            Popup::Pick(pick) => pick.key(key),
             Popup::Progress { .. } => PopupKey::None,
-            // An upload switches its uploader; it never cancels on Tab.
-            Popup::Confirm {
-                then: Effect::Upload(job),
-                ..
-            } if key.code == KeyCode::Tab && !chord => {
-                job.next_uploader();
-                PopupKey::None
-            }
-            Popup::Confirm { scroll, .. } => match key.code {
-                // Only a plain `y` confirms; Ctrl+Y or Alt+Y cancels.
-                KeyCode::Char('y') if !chord => PopupKey::Confirmed,
-                // The same scroll keys as a message.
-                KeyCode::Up
-                | KeyCode::Down
-                | KeyCode::PageUp
-                | KeyCode::PageDown
-                | KeyCode::Home
-                | KeyCode::End
-                | KeyCode::Char('j')
-                | KeyCode::Char('k')
-                    if !chord =>
-                {
-                    scroll.key(key.code);
-                    PopupKey::None
-                }
-                _ => PopupKey::Close,
-            },
             Popup::Message { scroll, .. } => match key.code {
                 KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char(' ') => PopupKey::Close,
                 code => {
@@ -440,10 +350,8 @@ impl Popup {
 pub enum Tone {
     /// Forms, information, the theme picker: `border`.
     Plain,
-    /// External actions (upload, mark sent): `warranty`.
+    /// A running upload: `warranty`.
     External,
-    /// Destructive actions: `unpaid`.
-    Danger,
 }
 
 impl Tone {
@@ -451,7 +359,6 @@ impl Tone {
         match self {
             Tone::Plain => t.border,
             Tone::External => t.warranty,
-            Tone::Danger => t.unpaid,
         }
     }
 }
@@ -575,23 +482,10 @@ pub(crate) fn hint_line(t: &Theme, pairs: &[(&str, &str)]) -> Line<'static> {
     Line::from(spans)
 }
 
-/// The body of a confirmation as drawn: its lines, then for an upload the
-/// uploader `y` will use.
-pub fn confirm_body(lines: &[String], then: &Effect) -> Vec<String> {
-    let mut body = lines.to_vec();
-    if let Effect::Upload(job) = then {
-        body.push(format!("uploader: {}", job.uploader_shown()));
-    }
-    body
-}
-
 pub fn render(frame: &mut Frame, area: Rect, popup: &Popup, theme: &Theme, hits: &Hits) {
     let t = theme;
     let (width, tone) = match popup {
         Popup::Form(_) => (FORM_WIDTH, Tone::Plain),
-        Popup::Pick(_) => (FORM_WIDTH, Tone::External),
-        Popup::Confirm { danger: true, .. } => (NOTE_WIDTH, Tone::Danger),
-        Popup::Confirm { .. } => (NOTE_WIDTH, Tone::External),
         Popup::Progress { .. } => (NOTE_WIDTH, Tone::External),
         Popup::Message { .. } => (NOTE_WIDTH, Tone::Plain),
     };
@@ -612,35 +506,6 @@ pub fn render(frame: &mut Frame, area: Rect, popup: &Popup, theme: &Theme, hits:
                 ],
             ),
             None,
-        ),
-        Popup::Pick(pick) => (
-            pick.title.clone(),
-            pick_lines(pick, t, inner_w),
-            hint_line(
-                t,
-                &[
-                    ("\u{2191}\u{2193}", "choose"),
-                    ("Enter", "pick"),
-                    ("Esc", "cancel"),
-                ],
-            ),
-            None,
-        ),
-        Popup::Confirm {
-            title,
-            lines,
-            then,
-            scroll,
-            ..
-        } => (
-            title.clone(),
-            confirm_lines(&confirm_body(lines, then), t, inner_w),
-            if matches!(then, Effect::Upload(job) if job.can_switch()) {
-                hint_line(t, &[("y", "yes"), ("Tab", "uploader"), ("Esc", "no")])
-            } else {
-                hint_line(t, &[("y", "yes"), ("Esc", "no")])
-            },
-            Some(scroll),
         ),
         Popup::Progress {
             title,
@@ -669,36 +534,25 @@ pub fn render(frame: &mut Frame, area: Rect, popup: &Popup, theme: &Theme, hits:
     let inner = open(frame, area, width, want, &title, tone, t, hits);
     let footer_y = inner.bottom().saturating_sub(1);
     let body_h = inner.height.saturating_sub(2);
-    // Mouse: the body scrolls under the wheel; fields and items are
-    // clickable (a form never scrolls: forms fit by design).
+    // Mouse: the body scrolls under the wheel; fields are clickable (a
+    // form never scrolls: forms fit by design).
     if let Some(m) = hits.map().modal {
         hits.pane(m, Pane::Popup);
     }
     let band_x = inner.x.saturating_sub(PAD_X);
     let band_w = inner.width + 2 * PAD_X;
-    match popup {
-        Popup::Form(form) => {
-            let mut row = 0u16;
-            for (i, f) in form.fields.iter().enumerate() {
-                let h = 1 + u16::from(f.error.is_some());
-                let top = row.min(body_h);
-                let h = h.min(body_h - top);
-                hits.add(
-                    Rect::new(band_x, inner.y + top, band_w, h),
-                    Target::Field(i),
-                );
-                row += 1 + u16::from(f.error.is_some());
-            }
+    if let Popup::Form(form) = popup {
+        let mut row = 0u16;
+        for (i, f) in form.fields.iter().enumerate() {
+            let h = 1 + u16::from(f.error.is_some());
+            let top = row.min(body_h);
+            let h = h.min(body_h - top);
+            hits.add(
+                Rect::new(band_x, inner.y + top, band_w, h),
+                Target::Field(i),
+            );
+            row += 1 + u16::from(f.error.is_some());
         }
-        Popup::Pick(pick) => {
-            for i in 0..pick.items.len().min(usize::from(body_h)) {
-                hits.add(
-                    Rect::new(band_x, inner.y + i as u16, band_w, 1),
-                    Target::Item(i),
-                );
-            }
-        }
-        _ => {}
     }
     if inner.height > 0 {
         hits.hints(inner.x, footer_y, &footer, inner.right());
@@ -817,82 +671,6 @@ fn message_lines(lines: &[String], t: &Theme, width: usize) -> Vec<Line<'static>
         } else {
             out.extend(rows(l, t.text(), width));
         }
-    }
-    out
-}
-
-/// A confirmation: the facts as a label/value block, a blank row, the
-/// question in bold, a blank row (section 12.4).
-fn confirm_lines(lines: &[String], t: &Theme, width: usize) -> Vec<Line<'static>> {
-    let question: Vec<&String> = lines
-        .iter()
-        .filter(|l| l.trim_end().ends_with('?'))
-        .collect();
-    let facts: Vec<&String> = lines
-        .iter()
-        .filter(|l| !l.trim_end().ends_with('?'))
-        .collect();
-    let label_w = facts
-        .iter()
-        .filter_map(|l| fact(l))
-        .map(|(k, _)| text::width(k))
-        .max()
-        .unwrap_or(0);
-    let mut out = Vec::new();
-    for l in &facts {
-        match fact(l) {
-            Some((k, v)) => {
-                let value_w = width.saturating_sub(label_w + 2);
-                let mut spans = vec![
-                    gap(PAD_X),
-                    Span::styled(format!("{k:>label_w$}  "), t.muted()),
-                ];
-                if k == "warning" {
-                    spans.push(Span::styled(
-                        text::truncate(v, value_w),
-                        t.text().fg(t.warranty),
-                    ));
-                    out.push(Line::from(spans));
-                    for more in text::wrap(v, value_w).into_iter().skip(1) {
-                        out.push(Line::from(vec![
-                            gap(PAD_X),
-                            Span::raw(" ".repeat(label_w + 2)),
-                            Span::styled(more, t.text().fg(t.warranty)),
-                        ]));
-                    }
-                    continue;
-                }
-                if k == "order" {
-                    // `delivered -> paid`: the resulting state as its chip.
-                    if let Some((from, to)) = v.split_once(" -> ") {
-                        use gig_core::models::OrderStatus;
-                        let word = |s: &str| {
-                            OrderStatus::parse(s)
-                                .map_or(s.to_string(), |s| crate::views::status_word(s).to_string())
-                        };
-                        spans.push(Span::styled(format!("{} -> ", word(from)), t.muted()));
-                        let style = OrderStatus::parse(to).map_or(t.text(), |s| t.status(s));
-                        spans.push(Span::styled(word(to), style));
-                        out.push(Line::from(spans));
-                        continue;
-                    }
-                }
-                let shown = if v.contains('/') && !v.contains(' ') {
-                    text::truncate_middle(v, value_w, value_w / 2)
-                } else {
-                    text::truncate(v, value_w)
-                };
-                spans.push(Span::styled(shown, t.text()));
-                out.push(Line::from(spans));
-            }
-            None => out.extend(rows(l, t.muted(), width)),
-        }
-    }
-    for q in question {
-        if !out.is_empty() {
-            out.push(Line::raw(""));
-        }
-        out.extend(rows(q, t.title(), width));
     }
     out
 }
@@ -1018,28 +796,6 @@ fn form_lines(form: &Form, t: &Theme, width: usize) -> Vec<Line<'static>> {
     out
 }
 
-fn pick_lines(pick: &Pick, t: &Theme, width: usize) -> Vec<Line<'static>> {
-    pick.items
-        .iter()
-        .enumerate()
-        .map(|(i, (_, label))| {
-            let shown = text::truncate(label, width);
-            if i == pick.selected {
-                let pad = width.saturating_sub(text::width(&shown));
-                Line::from(vec![
-                    Span::styled(crate::views::SELECTED_MARK, t.accent()),
-                    Span::raw(" "),
-                    Span::styled(shown, t.title()),
-                    Span::raw(" ".repeat(pad)),
-                ])
-                .style(t.selected())
-            } else {
-                Line::from(vec![gap(PAD_X), Span::styled(shown, t.text())])
-            }
-        })
-        .collect()
-}
-
 const SPINNER: [&str; 10] = [
     "\u{280b}", "\u{2819}", "\u{2839}", "\u{2838}", "\u{283c}", "\u{2834}", "\u{2826}", "\u{2827}",
     "\u{2807}", "\u{280f}",
@@ -1155,51 +911,20 @@ mod tests {
     }
 
     #[test]
-    fn tab_switches_an_upload_and_cancels_anything_else() {
-        use crate::upload::{UploadJob, UploadKind};
-        use gig_core::delivery::UploaderName;
-        let upload = |choices: Vec<UploaderName>| {
-            let mut job = UploadJob::new(
-                UploadKind::Package {
-                    slug: "a".into(),
-                    package_id: "a-v1".into(),
-                },
-                &Default::default(),
-            );
-            job.choices = choices;
-            Popup::confirm("upload", vec![], Effect::Upload(job))
-        };
-        let shown = |p: &Popup| match p {
-            Popup::Confirm { lines, then, .. } => confirm_body(lines, then).join("\n"),
-            other => panic!("{other:?}"),
-        };
-        // One choice: Tab moves to it, then stays; the hint goes away.
-        let mut p = upload(vec![UploaderName::S3("a".into())]);
-        assert_eq!(shown(&p), "uploader: none");
-        assert!(screen(&p, 80, 24).contains("y yes  Tab uploader  Esc no"));
-        assert_eq!(p.handle_key(key(KeyCode::Tab)), PopupKey::None);
-        assert_eq!(shown(&p), "uploader: s3:a");
-        assert_eq!(p.handle_key(key(KeyCode::Tab)), PopupKey::None);
-        assert_eq!(shown(&p), "uploader: s3:a");
-        let text = screen(&p, 80, 24);
-        assert!(text.contains("y yes  Esc no"), "{text}");
-        assert!(text.contains("uploader  s3:a"), "{text}");
-        // Nothing configured at all: Tab still does not cancel the upload.
-        let mut p = upload(vec![]);
-        assert_eq!(p.handle_key(key(KeyCode::Tab)), PopupKey::None);
-        assert_eq!(shown(&p), "uploader: none");
-        // Other confirmations show no uploader and cancel on Tab.
-        let mut p = Popup::confirm("mark sent", vec!["Record it?".into()], Effect::None);
-        assert_eq!(shown(&p), "Record it?");
-        assert_eq!(p.handle_key(key(KeyCode::Tab)), PopupKey::Close);
-    }
-
-    #[test]
-    fn confirm_needs_y() {
-        let mut p = Popup::confirm("c", vec![], Effect::None);
-        assert_eq!(p.handle_key(key(KeyCode::Char('n'))), PopupKey::Close);
-        assert_eq!(p.handle_key(key(KeyCode::Enter)), PopupKey::Close);
-        assert_eq!(p.handle_key(key(KeyCode::Char('y'))), PopupKey::Confirmed);
+    fn a_form_knows_when_it_differs_from_how_it_opened() {
+        let mut f = form();
+        assert!(!f.changed());
+        f.key(key(KeyCode::Char('x')));
+        assert!(f.changed());
+        f.key(key(KeyCode::Backspace));
+        assert!(!f.changed(), "typed and deleted again");
+        f.key(key(KeyCode::Tab));
+        f.key(key(KeyCode::Right));
+        assert!(f.changed(), "another option");
+        f.key(key(KeyCode::Left));
+        assert!(!f.changed());
+        f.set_text(4, "words".into());
+        assert!(f.changed(), "text back from $EDITOR");
     }
 
     #[test]
@@ -1208,14 +933,7 @@ mod tests {
         use ratatui::Terminal;
         let popups = [
             Popup::Form(form()),
-            Popup::confirm("cancel a", vec!["Cancel order a?".into()], Effect::None),
             Popup::message("m", vec!["x".repeat(300)]),
-            Popup::Pick(Pick {
-                title: "upload a".into(),
-                purpose: PickFor::Upload { slug: "a".into() },
-                items: vec![("a-v1".into(), "a-v1  full".into())],
-                selected: 0,
-            }),
             Popup::Progress {
                 title: "uploading a-v1".into(),
                 sent: 5,
@@ -1320,35 +1038,6 @@ mod tests {
     }
 
     #[test]
-    fn long_confirm_keeps_y_hint_and_scrolls() {
-        let lines: Vec<String> = (1..=40).map(|i| format!("warning {i}")).collect();
-        let mut p = Popup::confirm("upload", lines, Effect::None);
-        let text = screen(&p, 80, 24);
-        assert!(text.contains("y yes  Esc no"), "{text}");
-        assert_eq!(p.handle_key(key(KeyCode::Down)), PopupKey::None);
-        let chord = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL);
-        assert_eq!(p.handle_key(chord), PopupKey::Close);
-        assert_eq!(p.handle_key(key(KeyCode::Char('y'))), PopupKey::Confirmed);
-    }
-
-    #[test]
-    fn pick_moves_and_submits() {
-        let mut p = Popup::Pick(Pick {
-            title: "t".into(),
-            purpose: PickFor::MarkSent { slug: "a".into() },
-            items: vec![("x".into(), "x".into()), ("y".into(), "y".into())],
-            selected: 0,
-        });
-        p.handle_key(key(KeyCode::Up));
-        p.handle_key(key(KeyCode::Down));
-        p.handle_key(key(KeyCode::Down));
-        assert_eq!(p.handle_key(key(KeyCode::Enter)), PopupKey::Submit);
-        let Popup::Pick(pick) = &p else { panic!() };
-        assert_eq!(pick.value(), Some("y"));
-        assert_eq!(p.handle_key(key(KeyCode::Esc)), PopupKey::Close);
-    }
-
-    #[test]
     fn progress_ignores_keys_and_draws_a_bar_or_spinner() {
         use ratatui::backend::TestBackend;
         use ratatui::Terminal;
@@ -1386,7 +1075,7 @@ mod tests {
     }
 
     #[test]
-    fn confirm_colours_scroll_and_message_tones() {
+    fn message_tones_and_a_tail_that_opens_at_its_end() {
         use ratatui::backend::TestBackend;
         use ratatui::Terminal;
         let title_fg = |p: &Popup| {
@@ -1407,28 +1096,14 @@ mod tests {
             assert_eq!(buf[(67, y)].symbol(), "\u{256e}");
             buf[(x, y)].fg
         };
-        let routine = Popup::confirm("Title", vec!["x".into()], Effect::None);
-        let danger = Popup::confirm_danger("Title", vec!["x".into()], Effect::None);
-        assert_eq!(title_fg(&routine), Theme::DARK.warranty);
-        assert_eq!(title_fg(&danger), Theme::DARK.unpaid);
         assert_eq!(title_fg(&Popup::message("Title", vec![])), Theme::DARK.text);
-        let screen_text = screen(&routine, 80, 24);
-        assert!(screen_text.contains("y yes"));
-        let mut p = Popup::confirm(
-            "c",
-            (1..=40).map(|i| format!("w{i}")).collect(),
-            Effect::None,
-        );
-        screen(&p, 80, 24);
-        for code in [
-            KeyCode::End,
-            KeyCode::Home,
-            KeyCode::Char('j'),
-            KeyCode::Char('k'),
-        ] {
-            assert_eq!(p.handle_key(key(code)), PopupKey::None, "{code:?}");
-        }
-        assert_eq!(p.handle_key(key(KeyCode::Char('n'))), PopupKey::Close);
+        let progress = Popup::Progress {
+            title: "Title".into(),
+            sent: 0,
+            total: 0,
+            frame: 0,
+        };
+        assert_eq!(title_fg(&progress), Theme::DARK.warranty);
         // A tail opens at its end; Up then moves back one line.
         let mut tail =
             Popup::message_at_end("notes", (1..=40).map(|i| format!("line {i:02}")).collect());

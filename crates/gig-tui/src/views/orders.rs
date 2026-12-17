@@ -4,7 +4,7 @@
 //! activity in the rows the list leaves.
 
 use super::{banded, gap, tiles, DOT};
-use crate::actions::latest_link;
+use crate::commands::{self, Subject};
 use crate::data::{self, day_part, short_day, Entry, Group, OrderRow};
 use crate::mouse::{span_x, Target};
 use crate::text;
@@ -144,6 +144,9 @@ pub fn window(kinds: &[Kind], sel: Range<usize>, rows: usize) -> Window {
                 end -= 1;
             }
         }
+        if start >= sel.start && end <= sel.start {
+            return tight(kinds, sel, rows);
+        }
         if sel.end <= end || start >= sel.start {
             return Window {
                 start,
@@ -154,6 +157,45 @@ pub fn window(kinds: &[Kind], sel: Range<usize>, rows: usize) -> Window {
             };
         }
         start += 1;
+    }
+}
+
+// A tall dialog can leave the list a row or two. The selected row is what
+// the dialog acts on, so it stays; the lines that count hidden rows and
+// the repeated heading go first.
+fn tight(kinds: &[Kind], sel: Range<usize>, rows: usize) -> Window {
+    let count = |r: &[Kind]| r.iter().filter(|k| **k == Kind::Row).count();
+    let start = sel.start;
+    if rows == 0 {
+        return Window {
+            start,
+            end: start,
+            above: 0,
+            sticky: false,
+            below: 0,
+        };
+    }
+    let below_all = count(&kinds[start + 1..]);
+    let tree = sel.len().saturating_sub(1);
+    let markers = usize::from(below_all > 0);
+    let shown_tree = tree.min(rows.saturating_sub(1 + markers));
+    let end = start + 1 + shown_tree;
+    let mut left = rows - (1 + shown_tree);
+    let below = count(&kinds[end..]);
+    let below = if below > 0 && left > 0 {
+        left -= 1;
+        below
+    } else {
+        0
+    };
+    let above = count(&kinds[..start]);
+    let above = if above > 0 && left > 0 { above } else { 0 };
+    Window {
+        start,
+        end,
+        above,
+        sticky: false,
+        below,
     }
 }
 
@@ -591,29 +633,26 @@ fn days_suffix(cx: &RenderCx, cols: &Columns, e: &Entry) -> Vec<Span<'static>> {
     }
 }
 
+// The registry decides which apply and names their keys, so a hint never
+// offers what its key would refuse.
 pub fn order_hints(r: &OrderRow) -> Vec<(&'static str, &'static str)> {
-    let link = latest_link(r).is_some();
-    let checked = r
-        .packages
-        .iter()
-        .any(|p| p.status == PackageStatus::Checked);
-    let mut out = Vec::new();
-    match r.order.status {
-        OrderStatus::Queued => out.push(("s", "start")),
-        OrderStatus::InProgress if checked => out.push(("u", "upload")),
-        OrderStatus::Delivered => out.push(("p", "paid")),
-        OrderStatus::Paid if r.next_action == "archive" => out.push(("A", "archive")),
-        OrderStatus::Paid if r.scorecard.is_none() => out.push(("k", "score")),
-        _ => {}
-    }
-    if link && matches!(r.order.status, OrderStatus::Delivered | OrderStatus::Paid) {
-        out.push(("y", "copy link"));
-    }
-    out.push(("n", "note"));
-    if r.order.status == OrderStatus::InProgress && r.order.dev_path.is_some() {
-        out.push(("e", "JOB.md"));
-    }
-    out
+    let status = r.order.status;
+    let next = match status {
+        OrderStatus::Queued => Some("start"),
+        OrderStatus::InProgress => Some("upload"),
+        OrderStatus::Delivered => Some("paid"),
+        OrderStatus::Paid if r.next_action == "archive" => Some("archive"),
+        OrderStatus::Paid if r.scorecard.is_none() => Some("score"),
+        _ => None,
+    };
+    let link = matches!(status, OrderStatus::Delivered | OrderStatus::Paid).then_some("copy");
+    let edit = (status == OrderStatus::InProgress).then_some("edit");
+    let s = Subject::Order(r);
+    [next, link, Some("note"), edit]
+        .into_iter()
+        .flatten()
+        .filter_map(|name| commands::hint(name, s))
+        .collect()
 }
 
 fn tree(cx: &RenderCx, cols: &Columns, e: Entry, width: usize) -> Vec<TreeLine> {
@@ -729,7 +768,10 @@ fn draft_tree(cx: &RenderCx, cols: &Columns, e: &Entry, d: &Draft, width: usize)
         None => vec![Span::styled(DOT, t.dim())],
     };
     value.extend(days_suffix(cx, cols, e));
-    let hints = vec![("P", "promote"), ("enter", "NOTES.md")];
+    let hints = commands::hint("promote", Subject::Draft(d))
+        .into_iter()
+        .chain([("enter", "NOTES.md")])
+        .collect();
     let mut out = vec![hinted(
         cx,
         tree_prefix(cx, cols, true, "Material"),
@@ -904,6 +946,36 @@ mod tests {
         // A selection taller than the window starts at its row.
         let w = window(&kinds, 1..4, 2);
         assert_eq!(w.start, 1);
+    }
+
+    // A tall dialog can leave the list one to four rows: the selected row
+    // stays, and the counting lines and the repeated heading go first.
+    #[test]
+    fn a_few_rows_keep_the_selected_row_before_the_markers() {
+        let kinds = [H, R, T, T, R, B, H, R, R, B, H, R, R];
+        for rows in 1..5 {
+            for sel in [1..4, 4..5, 7..8, 8..9, 11..12, 12..13] {
+                let w = window(&kinds, sel.clone(), rows);
+                assert!(w.height() <= rows, "{rows} {sel:?}: {w:?}");
+                assert!(
+                    w.start <= sel.start && sel.start < w.end,
+                    "{rows} {sel:?}: {w:?}"
+                );
+            }
+        }
+        // One row: the selected row alone.
+        let w = window(&kinds, 11..12, 1);
+        assert_eq!(
+            (w.start, w.end, w.above, w.sticky, w.below),
+            (11, 12, 0, false, 0)
+        );
+        // Two rows: the row, then what is hidden below it.
+        let w = window(&kinds, 11..12, 2);
+        assert_eq!((w.start, w.end, w.below, w.above), (11, 12, 1, 0));
+        // Three: both counts.
+        let w = window(&kinds, 11..12, 3);
+        assert_eq!((w.above, w.below, w.sticky), (4, 1, false));
+        assert_eq!(window(&kinds, 11..12, 0).height(), 0);
     }
 
     #[test]
