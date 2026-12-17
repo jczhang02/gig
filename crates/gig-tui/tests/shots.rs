@@ -860,7 +860,7 @@ fn states(base: &UiState) -> Vec<(&'static str, &'static str, UiState)> {
     out.push(("orders", "warning", warning));
     let mut busy = base.clone();
     busy.busy = Some(Busy {
-        text: "checking the package...".into(),
+        text: "checking the package\u{2026}".into(),
         since: Instant::now(),
     });
     busy.result = Some(ResultLine::done("added a note to lake-sediment-paper-opt"));

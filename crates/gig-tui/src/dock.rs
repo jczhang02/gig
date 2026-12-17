@@ -5,7 +5,7 @@
 // Nothing here floats over the body; the body gets what the dock leaves.
 
 use crate::app::UiState;
-use crate::mouse::Target;
+use crate::mouse::{Pane, Target};
 use crate::text;
 use crate::ui::RenderCx;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -264,6 +264,7 @@ pub fn render_menu(frame: &mut Frame, area: Rect, cx: &RenderCx) {
     let highlighted = state.menu_row.min(items.len() - 1);
     let window = menu_window(items.len(), highlighted);
     let (above, below) = (window.start, items.len() - window.end);
+    state.hits.pane(area, Pane::Menu);
     let mut y = area.y;
     for i in window {
         if y >= area.bottom() {
@@ -312,6 +313,17 @@ pub fn render_menu(frame: &mut Frame, area: Rect, cx: &RenderCx) {
         }
         let row = Rect::new(x, y, width, 1);
         frame.render_widget(Paragraph::new(Line::from(spans)), row);
+        // As in dialogs and the picker: the highlight still shows where
+        // colour does not (NO_COLOR), and a whole-name match is bold too.
+        if chosen && area.width > 2 {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    "\u{276f}",
+                    t.accent().add_modifier(Modifier::BOLD),
+                )),
+                Rect::new(area.x + 1, y, 1, 1),
+            );
+        }
         state.hits.add(
             Rect::new(area.x, y, area.width, 1),
             Target::Command(item.cmd.name),
@@ -650,13 +662,18 @@ pub fn render_status(frame: &mut Frame, area: Rect, cx: &RenderCx) {
     let last = build(steps[steps.len() - 1]);
     let (left, right) = steps.into_iter().map(build).find(fits).unwrap_or(last);
     let row = Rect::new(area.x + TEXT_X, area.y, width as u16, 1);
-    // `?` and the view indicator work as the keys they name.
+    // `?` and the view indicator work as the keys they name, but rest
+    // while a dialog, a form or the picker is open: that key would go to
+    // it, typing `?` into a field or moving a form's focus.
+    let open = state.dialog.is_some() || state.form.is_some() || state.picker.is_some();
     let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
     let q_w = left.spans.iter().take(2).map(Span::width).sum::<usize>() as u16;
-    state.hits.add(
-        Rect::new(row.x, row.y, q_w.min(row.width), 1),
-        Target::Key(key(KeyCode::Char('?'))),
-    );
+    if !open {
+        state.hits.add(
+            Rect::new(row.x, row.y, q_w.min(row.width), 1),
+            Target::Key(key(KeyCode::Char('?'))),
+        );
+    }
     let view_x = left
         .spans
         .iter()
@@ -664,7 +681,7 @@ pub fn render_status(frame: &mut Frame, area: Rect, cx: &RenderCx) {
         .map(Span::width)
         .sum::<usize>() as u16;
     let view_w = (left.width() as u16).saturating_sub(view_x);
-    if view_x < row.width && state.settings.is_none() && !state.detail_open {
+    if !open && view_x < row.width && state.settings.is_none() && !state.detail_open {
         state.hits.add(
             Rect::new(row.x + view_x, row.y, view_w.min(row.width - view_x), 1),
             Target::Key(key(KeyCode::Tab)),

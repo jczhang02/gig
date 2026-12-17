@@ -1302,14 +1302,14 @@ impl Action {
     pub fn busy_text(&self) -> Option<&'static str> {
         match self {
             Action::UploadPreview { .. } | Action::SentPreview { .. } | Action::MarkSent(_) => {
-                Some("checking the package...")
+                Some("checking the package\u{2026}")
             }
-            Action::ArtifactPreview { .. } => Some("reading the file..."),
+            Action::ArtifactPreview { .. } => Some("reading the file\u{2026}"),
             Action::ArchivePreview { .. } => {
-                Some("checking the project (dirty files, large files)...")
+                Some("checking the project (dirty files, large files)\u{2026}")
             }
-            Action::NewOrder(_) => Some("creating the project directory..."),
-            Action::NewDraft { .. } => Some("creating the draft..."),
+            Action::NewOrder(_) => Some("creating the project directory\u{2026}"),
+            Action::NewDraft { .. } => Some("creating the draft\u{2026}"),
             _ => None,
         }
     }

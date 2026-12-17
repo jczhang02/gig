@@ -232,7 +232,8 @@ pub fn render(frame: &mut Frame, area: Rect, cx: &RenderCx) {
     let t = cx.theme;
     let entries = cx.state.entries();
     if entries.is_empty() {
-        let msg = if cx.state.filter().trim().is_empty() {
+        // A filter over nothing hid nothing.
+        let msg = if cx.state.filter().trim().is_empty() || cx.state.data.orders_list().is_empty() {
             "no orders yet \u{b7} /new registers one"
         } else {
             "no order matches the filter \u{b7} esc clears it"

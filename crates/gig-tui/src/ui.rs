@@ -331,6 +331,20 @@ mod tests {
         term.backend().buffer().clone()
     }
 
+    #[test]
+    fn a_filter_over_no_orders_says_there_are_none() {
+        for view in [View::Orders, View::History] {
+            let mut s = UiState {
+                view,
+                ..UiState::default()
+            };
+            s.filters[view.index()] = "zzz".into();
+            let text = all(&render(80, 24, &s, false));
+            assert!(text.contains("no orders yet"), "{view:?}: {text}");
+            assert!(!text.contains("matches the filter"), "{view:?}");
+        }
+    }
+
     // TUI-DESIGN 6.1: behind the size notice only q quits; nothing can be
     // answered there unseen.
     #[test]
@@ -618,7 +632,7 @@ mod tests {
         let now = Instant::now();
         let mut state = UiState {
             busy: Some(Busy {
-                text: "checking the package...".into(),
+                text: "checking the package\u{2026}".into(),
                 since: now,
             }),
             ..UiState::default()
@@ -629,7 +643,7 @@ mod tests {
         let y = s.dock.activity.y;
         assert_eq!(
             row(&buf, y).trim_end(),
-            "   \u{280b} checking the package..."
+            "   \u{280b} checking the package\u{2026}"
         );
         assert_eq!(buf[(3, y)].fg, Theme::DARK.accent);
         // The spinner turns 10 frames a second.
@@ -707,7 +721,7 @@ mod tests {
         assert!(row(&buf, s.dock.activity.y + 1).contains("\u{25cf} added a note to o7"));
         // A blocking call has the spinner row while it runs.
         state.busy = Some(Busy {
-            text: "checking the package...".into(),
+            text: "checking the package\u{2026}".into(),
             since: now,
         });
         let buf = render_at(80, 24, &state, false, Theme::DARK, now);
@@ -916,7 +930,7 @@ mod tests {
         let rows: Vec<String> = (first..first + 9).map(|y| row(&buf, y)).collect();
         // o7 is delivered: what applies first, in registry order.
         assert!(
-            rows[0].starts_with("   /start        Start a revision of tk-denoise"),
+            rows[0].starts_with(" \u{276f} /start        Start a revision of tk-denoise"),
             "{}",
             rows[0]
         );
@@ -976,7 +990,7 @@ mod tests {
         let state = menu_state("/ud");
         let buf = render(80, 24, &state, false);
         let y = shell(buf.area, &state).dock.middle.y + 3;
-        assert!(row(&buf, y).starts_with("   /upload "), "{}", row(&buf, y));
+        assert!(row(&buf, y).starts_with(" \u{276f} /upload "), "{}", row(&buf, y));
         let t = Theme::DARK;
         // `u` and `d` of the highlighted /upload are bold; so is the
         // rest, being highlighted. A row below shows the difference.
@@ -2332,7 +2346,7 @@ mod tests {
         form.set_text(6, "one\ntwo\nthree\nfour\nfive\nsix");
         form.focus_on(6);
         let busy = Busy {
-            text: "creating the project directory...".into(),
+            text: "creating the project directory\u{2026}".into(),
             since: Instant::now(),
         };
         for (w, h) in [(60, 16), (80, 24), (120, 36), (200, 50)] {
@@ -2520,7 +2534,7 @@ mod tests {
         states.push(UiState {
             result: Some(ResultLine::refused("x".repeat(300)).with_link("https://go.x/y")),
             busy: Some(Busy {
-                text: "checking the package...".into(),
+                text: "checking the package\u{2026}".into(),
                 since: Instant::now(),
             }),
             error: Some("db: locked".into()),
@@ -2724,6 +2738,11 @@ mod tests {
                 for (w, h) in [(60, 16), (80, 24), (120, 36), (200, 50)] {
                     for icons in [true, false] {
                         let buf = render_with(w, h, &st, icons, theme.clone());
+                        // The ellipsis is one glyph (section 5), never `...`.
+                        for y in 0..h {
+                            let r = row(&buf, y);
+                            assert!(!r.contains("..."), "{w}x{h}: {r}");
+                        }
                         for c in buf.content().iter().flat_map(|c| c.symbol().chars()) {
                             if c.is_ascii() || text.contains(&c) {
                                 continue;

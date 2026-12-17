@@ -131,6 +131,9 @@ pub struct UiState {
     /// The quote draft selected in Orders. While it is in the list it is
     /// the selection there, over `selected`; selecting an order clears it.
     pub selected_draft: Option<i64>,
+    // `selected` of the views not shown, by view index, so moving in
+    // History never moves the Orders selection.
+    pub kept: [Option<i64>; 3],
     /// The last submitted form while its call is pending or was refused:
     /// closing the refusal brings it back with everything typed.
     pub last_form: Option<Form>,
@@ -176,6 +179,7 @@ impl Default for UiState {
             menu_row: 0,
             selected: None,
             selected_draft: None,
+            kept: [None; 3],
             last_form: None,
             settings: None,
             picker: None,
@@ -234,8 +238,24 @@ impl UiState {
             if self.focus == Focus::Input(InputMode::Filter) {
                 self.focus = Focus::List;
             }
+            self.kept[self.view.index()] = self.selected;
             self.view = view;
+            self.selected = self.kept[view.index()];
             self.close_detail();
+        }
+    }
+
+    // A filter shows the first matching row when the selected one is
+    // filtered out; that shown row becomes the selection, so clearing the
+    // filter keeps the order the user was looking at (and acting on).
+    fn pin_selection(&mut self) {
+        let shown = match self.view {
+            View::Orders => self.selected_entry().map(|e| e.key()),
+            View::History => self.selected_order().map(|r| EntryKey::Order(r.order.id)),
+            View::Money => None,
+        };
+        if let Some(k) = shown {
+            self.select(k);
         }
     }
 
@@ -792,6 +812,7 @@ impl UiState {
                 } else if self.view == View::Money && self.money_month.is_some() {
                     self.money_month = None;
                 } else {
+                    self.pin_selection();
                     self.filter_mut().clear();
                 }
                 Outcome::None
@@ -863,6 +884,9 @@ impl UiState {
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         let command = mode == InputMode::Command;
+        if !command {
+            self.pin_selection();
+        }
         let text = match mode {
             InputMode::Filter => &mut self.filters[self.view.index()],
             InputMode::Command => &mut self.command,
@@ -915,6 +939,9 @@ impl UiState {
         }
         if command && self.focus == Focus::List {
             self.command.clear();
+        }
+        if !command {
+            self.pin_selection();
         }
         Outcome::None
     }
@@ -1143,6 +1170,10 @@ impl UiState {
                 if let Some(p) = &mut self.picker {
                     p.key(key);
                 }
+            }
+            Some(Pane::Menu) => {
+                let last = self.menu_items().len().saturating_sub(1);
+                self.menu_row = self.menu_row.saturating_add_signed(delta).min(last);
             }
             None => {}
         }
@@ -2271,6 +2302,36 @@ mod tests {
             data: sample_snapshot("2026-09-29"),
             ..UiState::default()
         }
+    }
+
+    #[test]
+    fn clearing_a_filter_keeps_the_row_it_showed() {
+        for esc_in_box in [true, false] {
+            let mut s = with_orders();
+            s.selected = Some(6);
+            press(&mut s, KeyCode::Char('f'));
+            typed(&mut s, "o5");
+            assert_eq!(s.selected_order().unwrap().order.id, 5);
+            if !esc_in_box {
+                press(&mut s, KeyCode::Enter);
+            }
+            press(&mut s, KeyCode::Esc);
+            assert_eq!(s.filter(), "");
+            assert_eq!(s.selected_order().unwrap().order.id, 5, "{esc_in_box}");
+        }
+    }
+
+    #[test]
+    fn each_view_keeps_its_own_selection() {
+        let mut s = with_orders();
+        s.selected = Some(5);
+        press(&mut s, KeyCode::Char('3'));
+        press(&mut s, KeyCode::Down);
+        let in_history = s.selected_order().unwrap().order.id;
+        press(&mut s, KeyCode::Char('1'));
+        assert_eq!(s.selected_order().unwrap().order.id, 5);
+        press(&mut s, KeyCode::Char('3'));
+        assert_eq!(s.selected_order().unwrap().order.id, in_history);
     }
 
     #[test]
