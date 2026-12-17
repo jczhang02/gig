@@ -41,6 +41,7 @@ Cases decided in issue 07:
 - `Enter` on a link copies it at once, with a result line: its dialog would hold one option.
 - `PgUp` `PgDn` `Home` `End` and the wheel scroll the page. With nothing to focus, `↑` `↓` scroll it.
 - A quote draft's Detail shows its header (title, type, age, material), `Next` with `P promote`, and its NOTES.md whole, read at each refresh as the list's last line is; `P` works there.
+- When the order leaves the view's list while its Detail is open (`/cancel` from Detail takes it out of Orders), Detail closes on the list with the neighbouring row selected, as the list does without Detail; it never goes on showing the neighbour under the order's name.
 
 ### 3.3 Money
 
