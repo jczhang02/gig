@@ -835,7 +835,7 @@ fn other_forms_reach_gig_core() {
 use gig_core::delivery::{uploader_by_name, UploadOpts, UploadResult, Uploader};
 use gig_core::models::{Channel, PackageKind, PackageStatus};
 use gig_core::services::packages;
-use gig_tui::upload::{self, UploadJob, UploadKind};
+use gig_tui::upload::{self, Msg, UploadJob, UploadKind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -892,24 +892,50 @@ impl Uploader for FakeUploader {
     }
 }
 
-/// Run a confirmed upload the way `App::upload` does, minus the terminal:
-/// worker thread, a tick per poll. Returns the result and the ticks seen.
+// Each progress report goes to `seen` as it arrives, so a fake can be
+// released by what the dashboard saw.
+fn collect(
+    worker: &upload::Worker,
+    mut seen: impl FnMut(u64, u64),
+) -> (gig_core::Result<upload::Uploaded>, Vec<(u64, u64)>) {
+    let mut ticks = Vec::new();
+    loop {
+        match worker
+            .wait(Duration::from_secs(10))
+            .expect("the worker went quiet")
+        {
+            Msg::Progress { sent, total } => {
+                seen(sent, total);
+                ticks.push((sent, total));
+            }
+            Msg::Done(result) => return (result, ticks),
+        }
+    }
+}
+
+/// Run a confirmed upload the way `App::start_upload` does, minus the
+/// terminal: a worker thread with its own connection, its messages taken
+/// as they come. Returns the result and the progress reports seen.
 fn run_upload(
     h: &mut Harness,
     job: &UploadJob,
 ) -> (gig_core::Result<upload::Uploaded>, Vec<(u64, u64)>) {
     let fake = FakeUploader::new();
     let seen_done = fake.seen_done.clone();
-    let mut ticks = Vec::new();
-    let result = upload::run_on_worker(&mut h.ctx, job, &fake, |sent, total| {
-        ticks.push((sent, total));
+    let worker = upload::spawn(
+        h.ctx.paths.clone(),
+        h.ctx.config.clone(),
+        job.clone(),
+        Box::new(fake),
+    )
+    .unwrap();
+    let out = collect(&worker, |sent, total| {
         if total > 0 && sent == total {
             seen_done.store(true, Ordering::SeqCst);
         }
-        std::thread::sleep(Duration::from_millis(1));
     });
     h.refresh();
-    (result, ticks)
+    out
 }
 
 /// An order in progress with a checked package `<slug>-v1` of `kind`.
@@ -1042,8 +1068,8 @@ fn an_unset_default_offers_each_configured_uploader() {
 }
 
 /// The chosen uploader is the one `App::upload` builds and runs: here a fake
-/// baidupcs-go, so the package goes out as a Pan Share, and the progress
-/// popup gets the bytes baidupcs-go reports while it uploads.
+/// baidupcs-go, so the package goes out as a Pan Share, and the spinner row
+/// gets the bytes baidupcs-go reports while it uploads.
 #[cfg(unix)]
 #[test]
 fn the_job_runs_with_the_chosen_uploader_and_shows_the_pwd() {
@@ -1059,7 +1085,7 @@ fn the_job_runs_with_the_chosen_uploader_and_shows_the_pwd() {
     let size = std::fs::metadata(&zip).unwrap().len();
     fake.reply("meta", Reply::meta(size)).unwrap();
     // The upload prints its progress, then waits for the gate before it
-    // succeeds: the popup must see the progress while the upload runs.
+    // succeeds: the dashboard must see the progress while the upload runs.
     let gate = h._dir.path().join("progress-seen");
     fake.hold_upload(&gate).unwrap();
 
@@ -1071,19 +1097,23 @@ fn the_job_runs_with_the_chosen_uploader_and_shows_the_pwd() {
 
     let uploader = uploader_by_name(&h.ctx.config, &h.ctx.paths, &job.uploader).unwrap();
     assert_eq!(uploader.name(), "baidupcs");
-    let mut ticks = Vec::new();
-    let done = upload::run_on_worker(&mut h.ctx, &job, uploader.as_ref(), |sent, total| {
+    let worker = upload::spawn(
+        h.ctx.paths.clone(),
+        h.ctx.config.clone(),
+        job.clone(),
+        uploader,
+    )
+    .unwrap();
+    let (done, ticks) = collect(&worker, |_, total| {
         if total > 0 && !gate.exists() {
             std::fs::write(&gate, "").unwrap();
         }
-        ticks.push((sent, total));
-        std::thread::sleep(Duration::from_millis(1));
-    })
-    .unwrap();
+    });
+    let done = done.unwrap();
     h.refresh();
 
     // The fake's progress lines describe 50 MiB: those are the bytes the
-    // popup showed before the upload finished.
+    // spinner row showed before the upload finished.
     assert!(
         ticks
             .iter()
@@ -1096,15 +1126,19 @@ fn the_job_runs_with_the_chosen_uploader_and_shows_the_pwd() {
         fake.calls()
     );
     let link = format!("{}?pwd={}", fake::LINK, fake::PWD);
-    assert_eq!(done.link(), Some(link.as_str()));
+    assert_eq!(done.link.as_deref(), Some(link.as_str()));
     assert_eq!(done.pwd.as_deref(), Some(fake::PWD));
-    // The extraction code sits right under the link.
-    let shown = done.link_lines();
-    let at = shown
-        .iter()
-        .position(|l| l == gig_tui::text::strip_scheme(&link))
-        .unwrap_or_else(|| panic!("no link in {shown:?}"));
-    assert_eq!(shown[at + 1], format!("pwd: {}", fake::PWD));
+    // The result line names the extraction code and carries the link.
+    let copied = Some(Ok(gig_tui::clipboard::Copied::Clipboard));
+    let r = upload::result_line(&job, &done, copied);
+    assert_eq!(r.kind, ResultKind::Done);
+    assert!(
+        r.text
+            .contains(&format!("copied \u{b7} code {}", fake::PWD)),
+        "{}",
+        r.text
+    );
+    assert_eq!(r.link.as_deref(), Some(link.as_str()));
 
     let row = h.ui.data.order(id).unwrap();
     let p = row.packages.iter().find(|p| p.package_id == pkg).unwrap();
@@ -1139,9 +1173,10 @@ fn upload_package_shows_progress_and_delivers() {
         ticks.windows(2).all(|w| w[0].0 <= w[1].0),
         "progress only grows: {ticks:?}"
     );
-    assert_eq!(done.link(), Some("https://go.test/abc"));
+    assert_eq!(done.link.as_deref(), Some("https://go.test/abc"));
     assert_eq!(done.order_status, Some(OrderStatus::Delivered));
-    assert!(done.lines().join("\n").contains("order: delivered"));
+    let r = upload::result_line(&job, &done, None);
+    assert!(r.text.ends_with("order delivered"), "{}", r.text);
 
     // The state transition went through gig-core.
     assert_eq!(h.order("tk-up").status, OrderStatus::Delivered);
@@ -1301,12 +1336,12 @@ fn upload_artifact_from_a_typed_path() {
     );
     h.key(KeyCode::Char('1'));
     let job = upload_job(&mut h);
-    assert_eq!(job.title(), "uploading report.pdf");
+    assert_eq!(job.label(), "Uploading report.pdf");
     let (result, ticks) = run_upload(&mut h, &job);
     let done = result.unwrap();
     assert!(!ticks.is_empty());
     assert_eq!(done.order_status, None);
-    assert_eq!(done.link(), Some("https://go.test/abc"));
+    assert_eq!(done.link.as_deref(), Some("https://go.test/abc"));
     let row = h.ui.data.order(id).unwrap();
     assert_eq!(row.artifacts.len(), 1);
     assert_eq!(

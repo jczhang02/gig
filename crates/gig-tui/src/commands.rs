@@ -160,6 +160,16 @@ fn open_form(ui: &mut UiState, f: Option<crate::form::Form>) -> Outcome {
     Outcome::None
 }
 
+// One upload at a time (TUI-SPEC section 6): refused before the package
+// dialog or the path form, so nothing is filled in only to be refused.
+fn refuse_second_upload(ui: &mut UiState) -> bool {
+    let Some(running) = &ui.upload else {
+        return false;
+    };
+    ui.result = Some(upload::refuse_second(running));
+    true
+}
+
 pub const ALL: &[Command] = &[
     Command {
         name: "start",
@@ -303,6 +313,9 @@ pub const ALL: &[Command] = &[
         describe: |s| format!("Upload a checked package of {}", s.slug()),
         applies: checked_package,
         run: |ui| {
+            if refuse_second_upload(ui) {
+                return Outcome::None;
+            }
             let d = order_row(ui).map(|r| actions::package_pick(r, SendStep::Upload));
             open_dialog(ui, d)
         },
@@ -329,6 +342,9 @@ pub const ALL: &[Command] = &[
         describe: |s| format!("Upload an extra file for {}", s.slug()),
         applies: active,
         run: |ui| {
+            if refuse_second_upload(ui) {
+                return Outcome::None;
+            }
             let f = slug_of(ui).map(|slug| actions::artifact_form(&slug));
             open_form(ui, f)
         },

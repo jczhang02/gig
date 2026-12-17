@@ -662,6 +662,96 @@ mod tests {
     }
 
     #[test]
+    fn an_upload_turns_the_spinner_with_its_time_and_bytes() {
+        use crate::upload::{Running, UploadJob, UploadKind};
+        let now = Instant::now();
+        let job = |uploader| {
+            UploadJob::new(
+                UploadKind::Package {
+                    slug: "lake-sediment-paper-opt".into(),
+                    package_id: "lake-sediment-paper-opt-v1.0.0".into(),
+                },
+                uploader,
+            )
+        };
+        let mut running = Running::new(job("s3:r2"), now - Duration::from_secs(12));
+        let mut state = UiState {
+            upload: Some(running.clone()),
+            ..UiState::default()
+        };
+        let buf = render_at(80, 24, &state, false, Theme::DARK, now);
+        let s = shell(buf.area, &state);
+        assert_eq!(s.dock.activity.height, 1);
+        let y = s.dock.activity.y;
+        assert_eq!(
+            row(&buf, y).trim_end(),
+            "   \u{280b} Uploading lake-sediment-paper-opt-v1.0.0\u{2026} (12s)"
+        );
+        assert_eq!(buf[(3, y)].fg, Theme::DARK.accent, "spinner");
+        assert_eq!(buf[(5, y)].fg, Theme::DARK.accent, "words");
+        assert_eq!(buf[(col_of(&buf, y, "(12s"), y)].fg, Theme::DARK.dim);
+        const MB: u64 = 1024 * 1024;
+        running.sent = 34 * MB + MB / 5;
+        running.total = 80 * MB;
+        state.upload = Some(running.clone());
+        let buf = render_at(80, 24, &state, false, Theme::DARK, now);
+        assert!(
+            row(&buf, y).contains("v1.0.0\u{2026} (12s \u{b7} 34.2 / 80.0 MB)"),
+            "{}",
+            row(&buf, y)
+        );
+        // At 60 columns the words give way, the figures stay.
+        let buf = render_at(60, 16, &state, false, Theme::DARK, now);
+        let y60 = shell(buf.area, &state).dock.activity.y;
+        let r = row(&buf, y60);
+        assert!(r.contains("(12s \u{b7} 34.2 / 80.0 MB)"), "{r}");
+        assert!(r.contains("Uploading lake-sediment"), "{r}");
+        // A Folder Copy says it copies; a result takes the second row.
+        state.upload = Some(Running::new(job("folder:vm"), now));
+        state.result = Some(ResultLine::done("added a note to o7"));
+        let buf = render_at(80, 24, &state, false, Theme::DARK, now);
+        let s = shell(buf.area, &state);
+        assert_eq!(s.dock.activity.height, 2);
+        assert!(row(&buf, s.dock.activity.y)
+            .contains("Copying lake-sediment-paper-opt-v1.0.0 into folder:vm\u{2026} (0s)"));
+        assert!(row(&buf, s.dock.activity.y + 1).contains("\u{25cf} added a note to o7"));
+        // A blocking call has the spinner row while it runs.
+        state.busy = Some(Busy {
+            text: "checking the package...".into(),
+            since: now,
+        });
+        let buf = render_at(80, 24, &state, false, Theme::DARK, now);
+        let s = shell(buf.area, &state);
+        assert_eq!(s.dock.activity.height, 2);
+        assert!(row(&buf, s.dock.activity.y).contains("checking the package"));
+    }
+
+    #[test]
+    fn a_result_link_keeps_its_room_and_its_end() {
+        let pan = "https://pan.baidu.com/s/1AbCdEfGhIjKlMnOpQr_xYQ?pwd=x7k2";
+        let state = UiState {
+            result: Some(
+                ResultLine::done(
+                    "uploaded lake-sediment-paper-opt-v1.0.0 \u{b7} copied \u{b7} code x7k2 \u{b7} order delivered",
+                )
+                .with_link(pan),
+            ),
+            ..UiState::default()
+        };
+        let buf = render(80, 24, &state, false);
+        let y = shell(buf.area, &state).dock.activity.y;
+        let r = row(&buf, y);
+        assert!(
+            r.contains("uploaded lake-sediment-paper-opt-v1.0.0 \u{b7} copied"),
+            "{r}"
+        );
+        assert!(r.trim_end().ends_with("Q?pwd=x7k2"), "{r}");
+        let at = col_of(&buf, y, "pan.baidu");
+        assert!(buf[(at, y)].modifier.contains(Modifier::UNDERLINED));
+        assert_eq!(r.trim_end().chars().count(), 77, "{r}");
+    }
+
+    #[test]
     fn refresh_errors_show_in_the_activity_line() {
         let mut state = UiState {
             error: Some("db: locked".into()),
@@ -2412,6 +2502,33 @@ mod tests {
                 ..base.clone()
             });
         }
+        // An upload: its spinner row with a long name, the quit dialog it
+        // brings up, and a Pan Share's result line.
+        let job = crate::upload::UploadJob::new(
+            crate::upload::UploadKind::Package {
+                slug: "o7".into(),
+                package_id: format!("{}-v1.0.0", "very-long-package-id-".repeat(4)),
+            },
+            "folder:vm",
+        );
+        let mut running = crate::upload::Running::new(job, Instant::now());
+        running.sent = 1 << 30;
+        running.total = 3 << 30;
+        let mut uploading = UiState {
+            upload: Some(running),
+            result: Some(
+                ResultLine::done("uploaded o7-v1 \u{b7} copied \u{b7} code x7k2")
+                    .with_link("https://pan.baidu.com/s/1AbCdEfGhIjKlMnOpQr_xYQ?pwd=x7k2"),
+            ),
+            ..base.clone()
+        };
+        states.push(uploading.clone());
+        uploading.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('q'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert!(uploading.dialog.is_some(), "the quit dialog");
+        states.push(uploading);
         let mut themes: Vec<Theme> = Theme::BUILTIN.to_vec();
         themes.push(Theme::DARK.for_mode(crate::theme::ColorMode::NoColor));
         themes.push(Theme::DARK.for_mode(crate::theme::ColorMode::Indexed));

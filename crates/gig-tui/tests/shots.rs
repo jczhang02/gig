@@ -20,6 +20,7 @@ use gig_tui::icons::Icons;
 use gig_tui::text::width;
 use gig_tui::theme::Theme;
 use gig_tui::ui::{self, RenderCx};
+use gig_tui::upload::{self, Running, UploadJob, UploadKind, Uploaded};
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
@@ -600,6 +601,44 @@ fn forms(ctx: &Ctx, base: &UiState) -> Vec<(&'static str, &'static str, UiState)
     out
 }
 
+// An upload on the worker thread: the spinner row with its time and
+// bytes, the quit dialog it brings up, and the result line of a Pan Share.
+fn uploads(ctx: &Ctx, base: &UiState, now: Instant) -> Vec<(&'static str, &'static str, UiState)> {
+    const MB: u64 = 1024 * 1024;
+    let job = UploadJob::new(
+        UploadKind::Package {
+            slug: "pump-full-hydraulics".into(),
+            package_id: "pump-full-hydraulics-v1.0.0".into(),
+        },
+        "s3:r2",
+    );
+    let mut running = Running::new(job.clone(), now - Duration::from_secs(12));
+    running.sent = 34 * MB + MB / 5;
+    running.total = 80 * MB;
+    let mut uploading = select(base, "pump-full-hydraulics");
+    uploading.upload = Some(running);
+    let quit = drive(ctx, uploading.clone(), &text("q"));
+    assert!(
+        quit.dialog.as_ref().is_some_and(|d| d.quits()),
+        "quit dialog"
+    );
+    let pan = Uploaded {
+        what: "pump-full-hydraulics-v1.0.0".into(),
+        order_status: Some(OrderStatus::Delivered),
+        link: Some("https://pan.baidu.com/s/1AbCdEfGhIjKlMnOpQr_xYQ?pwd=x7k2".into()),
+        pwd: Some("x7k2".into()),
+        copied_to: None,
+    };
+    let copied = Some(Ok(gig_tui::clipboard::Copied::Clipboard));
+    let mut uploaded = base.clone();
+    uploaded.result = Some(upload::result_line(&job, &pan, copied));
+    vec![
+        ("orders", "uploading", uploading),
+        ("orders", "dialog-quit", quit),
+        ("orders", "uploaded", uploaded),
+    ]
+}
+
 // Every view and dock state.
 fn states(base: &UiState) -> Vec<(&'static str, &'static str, UiState)> {
     let mut out = Vec::new();
@@ -850,6 +889,7 @@ fn shots_of_every_view_and_dock_state() {
         .into_iter()
         .chain(dialogs(&ctx, &base))
         .chain(forms(&ctx, &base))
+        .chain(uploads(&ctx, &base, now))
         .collect();
     let count = all.len();
     for (view, state_name, state) in all {

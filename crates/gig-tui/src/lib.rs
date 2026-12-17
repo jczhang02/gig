@@ -5,6 +5,7 @@
 
 pub mod actions;
 pub mod app;
+pub mod clipboard;
 pub mod commands;
 pub mod data;
 pub mod dialog;

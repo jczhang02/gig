@@ -277,12 +277,13 @@ pub fn render(frame: &mut Frame, area: Rect, cx: &RenderCx, full: bool) {
 }
 
 /// The key that performs the next action, when there is one and its
-/// command applies (an order in progress uploads only a checked package).
-fn next_key(r: &OrderRow) -> Option<(&'static str, &'static str)> {
+/// command applies (an order in progress uploads only a checked package,
+/// and only while no other upload runs).
+fn next_key(r: &OrderRow, uploading: bool) -> Option<(&'static str, &'static str)> {
     let name = match r.order.status {
         OrderStatus::Delivered => "paid",
         OrderStatus::Queued => "start",
-        OrderStatus::InProgress => "upload",
+        OrderStatus::InProgress if !uploading => "upload",
         OrderStatus::Paid if r.next_action == "archive" => "archive",
         _ => return None,
     };
@@ -393,7 +394,7 @@ fn rows(cx: &RenderCx, r: &OrderRow, width: usize, full: bool) -> Vec<Row> {
     } else {
         r.next_action.clone()
     };
-    let key = next_key(r).filter(|_| r.group != Group::Closed);
+    let key = next_key(r, cx.state.upload.is_some()).filter(|_| r.group != Group::Closed);
     let key_w = key.map_or(0, |(k, l)| text::width(k) + 1 + text::width(l));
     let room = width.saturating_sub(BODY + key_w + if key_w > 0 { 2 } else { 0 });
     let next = text::truncate(&next, room);

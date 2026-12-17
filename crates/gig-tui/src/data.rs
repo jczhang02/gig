@@ -729,7 +729,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn package(kind: PackageKind, id: &str, sent_at: Option<&str>) -> Package {
+    pub(crate) fn package(kind: PackageKind, id: &str, sent_at: Option<&str>) -> Package {
         Package {
             id: 1,
             order_id: 1,

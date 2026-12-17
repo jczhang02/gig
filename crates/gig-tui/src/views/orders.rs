@@ -621,12 +621,13 @@ fn days_suffix(cx: &RenderCx, cols: &Columns, e: &Entry) -> Vec<Span<'static>> {
 }
 
 // The registry decides which apply and names their keys, so a hint never
-// offers what its key would refuse.
-pub fn order_hints(r: &OrderRow) -> Vec<(&'static str, &'static str)> {
+// offers what its key would refuse; while an upload runs, `u` refuses a
+// second one, so its hint goes too.
+pub fn order_hints(r: &OrderRow, uploading: bool) -> Vec<(&'static str, &'static str)> {
     let status = r.order.status;
     let next = match status {
         OrderStatus::Queued => Some("start"),
-        OrderStatus::InProgress => Some("upload"),
+        OrderStatus::InProgress if !uploading => Some("upload"),
         OrderStatus::Delivered => Some("paid"),
         OrderStatus::Paid if r.next_action == "archive" => Some("archive"),
         OrderStatus::Paid if r.scorecard.is_none() => Some("score"),
@@ -665,7 +666,7 @@ fn order_tree(
         cx,
         tree_prefix(cx, cols, true, "Next"),
         value,
-        order_hints(r),
+        order_hints(r, cx.state.upload.is_some()),
         width,
     )];
     let mut packages: Vec<&Package> = r
@@ -1014,16 +1015,26 @@ mod tests {
     fn hints_follow_the_state() {
         use crate::data::tests::sample_snapshot;
         let s = sample_snapshot("2026-09-29");
-        let keys = |id: i64| -> Vec<&str> {
-            order_hints(s.order(id).unwrap())
+        let keys = |r: &OrderRow, uploading| -> Vec<&str> {
+            order_hints(r, uploading)
                 .into_iter()
                 .map(|(k, _)| k)
                 .collect()
         };
-        assert_eq!(keys(7), ["p", "n"], "delivered, no link");
-        assert_eq!(keys(1), ["s", "n"], "queued");
-        assert_eq!(keys(4), ["A", "n"], "paid, warranty over");
-        assert_eq!(keys(3), ["k", "n"], "paid, in warranty");
-        assert_eq!(keys(5), ["n"], "in progress, nothing checked");
+        let row = |id: i64| s.order(id).unwrap().clone();
+        assert_eq!(keys(&row(7), false), ["p", "n"], "delivered, no link");
+        assert_eq!(keys(&row(1), false), ["s", "n"], "queued");
+        assert_eq!(keys(&row(4), false), ["A", "n"], "paid, warranty over");
+        assert_eq!(keys(&row(3), false), ["k", "n"], "paid, in warranty");
+        assert_eq!(keys(&row(5), false), ["n"], "in progress, nothing checked");
+        let mut checked = row(5);
+        checked.packages.push(crate::data::tests::package(
+            gig_core::models::PackageKind::Full,
+            "o5-v1",
+            None,
+        ));
+        assert_eq!(keys(&checked, false), ["u", "n"]);
+        // One upload at a time: `u` would refuse while one runs.
+        assert_eq!(keys(&checked, true), ["n"]);
     }
 }
