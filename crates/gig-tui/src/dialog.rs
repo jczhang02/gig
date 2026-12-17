@@ -6,8 +6,8 @@
 
 use crate::actions::Action;
 use crate::dock::TEXT_X;
+use crate::form::Form;
 use crate::mouse::Target;
-use crate::popup::Form;
 use crate::text;
 use crate::ui::RenderCx;
 use crate::upload::UploadJob;

@@ -1994,46 +1994,49 @@ mod tests {
         assert_eq!(state.focus, Focus::List);
     }
 
-    fn new_order_form() -> popup::Form {
-        match new_order_popup(false) {
-            popup::Popup::Form(f) => f,
-            _ => unreachable!(),
-        }
-    }
-
-    fn new_order_popup(error: bool) -> popup::Popup {
-        use crate::popup::{Field, Form};
+    fn new_order_form(error: bool) -> crate::form::Form {
+        use crate::form::{Field, Form};
         let mut slug = Field::text("slug", "ftir-polymer-v2");
         if error {
             slug.error = Some("slug already exists".into());
         }
-        popup::Popup::Form(Form::new(
-            "new order",
+        Form::new(
+            "New order",
             crate::actions::FormKind::NewOrder,
             vec![
                 slug,
                 Field::text("title", "高分子薄膜 FTIR 二期"),
                 Field::text("price", ""),
                 Field::select("type", &["tool", "cv_ml"], "cv_ml"),
+                Field::text("material", ""),
+                Field::text("platform", "xianyu"),
+                Field::lines("client words", "please\ndenoise"),
                 Field::toggle("from draft", false),
-                Field::editor("client words", ""),
             ],
-        ))
+        )
     }
 
     #[test]
     fn popups_scrim_the_screen_and_fix_cut_glyphs() {
+        let lines: Vec<String> = ["registered ftir-polymer-v2 (queued)", "created files:"]
+            .iter()
+            .map(|s| s.to_string())
+            .chain((0..6).map(|i| format!("  /home/jc/dev/ftir-polymer-v2/file-{i}")))
+            .collect();
         for (w, h) in [(80, 24), (120, 36), (200, 50)] {
             let state = UiState {
-                popup: Some(new_order_popup(false)),
+                popup: Some(popup::Popup::message(
+                    "new order ftir-polymer-v2",
+                    lines.clone(),
+                )),
                 ..sample()
             };
             let buf = render(w, h, &state, true);
-            // The box: 64 wide (or W - 4), top on the upper third.
+            // The box: 56 wide (or W - 4), top on the upper third.
             let top = (0..h).find(|&y| row(&buf, y).contains("\u{256d}")).unwrap();
             let r = row(&buf, top);
             let left = crate::text::width(&r[..r.find('\u{256d}').unwrap()]) as u16;
-            let width = 64.min(w - 4);
+            let width = 56.min(w - 4);
             assert_eq!(left, (w - width) / 2, "{w}x{h}");
             let height = (top..h)
                 .find(|&y| row(&buf, y).contains('\u{256f}'))
@@ -2069,20 +2072,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn form_anatomy() {
-        let state = UiState {
-            popup: Some(new_order_popup(true)),
-            ..UiState::default()
-        };
-        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    fn draw_with_cursor(state: &UiState, w: u16, h: u16) -> (Buffer, ratatui::layout::Position) {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
         let icons = Icons::new(true);
         let theme = Theme::DARK;
         term.draw(|f| {
             draw(
                 f,
                 &RenderCx {
-                    state: &state,
+                    state,
                     theme: &theme,
                     icons: &icons,
                     now: Instant::now(),
@@ -2090,41 +2088,145 @@ mod tests {
             )
         })
         .unwrap();
-        let buf = term.backend().buffer().clone();
-        let text = all(&buf);
-        let (y, slug) = line_of(&text, "ftir-polymer-v2").unwrap();
-        let y = y as u16;
-        // Marker in the padding, label right-aligned in 14 cells, the band.
+        let cursor = term.get_cursor_position().unwrap();
+        (term.backend().buffer().clone(), cursor)
+    }
+
+    #[test]
+    fn a_form_docks_in_place_of_the_input_box() {
+        let state = UiState {
+            form: Some(new_order_form(true)),
+            ..sample()
+        };
+        let (buf, cursor) = draw_with_cursor(&state, 80, 24);
+        let t = Theme::DARK;
+        let dock = shell(buf.area, &state).dock;
+        // Frame, slug and its error, 5 one-row fields, 2 rows of client
+        // words, the toggle, the footer, frame.
+        assert_eq!(dock.middle.height, 13);
+        let y = dock.middle.y;
+        assert_eq!(buf[(1, y)].symbol(), "\u{256d}");
+        assert_eq!(buf[(1, y)].fg, t.border, "a form frame is `border`");
+        assert_eq!(buf[(78, y + 12)].symbol(), "\u{256f}");
+        assert!(row(&buf, y).starts_with(" \u{256d}\u{2500} New order \u{2500}"));
+        assert_eq!(buf[(4, y)].fg, t.text);
+        assert!(buf[(4, y)].modifier.contains(Modifier::BOLD));
+        // The focused field: the bar at the inner edge, the label
+        // right-aligned in 14 cells, the value from column 19, the band.
+        let slug = row(&buf, y + 1);
         assert!(
-            slug.contains("\u{2502}\u{258e}           slug  ftir-polymer-v2"),
+            slug.starts_with(" \u{2502}\u{258c}          slug  ftir-polymer-v2"),
             "{slug}"
         );
-        let mx = crate::text::width(&slug[..slug.find('\u{258e}').unwrap()]) as u16;
-        assert_eq!(buf[(mx, y)].fg, Theme::DARK.accent);
-        assert_eq!(buf[(mx + 30, y)].bg, Theme::DARK.sel);
-        // The validation line under the value.
-        let below = text.lines().nth(usize::from(y) + 1).unwrap();
-        assert!(
-            below.contains("                  ! slug already exists"),
-            "{below}"
-        );
-        // Placeholder, select arrows, toggle, editor hint, footer.
-        for s in [
-            "price  e.g. 800",
-            "type  \u{2039} cv_ml \u{203a}",
-            "from draft  [ ] no",
-            "client words  Enter opens $EDITOR",
-            "Tab next  Space choose  Enter submit  Esc cancel",
-        ] {
-            assert!(text.contains(s), "{s}\n{text}");
+        assert_eq!(buf[(2, y + 1)].fg, t.accent);
+        assert_eq!(buf[(15, y + 1)].fg, t.text, "focused label");
+        for x in 2..78 {
+            assert_eq!(buf[(x, y + 1)].bg, t.sel, "band at {x}");
+            assert_eq!(buf[(x, y + 2)].bg, t.sel, "the error row is the field's");
         }
-        let (py, p) = line_of(&text, "e.g. 800").unwrap();
-        let px = crate::text::width(&p[..p.find("e.g.").unwrap()]) as u16;
-        assert!(buf[(px, py as u16)].modifier.contains(Modifier::ITALIC));
-        // The terminal cursor sits after the typed slug.
-        let cur = term.get_cursor_position().unwrap();
-        let sx = crate::text::width(&slug[..slug.find("sers").unwrap()]) as u16;
-        assert_eq!((cur.x, cur.y), (sx + 15, y));
+        assert_eq!(buf[(1, y + 1)].bg, t.bg, "the band stays inside the frame");
+        // The validation line under the value.
+        assert!(
+            row(&buf, y + 2).starts_with(" \u{2502}\u{258c}                ! slug already exists")
+        );
+        assert_eq!(buf[(19, y + 2)].fg, t.unpaid);
+        // Unfocused rows: muted label, no band; placeholder dim, never
+        // italic.
+        assert!(row(&buf, y + 3).contains("         title  高分子薄膜 FTIR 二期"));
+        assert_eq!(buf[(14, y + 3)].fg, t.muted);
+        assert_eq!(buf[(30, y + 3)].bg, t.bg);
+        assert!(row(&buf, y + 4).contains("         price  e.g. 800"));
+        assert_eq!(buf[(19, y + 4)].fg, t.dim);
+        assert!(!buf[(19, y + 4)].modifier.contains(Modifier::ITALIC));
+        assert!(row(&buf, y + 5).contains("          type  \u{2039} cv_ml \u{203a}"));
+        // The multi-line field shows its lines in place.
+        assert!(row(&buf, y + 8).contains("  client words  please"));
+        assert!(row(&buf, y + 9).starts_with(" \u{2502}                 denoise"));
+        assert!(row(&buf, y + 10).contains("    from draft  [ ] no"));
+        // The footer: keys bold `key`, words `dim`; ctrl+e only on a
+        // multi-line field.
+        let footer = row(&buf, y + 11);
+        assert!(
+            footer.starts_with(" \u{2502} tab next \u{b7} ctrl+s submit \u{b7} esc cancel"),
+            "{footer}"
+        );
+        assert_eq!(buf[(3, y + 11)].fg, t.key);
+        assert!(buf[(3, y + 11)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buf[(7, y + 11)].fg, t.dim);
+        // The real cursor after the typed slug; no input box, the status
+        // line stays.
+        assert_eq!((cursor.x, cursor.y), (19 + 15, y + 1));
+        assert!(!all(&buf).contains(crate::dock::PLACEHOLDER));
+        assert!(row(&buf, 23).contains("\u{25b8}\u{25b8}"));
+        // Focus on the multi-line field: the cursor follows its text and
+        // the footer offers the editor.
+        let mut state = state;
+        state.form.as_mut().unwrap().focus_on(6);
+        let (buf, cursor) = draw_with_cursor(&state, 80, 24);
+        assert_eq!((cursor.x, cursor.y), (19 + 7, y + 9));
+        assert_eq!(buf[(2, y + 8)].symbol(), "\u{258c}");
+        assert_eq!(buf[(2, y + 9)].symbol(), "\u{258c}");
+        assert!(row(&buf, y + 11).contains("ctrl+e editor"));
+    }
+
+    #[test]
+    fn form_heights_with_a_4_line_field_never_push_the_dock_above_row_2() {
+        let mut form = new_order_form(true);
+        form.field_mut("price").unwrap().error = Some("invalid amount \"x\"".into());
+        form.set_text(6, "one\ntwo\nthree\nfour\nfive\nsix");
+        form.focus_on(6);
+        let busy = Busy {
+            text: "creating the project directory...".into(),
+            since: Instant::now(),
+        };
+        for (w, h) in [(60, 16), (80, 24), (120, 36), (200, 50)] {
+            for activity in [false, true] {
+                let state = UiState {
+                    form: Some(form.clone()),
+                    busy: activity.then(|| busy.clone()),
+                    result: activity.then(|| ResultLine::refused("invalid_input: x")),
+                    ..sample()
+                };
+                let (buf, cursor) = draw_with_cursor(&state, w, h);
+                let dock = shell(buf.area, &state).dock;
+                let at = format!("{w}x{h} activity {activity}");
+                assert!(dock.activity.y >= 2, "{at}");
+                assert!(row(&buf, 0).contains("gig"), "{at}");
+                assert!(row(&buf, 1).trim().is_empty(), "{at}");
+                assert_eq!(buf[(1, dock.middle.y)].symbol(), "\u{256d}", "{at}");
+                assert_eq!(
+                    buf[(1, dock.middle.bottom() - 1)].symbol(),
+                    "\u{2570}",
+                    "{at}"
+                );
+                assert!(row(&buf, h - 1).contains("\u{25b8}\u{25b8}"), "{at}");
+                // The focused multi-line field is on screen with the cursor
+                // in it, whatever gave way.
+                let text = all(&buf);
+                assert!(text.contains("client words"), "{at}\n{text}");
+                assert!(
+                    cursor.y > dock.middle.y && cursor.y < dock.middle.bottom() - 1,
+                    "{at}"
+                );
+                assert_eq!(buf[(2, cursor.y)].symbol(), "\u{258c}", "{at}");
+                if h >= 24 {
+                    // Room for all of it: four rows of the six lines.
+                    assert_eq!(dock.middle.height, 16, "{at}");
+                    assert!(text.contains("! slug already exists"), "{at}");
+                    assert!(text.contains("ctrl+s submit"), "{at}");
+                    let rows: Vec<String> = (dock.middle.y..dock.middle.bottom())
+                        .map(|y| row(&buf, y))
+                        .collect();
+                    let lines = ["three", "four", "five", "six"];
+                    for l in lines {
+                        assert!(
+                            rows.iter().any(|r| r.contains(&format!(" {l} "))),
+                            "{at}: {l}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// A terminal grid that, like tmux or xterm, clears the other half of a
@@ -2269,7 +2371,18 @@ mod tests {
             ..base.clone()
         });
         states.push(UiState {
-            popup: Some(new_order_popup(true)),
+            form: Some(new_order_form(true)),
+            ..base.clone()
+        });
+        let mut tall = new_order_form(true);
+        tall.set_text(6, &"客户原话很长的一段需求描述 ".repeat(20));
+        tall.focus_on(6);
+        states.push(UiState {
+            form: Some(tall),
+            ..base.clone()
+        });
+        states.push(UiState {
+            popup: Some(popup::Popup::message("new order a", vec!["x".repeat(200)])),
             ..base.clone()
         });
         states.push(UiState {
@@ -2292,7 +2405,7 @@ mod tests {
             crate::actions::paid_dialog(&r7, "2026-09-29"),
             crate::actions::start_dialog(&r7),
             crate::actions::cancel_dialog("tk-denoise", &"图".repeat(80), &"x".repeat(300)),
-            crate::actions::discard_dialog(new_order_form()),
+            crate::actions::discard_dialog(new_order_form(false)),
         ] {
             states.push(UiState {
                 dialog: Some(d),

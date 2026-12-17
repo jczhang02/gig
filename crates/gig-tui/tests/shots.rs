@@ -1,7 +1,8 @@
 // Snapshot artifact (TUI-SPEC section 10, TUI-DESIGN section 15): a fixture
 // database built through gig-core in a temporary gig home, drawn at 80x24
-// and 120x36 in gig-dark and gig-light for every view and dock state, and
-// written as SVG to target/tui-shots/<view>-<state>-<theme>-<W>x<H>.svg.
+// and 120x36 in gig-dark and gig-light for every view and dock state
+// (dialogs and docked forms included), and written as SVG to
+// target/tui-shots/<view>-<state>-<theme>-<W>x<H>.svg.
 // `rsvg-convert -z 1.5 in.svg -o out.png` turns them into the PNGs that go
 // into pull requests.
 
@@ -526,6 +527,79 @@ fn dialogs(ctx: &Ctx, base: &UiState) -> Vec<(&'static str, &'static str, UiStat
     out
 }
 
+// The docked forms, opened by their keys and typed into: the new order
+// form with a slug gig-core's snapshot already holds, a note of three
+// lines, and every other form as it opens.
+fn forms(ctx: &Ctx, base: &UiState) -> Vec<(&'static str, &'static str, UiState)> {
+    let queued = select(base, "kb-png-compress");
+    let bllc = select(base, "pump-full-hydraulics");
+    let paid = select(base, "ftir-polymer-analysis");
+    let mut new_error = vec![KeyCode::Char('N')];
+    new_error.extend(text("lake-sediment-paper-opt"));
+    new_error.push(KeyCode::Tab);
+    new_error.extend(text("底泥金属模型二期"));
+    let mut note = vec![KeyCode::Char('n')];
+    for (i, line) in [
+        "客户确认矢量图已收到, 下周一回复期刊意见",
+        "asked for the reviewer letter as a PDF",
+        "next: grill the revision scope",
+    ]
+    .iter()
+    .enumerate()
+    {
+        if i > 0 {
+            note.push(KeyCode::Enter);
+        }
+        note.extend(text(line));
+    }
+    let mut change = vec![KeyCode::Char('c')];
+    change.extend(text("分段水力参数改为按季节拟合"));
+    change.push(KeyCode::Enter);
+    change.extend(text("and export the fitted curves"));
+    let mut cancel = vec![KeyCode::Char('x')];
+    cancel.extend(text("客户改用自己的脚本"));
+    let mut artifact = vec![KeyCode::Char('U')];
+    artifact.extend(text("segment-report.pdf"));
+    let mut promote = base.clone();
+    promote.selected_draft = promote.data.open_drafts().next().map(|d| d.id);
+    let out = vec![
+        (
+            "orders",
+            "form-new-error",
+            drive(ctx, base.clone(), &new_error),
+        ),
+        ("orders", "form-note", drive(ctx, base.clone(), &note)),
+        ("orders", "form-paid", drive(ctx, base.clone(), &text("p2"))),
+        ("orders", "form-price", drive(ctx, base.clone(), &text("$"))),
+        ("orders", "form-change", drive(ctx, bllc.clone(), &change)),
+        ("orders", "form-score", drive(ctx, paid, &text("k"))),
+        ("orders", "form-cancel", drive(ctx, queued, &cancel)),
+        (
+            "orders",
+            "form-sent",
+            drive(ctx, bllc.clone(), &text("m11")),
+        ),
+        ("orders", "form-artifact", drive(ctx, bllc, &artifact)),
+        ("orders", "form-draft", drive(ctx, base.clone(), &text("D"))),
+        ("orders", "form-promote", drive(ctx, promote, &text("P"))),
+    ];
+    for (_, name, ui) in &out {
+        assert!(
+            ui.form.is_some(),
+            "{name}: no form, result {:?}, dialog {:?}",
+            ui.result,
+            ui.dialog
+        );
+    }
+    let error = out[0].2.form.as_ref().unwrap().field("slug").unwrap();
+    assert_eq!(error.error.as_deref(), Some("slug already exists"));
+    assert_eq!(
+        out[1].2.form.as_ref().unwrap().get("text").lines().count(),
+        3
+    );
+    out
+}
+
 // Every view and dock state.
 fn states(base: &UiState) -> Vec<(&'static str, &'static str, UiState)> {
     let mut out = Vec::new();
@@ -775,6 +849,7 @@ fn shots_of_every_view_and_dock_state() {
     let all: Vec<_> = states(&base)
         .into_iter()
         .chain(dialogs(&ctx, &base))
+        .chain(forms(&ctx, &base))
         .collect();
     let count = all.len();
     for (view, state_name, state) in all {

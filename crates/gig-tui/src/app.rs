@@ -5,10 +5,11 @@ use crate::commands::{self, Subject};
 use crate::data::{Entry, EntryKey, JobCache, OrderRow, Snapshot};
 use crate::dialog::{Dialog, Then};
 use crate::dock::{Busy, Focus, InputMode, Panel, ResultLine};
+use crate::form::Form;
 use crate::icons::Icons;
 use crate::mouse::{self, Click, Hits, Pane, Target};
 use crate::picker::{PickCmd, Picker};
-use crate::popup::{Form, Popup, Scroll};
+use crate::popup::{Popup, Scroll};
 use crate::settings::{self, Cmd, Settings};
 use crate::terminal::{self, Term};
 use crate::theme::{Appearance, ColorMode, Theme};
@@ -113,12 +114,16 @@ pub struct UiState {
     pub theme_auto: bool,
     pub mouse_on: bool,
     pub data: Snapshot,
-    /// Open action popup (form, message, upload progress). Takes every
-    /// key while open.
+    /// Open action popup (message, upload progress). Takes every key
+    /// while open.
     pub popup: Option<Popup>,
     // A numbered dialog docked in place of the input box; it takes every
     // key while open, and never shares the screen with a popup.
     pub dialog: Option<Dialog>,
+    // A form docked in place of the input box (TUI-DESIGN 13.4); it takes
+    // every key while open. A dialog that asks about it (discard) holds it
+    // until answered, so the two never show at once.
+    pub form: Option<Form>,
     pub menu_row: usize,
     /// Selected order id in the Orders and History lists. An id rather than a
     /// row index so the selection survives re-sorting on refresh; `None` or a
@@ -164,6 +169,7 @@ impl Default for UiState {
             data: Snapshot::default(),
             popup: None,
             dialog: None,
+            form: None,
             menu_row: 0,
             selected: None,
             selected_draft: None,
@@ -322,6 +328,7 @@ impl UiState {
 
     pub fn open_dialog(&mut self, d: Dialog) {
         self.popup = None;
+        self.form = None;
         self.focus = Focus::List;
         self.command.clear();
         self.dialog = Some(d);
@@ -341,7 +348,7 @@ impl UiState {
             }
             Then::Call(action) => Outcome::Act(Effect::Call(action)),
             Then::Form(form) => {
-                self.popup = Some(Popup::Form(form));
+                actions::open(self, form);
                 Outcome::None
             }
             Then::Upload(job) => Outcome::Act(Effect::Upload(job)),
@@ -465,21 +472,24 @@ impl UiState {
         }
     }
 
-    /// A bracketed paste: typed into the focused text field of a form or
-    /// into the input box, with newlines as spaces so it can never submit
-    /// anything. Dropped everywhere else, so pasted text cannot
-    /// run action keys.
+    /// A bracketed paste: typed into the focused text field of a form
+    /// (a multi-line field keeps the line breaks) or into the input box,
+    /// with newlines as spaces so it can never submit anything. Dropped
+    /// everywhere else, so pasted text cannot run action keys.
     pub fn handle_paste(&mut self, text: &str) {
+        if self.dialog.is_some() {
+            return;
+        }
+        if let Some(form) = &mut self.form {
+            form.paste(text);
+            return;
+        }
         let clean: String = text
             .trim_end_matches(['\r', '\n'])
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect();
-        if self.dialog.is_some() {
-            return;
-        }
         match &mut self.popup {
-            Some(Popup::Form(form)) => form.paste(&clean),
             Some(_) => {}
             None if self.picker.is_some() => {}
             None => match self.focus {
@@ -498,8 +508,9 @@ impl UiState {
         }
     }
 
-    /// Route one key press. Precedence: dialog, action popup, theme picker,
-    /// docked panel, input box, Settings, then the list's keys.
+    /// Route one key press. Precedence: dialog, docked form, action popup,
+    /// theme picker, docked panel, input box, Settings, then the list's
+    /// keys.
     pub fn handle_key(&mut self, key: KeyEvent) -> Outcome {
         if key.kind != KeyEventKind::Press {
             return Outcome::None;
@@ -516,6 +527,9 @@ impl UiState {
                 Some(i) => self.choose(i),
                 None => Outcome::None,
             };
+        }
+        if self.form.is_some() {
+            return Outcome::Act(actions::form_key(self, key));
         }
         if self.popup.is_some() {
             return Outcome::Act(actions::popup_key(self, key));
@@ -809,8 +823,10 @@ impl UiState {
                 // as Enter does without running a half-typed command. A
                 // dialog, a popup or the picker takes the key first and
                 // keeps the box.
-                let to_input =
-                    self.dialog.is_none() && self.popup.is_none() && self.picker.is_none();
+                let to_input = self.dialog.is_none()
+                    && self.form.is_none()
+                    && self.popup.is_none()
+                    && self.picker.is_none();
                 if to_input && matches!(self.focus, Focus::Input(_)) {
                     if self.focus == Focus::Input(InputMode::Command) {
                         self.command.clear();
@@ -882,26 +898,24 @@ impl UiState {
                 }
             }
             Target::Field(i) => {
-                let focused = match &self.popup {
-                    Some(Popup::Form(f)) => f.focus == i,
-                    _ => return Outcome::None,
+                let Some(form) = &self.form else {
+                    return Outcome::None;
                 };
-                if !focused {
+                if form.focus != i {
                     actions::focus_field(self, i);
                     return Outcome::None;
                 }
                 // A click on the focused field works it: a toggle flips, a
-                // select moves on, an $EDITOR field opens the editor.
-                let code = match &self.popup {
-                    Some(Popup::Form(f)) => match f.fields.get(i).map(|f| &f.kind) {
-                        Some(crate::popup::FieldKind::Toggle(_))
-                        | Some(crate::popup::FieldKind::Select { .. }) => KeyCode::Char(' '),
-                        Some(crate::popup::FieldKind::Editor(_)) => KeyCode::Enter,
-                        _ => return Outcome::None,
-                    },
-                    _ => return Outcome::None,
-                };
-                return self.press(code);
+                // select moves on. A text field keeps its cursor.
+                let works = form.fields.get(i).is_some_and(|f| {
+                    matches!(
+                        f.kind,
+                        crate::form::FieldKind::Toggle(_) | crate::form::FieldKind::Select { .. }
+                    )
+                });
+                if works {
+                    return self.press(KeyCode::Char(' '));
+                }
             }
             // The first click already chose; the second must not choose
             // in whatever dialog the first one opened.
@@ -1495,17 +1509,11 @@ impl App {
                 // A failed editor (`:cq`) leaves the field as it was and
                 // keeps the half-filled form; an editor that cannot be
                 // started is reported in the activity line, the form stays.
+                // The terminal may have switched to light or dark meanwhile:
+                // `suspend` asks it again.
                 match self.suspend(term, || crate::editor::edit_text(&initial))? {
-                    Ok(text) => actions::set_edited_field(&mut self.ui, index, text),
+                    Ok(text) => actions::set_edited_field(&mut self.ui, index, &text),
                     Err(e) if crate::editor::is_exit_failure(&e) => {}
-                    Err(e) => self.editor_failed(e),
-                }
-            }
-            Effect::EditNote { slug } => {
-                match self.suspend(term, || crate::editor::edit_text(""))? {
-                    // An empty note means "changed my mind".
-                    Ok(text) if text.trim().is_empty() => {}
-                    Ok(text) => self.call(&Action::Note { slug, text }, term)?,
                     Err(e) => self.editor_failed(e),
                 }
             }
@@ -1881,9 +1889,9 @@ mod tests {
         // Enter runs the highlighted one, not only an exact name.
         assert_eq!(s.command, "/pric");
         assert_eq!(press(&mut s, KeyCode::Enter), Outcome::None);
-        match &s.popup {
-            Some(crate::popup::Popup::Form(f)) => assert_eq!(f.title, "price o7"),
-            other => panic!("the price form, got {other:?}"),
+        match &s.form {
+            Some(f) => assert_eq!(f.title, "Change the price \u{b7} o7"),
+            None => panic!("the price form, got {:?}", s.popup),
         }
     }
 
@@ -1951,11 +1959,11 @@ mod tests {
         assert_eq!(press(&mut s, KeyCode::Char('p')), Outcome::None);
         assert_eq!(s.result.take().unwrap().text, "/paid needs an order");
         assert_eq!(press(&mut s, KeyCode::Char('P')), Outcome::None);
-        match &s.popup {
-            Some(crate::popup::Popup::Form(f)) => assert_eq!(f.get("slug"), "dr-a"),
-            other => panic!("new order form expected, got {other:?}"),
+        match &s.form {
+            Some(f) => assert_eq!(f.get("slug"), "dr-a"),
+            None => panic!("new order form expected, got {:?}", s.popup),
         }
-        s.popup = None;
+        s.form = None;
         press(&mut s, KeyCode::Down);
         press(&mut s, KeyCode::Down);
         assert_eq!(
@@ -1974,16 +1982,14 @@ mod tests {
             s.result.take().unwrap().text,
             "/promote needs a quote draft"
         );
-        assert_eq!(s.popup, None);
+        assert_eq!(s.form, None);
         assert_eq!(press(&mut s, KeyCode::Char('D')), Outcome::None);
-        match &s.popup {
-            Some(crate::popup::Popup::Form(f)) => {
-                assert!(f.title.starts_with("new draft"), "{}", f.title)
-            }
-            other => panic!("new draft form expected, got {other:?}"),
+        match &s.form {
+            Some(f) => assert_eq!(f.title, "New quote draft"),
+            None => panic!("new draft form expected, got {:?}", s.popup),
         }
         // The filter narrows drafts by slug and title too.
-        s.popup = None;
+        s.form = None;
         s.filters[0] = "dr-b".into();
         let keys: Vec<EntryKey> = s.entries().iter().map(Entry::key).collect();
         assert_eq!(keys, [EntryKey::Draft(22)]);
@@ -2025,7 +2031,7 @@ mod tests {
             let alt = KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
             assert!(matches!(s.handle_key(alt), Outcome::Unhandled(_)));
         }
-        assert_eq!(s.popup, None);
+        assert_eq!(s.form, None);
         // `a` toggled archived orders in; History holds them now.
         assert!(matches!(
             press(&mut s, KeyCode::Char('a')),
@@ -2034,7 +2040,7 @@ mod tests {
         // Shift stays allowed: `N` opens the new order form.
         let shift_n = KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT);
         assert_eq!(s.handle_key(shift_n), Outcome::None);
-        assert!(s.popup.is_some());
+        assert!(s.form.is_some());
     }
 
     #[test]
@@ -2170,13 +2176,57 @@ mod tests {
         // 2 opens the paid form; 3 or Esc closes.
         press(&mut s, KeyCode::Char('2'));
         assert_eq!(s.dialog, None);
-        assert!(matches!(s.popup, Some(crate::popup::Popup::Form(_))));
-        s.popup = None;
+        assert!(s.form.is_some());
+        s.form = None;
         press(&mut s, KeyCode::Char('p'));
         assert_eq!(press(&mut s, KeyCode::Esc), Outcome::None);
-        assert_eq!((&s.dialog, &s.popup), (&None, &None));
+        assert_eq!((&s.dialog, &s.form), (&None, &None));
         // Ctrl+C still quits.
         press(&mut s, KeyCode::Char('p'));
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(s.handle_key(ctrl_c), Outcome::Quit);
+    }
+
+    #[test]
+    fn a_docked_form_takes_every_key_until_it_is_closed() {
+        let mut s = with_orders();
+        s.selected = Some(7);
+        press(&mut s, KeyCode::Char('n'));
+        let form = |s: &UiState| s.form.clone().expect("the note form");
+        assert_eq!(form(&s).title, "Add a note \u{b7} o7");
+        // Command keys, digits and the slash are text in the field.
+        typed(&mut s, "q1/ p");
+        assert_eq!((s.view, s.focus), (View::Orders, Focus::List));
+        assert_eq!(form(&s).get("text"), "q1/ p");
+        // Enter breaks the line in a multi-line field; a paste keeps its
+        // line breaks there.
+        press(&mut s, KeyCode::Enter);
+        s.handle_paste("second\nthird");
+        assert_eq!(form(&s).get("text"), "q1/ p\nsecond\nthird");
+        // Ctrl+E asks the app for $EDITOR on that field.
+        let ctrl_e = KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL);
+        assert_eq!(s.handle_key(ctrl_e), Outcome::Act(Effect::EditField(0)));
+        crate::actions::set_edited_field(&mut s, 0, "edited");
+        assert_eq!(form(&s).get("text"), "edited");
+        // Ctrl+S submits the note through gig-core's call.
+        let ctrl_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        assert_eq!(
+            s.handle_key(ctrl_s),
+            Outcome::Act(Effect::Call(Action::Note {
+                slug: "o7".into(),
+                text: "edited".into(),
+            }))
+        );
+        assert_eq!(s.form, None);
+        assert!(s.last_form.is_some(), "kept until the call succeeds");
+        // A changed form asks before Esc drops it; Ctrl+C still quits.
+        press(&mut s, KeyCode::Char('n'));
+        typed(&mut s, "x");
+        press(&mut s, KeyCode::Esc);
+        assert_eq!(s.dialog.as_ref().unwrap().title, "Discard changes");
+        assert_eq!(s.form, None, "the dialog holds the form");
+        press(&mut s, KeyCode::Char('2'));
+        assert_eq!(form(&s).get("text"), "x");
         let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert_eq!(s.handle_key(ctrl_c), Outcome::Quit);
     }

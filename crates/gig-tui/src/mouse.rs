@@ -157,9 +157,18 @@ impl Map {
     }
 }
 
-/// The key a hint names: `Enter`, `Esc`, `Tab`, `Space` (any case), or
-/// one character. Compound hints (`1-3`, `+ -`, `↑↓`) are not buttons.
+/// The key a hint names: `Enter`, `Esc`, `Tab`, `Space` (any case), a
+/// `ctrl+` chord, or one character. Compound hints (`1-3`, `+ -`, `↑↓`)
+/// are not buttons.
 pub fn key_of(hint: &str) -> Option<KeyEvent> {
+    if let Some(c) = hint.strip_prefix("ctrl+") {
+        let mut chars = c.chars();
+        let c = chars.next()?;
+        if chars.next().is_some() {
+            return None;
+        }
+        return Some(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    }
     let code = match hint {
         "Enter" | "enter" => KeyCode::Enter,
         "Esc" | "esc" => KeyCode::Esc,
@@ -349,7 +358,11 @@ mod tests {
         assert_eq!(key_of("Space").unwrap().code, KeyCode::Char(' '));
         assert_eq!(key_of("N").unwrap().modifiers, KeyModifiers::SHIFT);
         assert_eq!(key_of("$").unwrap().code, KeyCode::Char('$'));
-        for compound in ["1-3", "+ -", "\u{2191}\u{2193}", ""] {
+        assert_eq!(
+            key_of("ctrl+s"),
+            Some(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+        );
+        for compound in ["1-3", "+ -", "\u{2191}\u{2193}", "", "ctrl+", "ctrl+xy"] {
             assert_eq!(key_of(compound), None, "{compound}");
         }
     }
@@ -676,34 +689,48 @@ mod events {
         let t0 = Instant::now();
         let mut s = state();
         s.handle_key(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT));
-        let focus = |s: &UiState| match &s.popup {
-            Some(Popup::Form(f)) => (f.focus, f.fields[f.focus].label.clone()),
-            _ => panic!("no form"),
+        let form = |s: &UiState| s.form.clone().expect("the docked form");
+        let focus = |s: &UiState| {
+            let f = form(s);
+            f.fields[f.focus].label.clone()
         };
-        assert_eq!(focus(&s).1, "slug");
-        // Labels inside the popup (the list header also says `title`).
-        let top = find(&draw(&s, 120, 36), "new order").1;
+        assert_eq!(focus(&s), "slug");
+        // Labels inside the dock (the list header also says `title`).
+        let top = find(&draw(&s, 120, 36), "New order").1;
         click_on(&mut s, 120, 36, "title", top, t0);
-        assert_eq!(focus(&s).1, "title");
+        assert_eq!(focus(&s), "title");
         // A toggle flips on the second click (the first focuses it).
-        let on = |s: &UiState| match &s.popup {
-            Some(Popup::Form(f)) => f.field("from draft").unwrap().is_on(),
-            _ => panic!("no form"),
-        };
+        let on = |s: &UiState| form(s).field("from draft").unwrap().is_on();
         let before = on(&s);
         click_on(&mut s, 120, 36, "from draft", top, t0);
-        assert_eq!(focus(&s).1, "from draft");
+        assert_eq!(focus(&s), "from draft");
         assert_eq!(on(&s), before);
         click_on(&mut s, 120, 36, "from draft", top, t0 + MS(2000));
         assert_eq!(on(&s), !before);
-        // An $EDITOR field opens the editor on the second click.
+        // A multi-line field takes the focus; a second click leaves it be.
         click_on(&mut s, 120, 36, "client words", top, t0);
-        let i = focus(&s).0;
-        let out = click_on(&mut s, 120, 36, "client words", top, t0 + MS(2000));
+        let i = form(&s).focus;
+        assert_eq!(focus(&s), "client words");
+        let again = click_on(&mut s, 120, 36, "client words", top, t0 + MS(2000));
+        assert_eq!(again, Outcome::None);
+        // The footer's keys are buttons: `ctrl+e editor` asks for $EDITOR,
+        // `esc cancel` asks before dropping the flipped toggle.
+        let out = click_on(&mut s, 120, 36, "ctrl+e", top, t0 + MS(4000));
         assert_eq!(out, Outcome::Act(Effect::EditField(i)));
-        // `Esc cancel` in the popup footer discards the form.
-        click_on(&mut s, 120, 36, "Esc cancel", 2, t0);
-        assert_eq!(s.popup, None);
+        click_on(&mut s, 120, 36, "esc cancel", top, t0 + MS(6000));
+        assert_eq!(s.form, None);
+        assert_eq!(
+            s.dialog.as_ref().map(|d| d.title.as_str()),
+            Some("Discard changes")
+        );
+        // Outside the dock is Esc, the dialog's last option: Keep editing.
+        click_xy(&mut s, 120, 36, 10, 3, t0 + MS(8000));
+        assert_eq!(focus(&s), "client words");
+        // And on a form, Esc again: the dialog, then Discard.
+        click_xy(&mut s, 120, 36, 10, 3, t0 + MS(10000));
+        assert!(s.dialog.is_some());
+        s.handle_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
+        assert_eq!((&s.form, &s.dialog), (&None, &None));
     }
 
     #[test]

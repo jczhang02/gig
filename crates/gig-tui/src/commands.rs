@@ -153,7 +153,7 @@ fn open_dialog(ui: &mut UiState, d: Option<crate::dialog::Dialog>) -> Outcome {
     Outcome::None
 }
 
-fn open_form(ui: &mut UiState, f: Option<crate::popup::Form>) -> Outcome {
+fn open_form(ui: &mut UiState, f: Option<crate::form::Form>) -> Outcome {
     if let Some(f) = f {
         actions::open(ui, f);
     }
@@ -232,9 +232,9 @@ pub const ALL: &[Command] = &[
         hint: "note",
         describe: |s| format!("Add a note to {}", s.slug()),
         applies: any_order,
-        run: |ui| match slug_of(ui) {
-            Some(slug) => Outcome::Act(Effect::EditNote { slug }),
-            None => Outcome::None,
+        run: |ui| {
+            let f = order_row(ui).map(actions::note_form);
+            open_form(ui, f)
         },
     },
     Command {

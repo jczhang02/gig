@@ -10,6 +10,7 @@ pub mod data;
 pub mod dialog;
 pub mod dock;
 pub mod editor;
+pub mod form;
 pub mod fuzzy;
 pub mod help;
 pub mod icons;

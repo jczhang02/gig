@@ -80,7 +80,8 @@ Every glyph below is in JetBrainsMono Nerd Font Mono (checked with `fc-list :cha
 | group dot, result bullet, Recent bullet | `●` | U+25CF | status hue; Recent `dim` |
 | tree branch (Claude Code's `⎿`) | `└` | U+2514 | `dim` |
 | view indicator on the status line (Claude Code's `⏵⏵`) | `▸▸` | U+25B8 | `accent` |
-| tile and Detail focus bar | `▌` | U+258C | `accent` |
+| tile, Detail and form focus bar | `▌` | U+258C | `accent` |
+| select field arrows | `‹` `›` | U+2039, U+203A | `muted` |
 | spinner | `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` | U+280B.. | `accent`, 10 frames per second |
 | frames | `╭╮╰╯─│` | | `border`, or `accent` when focused |
 | chart | `▁▂▃▄▅▆▇█`, `─`, `┈` | | `bar`, `bar_now`, `border`, `dim` |
@@ -209,6 +210,16 @@ Replaces the input box. Rounded frame in `accent` (`unpaid` for `/cancel`), fill
 ### 13.4 Form
 
 Replaces the input box. Rounded frame in `border` with the form title in the top edge (bold `text`), fill `bg`. One row per field: label right-aligned in 14 cells (`muted`), 2 cells, value (`text`). Focused field: `sel` band across the inner width, label `text`, `▌` `accent` at the left inner edge, the real cursor in the value. Placeholders `dim`. Select `‹ cv_ml ›`, toggle `[x] yes` / `[ ] no`. A multi-line field shows up to 4 lines in place (ratatui-textarea) and grows the form; `Ctrl+E` opens `$EDITOR`. Validation under the field from the value column: `! slug already exists` in `unpaid`. Footer row: `tab next · ctrl+s submit · ctrl+e editor · esc cancel`, keys `key`, words `dim`.
+
+Cases decided in issue 05:
+
+- Columns: the label column starts at column 3 (the dock's text column), so values start at column 19; the value keeps 1 cell clear of the frame's right edge. A long single-line value scrolls to keep the cursor in view while focused and is cut with `…` otherwise; a multi-line value wraps at word or CJK-glyph boundaries.
+- The title names the target after `·`, in sentence case like a dialog title: `Record payment · lake-sediment-paper-opt`, `Add a note · …`, `New order`, `Promote quote draft · pcb-defect-yolo`.
+- The focus band covers every row of the field, its validation row included, and the `▌` marks each of them. A locked field (the slug and `from draft` when promoting) draws its value in `muted` and takes no focus.
+- Placeholders show whenever the field is empty, focused or not; the cursor then sits on their first cell.
+- `ctrl+e editor` is in the footer only while a multi-line field has the focus: elsewhere `Ctrl+E` is the line editor's end-of-line. The footer keys are buttons, as hints are.
+- When the dock lacks rows, multi-line fields give way first (the unfocused ones, then the focused one, down to 1 row each), then the fields around the focused one scroll out, counted as `↑ 2 more` and `↓ 3 more` (`muted`) right-aligned in the frame's top and bottom edges, then the footer. The focused field always stays.
+- There is no text selection (it would need a highlight, and reverse video is banned): `Shift` with the cursor keys moves as without it. `Ctrl+U` deletes to the start of the line, as in the input box.
 
 ### 13.5 Shortcuts panel and theme picker
 
