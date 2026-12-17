@@ -463,12 +463,16 @@ pub(crate) fn awaiting_line(cx: &RenderCx, width: usize) -> Line<'static> {
 fn outstanding(frame: &mut Frame, area: Rect, cx: &RenderCx) {
     let t = cx.theme;
     let m = &cx.state.data.money;
-    let area = if m.awaiting_orders > 0 && area.height >= 5 {
+    // A blank row sets the line apart from the table when there is room;
+    // at 4 rows it sits directly under the table's heading, header and
+    // selected row. Below that the table keeps its rows.
+    let area = if m.awaiting_orders > 0 && area.height >= 4 {
         let line = awaiting_line(cx, usize::from(area.width));
         let foot = Rect::new(area.x, area.bottom() - 1, area.width, 1);
         frame.render_widget(Paragraph::new(line), foot);
+        let used = if area.height >= 5 { 2 } else { 1 };
         Rect {
-            height: area.height - 2,
+            height: area.height - used,
             ..area
         }
     } else {

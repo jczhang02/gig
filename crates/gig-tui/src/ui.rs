@@ -2148,6 +2148,26 @@ mod tests {
     }
 
     #[test]
+    fn money_keeps_the_awaiting_line_where_one_row_can_be_found() {
+        for (w, h) in [(60, 16), (80, 24), (120, 36)] {
+            let mut state = money_state();
+            state.data.money.awaiting_orders = 2;
+            state.data.money.awaiting.gross = 150_000;
+            state.data.money.awaiting.take_home = 90_000;
+            let buf = render(w, h, &state, true);
+            let text = all(&buf);
+            assert!(
+                text.contains("awaiting platform payout"),
+                "{w}x{h}: awaiting line\n{text}"
+            );
+            assert!(
+                text.contains("\u{276f} o7"),
+                "{w}x{h}: selected row\n{text}"
+            );
+        }
+    }
+
+    #[test]
     fn money_matches_mockup_17_3() {
         let state = money_state();
         let buf = render(120, 36, &state, true);
