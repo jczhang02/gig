@@ -1,6 +1,6 @@
-//! View models read from gig-core in one pass on every refresh (spec
-//! section 4). Everything that depends on the date takes `today` so tests are
-//! deterministic; `Snapshot::load` is the only place that reads the clock.
+// One pass over gig-core per refresh (TUI-SPEC section 6). Everything that
+// depends on the date takes `today` so tests are deterministic;
+// `Snapshot::load` is the only place that reads the clock.
 
 pub mod job_md;
 pub mod money;
@@ -21,63 +21,58 @@ use std::time::SystemTime;
 pub use job_md::JobMd;
 pub use money::Money;
 
-/// Everything the views draw.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
-    /// `YYYY-MM-DD` the snapshot was computed for.
     pub today: String,
     // Instants are shown on the user's calendar, and `today` is that day.
     pub zone: Zone,
-    /// All orders, archived and cancelled included, in database order
-    /// (newest id first). Use `active_orders` / `history` for the views.
+    // Archived and cancelled included, in database order; the views read
+    // `active_orders` and `history`, which sort.
     pub orders: Vec<OrderRow>,
-    /// All drafts, newest first. Use `open_drafts` for the Quote drafts
-    /// group of the Orders list.
+    // Promoted and dropped drafts too; the Quote drafts group reads
+    // `open_drafts`.
     pub drafts: Vec<Draft>,
     // By draft id. Read at load so drawing never touches the disk.
     pub last_notes_line: BTreeMap<i64, String>,
     // NOTES.md of each open draft, whole, for its Detail; by draft id.
     pub draft_notes: BTreeMap<i64, String>,
     pub money: Money,
-    /// The code the totals are labelled with: the currency most orders are
-    /// in, else `[general] default_currency` (no orders yet); empty means
-    /// CNY. Changing the default relabels nothing already recorded.
+    // Empty means CNY. Taken from the orders before the config default, so
+    // changing the default relabels nothing already recorded.
     pub currency: String,
 }
 
-/// One order with everything its row and detail need.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OrderRow {
     pub order: Order,
     pub next_action: String,
     pub group: Group,
-    /// Calendar days since the order entered its current status.
     pub days_in_status: Option<i64>,
     pub packages: Vec<Package>,
     pub artifacts: Vec<Artifact>,
     pub requirement_changes: Vec<RequirementChange>,
-    /// Parsed from `orders.notes`, oldest first.
     pub notes: Vec<Note>,
     pub scorecard: Option<Scorecard>,
     pub events: Vec<Event>,
     pub job: JobMd,
 }
 
-/// Groups of the Orders list, in display order (TUI-SPEC 3.1).
+// The variant order is the display order of TUI-SPEC 3.1: `Ord` sorts the
+// list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Group {
-    /// Delivered, not paid.
     Unpaid,
-    /// Paid. Includes orders whose warranty has ended and wait for archiving
-    /// (next action "archive"): they sit with the warranty group, after
-    /// unpaid and before work in progress.
+    // Also paid orders whose warranty has ended and wait for archiving (next
+    // action "archive"): TUI-SPEC 3.1 keeps them here, after unpaid and before
+    // work in progress.
     Warranty,
     InProgress,
     Queued,
     // No order is in it: a group of its own so quote drafts take a heading
     // and a place in the order of groups like the orders above them.
     Drafts,
-    /// Archived and cancelled; History only.
+    // History only: TUI-SPEC 3.1 keeps archived and cancelled orders out of
+    // Orders.
     Closed,
 }
 
@@ -155,24 +150,23 @@ impl<'a> Entry<'a> {
     }
 }
 
-/// One line of `orders.notes`, written by gig as `[<instant>] <text>`.
+// gig writes each line of `orders.notes` as `[<instant>] <text>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note {
-    /// The stamp between the brackets; empty for text gig did not stamp.
+    // Empty for text gig did not stamp.
     pub at: String,
     pub text: String,
 }
 
-/// Parsed JOB.md files kept between refreshes, keyed by path and checked
-/// by modification time, so a refresh re-reads only files that changed
-/// (most orders, archived ones above all, never change).
+// Keyed by path and checked by modification time, so a refresh re-reads
+// only files that changed (most orders, archived ones above all, never
+// change).
 #[derive(Debug, Default)]
 pub struct JobCache {
     entries: HashMap<PathBuf, (Option<SystemTime>, JobMd)>,
 }
 
 impl JobCache {
-    /// The parsed file, re-read only when its mtime differs from last time.
     pub fn get(&mut self, path: &Path) -> JobMd {
         let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
         if let Some((seen, job)) = self.entries.get(path) {
@@ -186,7 +180,6 @@ impl JobCache {
         job
     }
 
-    /// Drop entries for paths no order uses any more.
     fn retain(&mut self, used: &HashSet<PathBuf>) {
         self.entries.retain(|p, _| used.contains(p));
     }
@@ -214,12 +207,10 @@ impl Snapshot {
         Self::load_cached(ctx, &zone, &today, cache)
     }
 
-    /// Read everything, computing day counts and money against `today`.
     pub fn load_at(ctx: &Ctx, zone: &Zone, today: &str) -> Result<Self> {
         Self::load_cached(ctx, zone, today, &mut JobCache::default())
     }
 
-    /// `load_at` reusing JOB.md parses from earlier refreshes.
     pub fn load_cached(ctx: &Ctx, zone: &Zone, today: &str, cache: &mut JobCache) -> Result<Self> {
         let conn = &ctx.conn;
         let mut rows = Vec::new();
@@ -279,8 +270,7 @@ impl Snapshot {
         })
     }
 
-    /// Active orders (archived and cancelled ones are History's), sorted as
-    /// TUI-SPEC 3.1.
+    // Sorted as TUI-SPEC 3.1; archived and cancelled orders are History's.
     pub fn active_orders(&self) -> Vec<&OrderRow> {
         let mut v: Vec<&OrderRow> = self
             .orders
@@ -307,7 +297,6 @@ impl Snapshot {
             .collect()
     }
 
-    /// The History view: every order, newest first.
     pub fn history(&self) -> Vec<&OrderRow> {
         let mut v: Vec<&OrderRow> = self.orders.iter().collect();
         v.sort_by(|a, b| {
@@ -323,7 +312,6 @@ impl Snapshot {
         self.drafts.iter().filter(|d| d.status == DraftStatus::Open)
     }
 
-    /// The default currency code for labels.
     pub fn currency(&self) -> &str {
         if self.currency.is_empty() {
             "CNY"
@@ -337,8 +325,8 @@ impl Snapshot {
     }
 }
 
-/// The currency most `orders` are recorded in (ties go to the default, then
-/// to the alphabetically first); `default` when there are none.
+// Ties go to the default, then to the alphabetically first, so the label
+// does not flip between refreshes.
 pub fn label_currency(orders: &[Order], default: &str) -> String {
     let mut counts: std::collections::BTreeMap<&str, usize> = Default::default();
     for o in orders.iter().filter(|o| !o.currency.is_empty()) {
@@ -355,9 +343,8 @@ pub fn label_currency(orders: &[Order], default: &str) -> String {
         .unwrap_or_else(|| default.to_string())
 }
 
-/// TUI-SPEC 3.1: unpaid, in warranty, in progress, queued (then closed);
-/// within a group by days in status descending. Unknown days sort last in their group
-/// and ties fall back to the newer id, so rows do not jump between refreshes.
+// TUI-SPEC 3.1. Unknown days sort last in their group and ties fall back
+// to the newer id, so rows do not jump between refreshes.
 pub fn sort_orders(rows: &mut [&OrderRow]) {
     rows.sort_by(|a, b| compare_rows(a, b));
 }
@@ -376,8 +363,8 @@ fn compare_rows(a: &OrderRow, b: &OrderRow) -> Ordering {
         .then(b.order.id.cmp(&a.order.id))
 }
 
-/// `<root>/.gig/JOB.md`, where root is the archive path for archived orders
-/// (as `gig show` does) and the dev path otherwise.
+// Archived orders read it from the archive path, as `gig show` does:
+// archiving moved the project there.
 pub fn job_md_path(order: &Order) -> Option<PathBuf> {
     let root = order
         .archive_path
@@ -387,8 +374,8 @@ pub fn job_md_path(order: &Order) -> Option<PathBuf> {
     Some(Path::new(root).join(".gig").join("JOB.md"))
 }
 
-/// The file `e` opens: `<dev_path>/.gig/JOB.md` (spec 2.1), only when it
-/// exists, so the editor never creates a file the TUI should not write.
+// TUI-SPEC section 5 `/edit`. Only an existing file, so the editor never
+// creates a file the TUI should not write.
 pub fn job_md_edit_path(order: &Order) -> std::result::Result<PathBuf, String> {
     let dev = order
         .dev_path
@@ -631,7 +618,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The sort-test snapshot, for view and key tests elsewhere in the crate.
+    // Shared with view and key tests elsewhere in the crate.
     pub(crate) fn sample_snapshot(today: &str) -> Snapshot {
         snapshot(today)
     }

@@ -1,9 +1,7 @@
-//! The theme picker (TUI-SPEC section 7, TUI-DESIGN 13.5), opened by `T`
-//! and by the theme rows of Settings and docked in place of the input box:
-//! `auto` first when the key takes it, then built-ins, user files, and the
-//! files that failed to load. Moving the cursor previews the theme on the
-//! whole screen (`ui::draw` draws with `preview()`); Enter writes it to the
-//! picker's config key, Esc restores the one in use.
+// TUI-SPEC section 7, TUI-DESIGN 13.5. Moving the cursor previews the theme
+// on the whole screen (`ui::draw` draws with `preview()`); Enter writes it
+// to the picker's config key, and Esc restores the one in use, since
+// nothing was written.
 
 use crate::dock::TEXT_X;
 use crate::mouse::{Pane, Target};
@@ -21,15 +19,14 @@ use ratatui::widgets::{Block, BorderType, Paragraph};
 use ratatui::Frame;
 use std::cell::Cell;
 
-/// One line of the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub name: String,
-    /// The theme as this terminal draws it; `None` for a broken file.
+    // Mapped to the terminal's colour mode, so the swatches show what the
+    // preview draws.
     pub theme: Option<Theme>,
-    /// A built-in (not shadowed by a file): `c` can copy it.
+    // False for a file that shadows a built-in: `c` copies built-ins only.
     pub builtin: bool,
-    /// Why the file did not load.
     pub error: Option<String>,
     // The row that writes `auto`. Its `theme` and `builtin` describe the
     // theme auto shows now, so its preview and `c` act on what the screen
@@ -41,35 +38,29 @@ pub struct Row {
 pub struct Picker {
     pub rows: Vec<Row>,
     pub cursor: usize,
-    /// The theme the picker's key held when it opened; marked `current`.
     pub current: String,
     pub key: &'static str,
-    /// The colours in use, kept when their file is gone from the catalogue
-    /// (deleted while the dashboard runs): listed first (after `auto`) as
-    /// `current`, so opening the picker previews nothing else.
+    // Kept when the theme's file is gone from the catalogue (deleted while the
+    // dashboard runs): listed first (after `auto`) as `current`, so opening the
+    // picker previews nothing else.
     pub in_use: Option<Theme>,
-    /// First drawn row, kept between frames.
+    // Kept between frames so the list does not jump.
     pub offset: Cell<usize>,
 }
 
-/// What a key in the picker asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickCmd {
     None,
-    /// Esc: close, the theme in use stays.
     Close,
-    /// Enter: write the name to the picker's key.
     Keep(String),
-    /// `c` on a built-in: copy it to a file and open it in `$EDITOR`.
     Copy(String),
-    /// `c` on something that is not a built-in.
     NotBuiltin(String),
 }
 
 impl Picker {
-    /// Rows from `catalog` drawn in `mode`, the cursor on `current`;
-    /// Enter writes `key`. With `auto` (the theme `auto` shows now, for a
-    /// key that takes `auto`) the list starts with a row that writes `auto`.
+    // `auto` is the theme `auto` shows now, given only for a key that takes
+    // `auto` (TUI-SPEC section 7); the list then starts with a row that writes
+    // `auto`.
     pub fn new(
         catalog: &Catalog,
         current: &str,
@@ -120,9 +111,9 @@ impl Picker {
         }
     }
 
-    /// `theme` is what the screen is drawn with. When the catalogue no
-    /// longer lists it (its file was deleted), it gets a row of its own at
-    /// the top (after `auto`), with the cursor on it.
+    // A theme whose file was deleted gets a row of its own at the top (after
+    // `auto`), with the cursor on it, so opening the picker changes nothing on
+    // screen.
     pub fn with_in_use(mut self, theme: &Theme) -> Self {
         let listed = self
             .rows
@@ -147,8 +138,6 @@ impl Picker {
         self
     }
 
-    /// The same picker over a reloaded catalog, the cursor on `name` when it
-    /// is still there; `auto` as for `new`.
     pub fn rebuilt(
         &self,
         catalog: &Catalog,
@@ -171,17 +160,15 @@ impl Picker {
         p
     }
 
-    /// Name under the cursor.
     pub fn highlighted(&self) -> Option<&str> {
         self.rows.get(self.cursor).map(|r| r.name.as_str())
     }
 
-    /// The theme to draw the screen with while the picker is open.
     pub fn preview(&self) -> Option<&Theme> {
         self.rows.get(self.cursor).and_then(|r| r.theme.as_ref())
     }
 
-    /// Selectable rows (broken files are listed, not chosen).
+    // Broken files are listed so their errors show, never chosen.
     fn movable(&self) -> Vec<usize> {
         (0..self.rows.len())
             .filter(|&i| self.rows[i].theme.is_some())

@@ -1,7 +1,6 @@
-//! Theme slots, the eight built-in palettes, the chip colours derived from
-//! them and the contrast rules of docs/v2/TUI-DESIGN.md sections 2 and 14;
-//! the terminal background query behind `theme = "auto"` (TUI-SPEC section
-//! 7). User theme files live in `themes.rs`.
+// docs/v2/TUI-DESIGN.md sections 2 and 14 define the slots, palettes, chips
+// and contrast rules here, and TUI-SPEC section 7 the background query
+// behind `theme = "auto"`; change them together.
 
 use gig_core::models::OrderStatus;
 use ratatui::style::{Color, Modifier, Style};
@@ -10,43 +9,29 @@ use std::fs::File;
 use std::io::Write;
 use std::time::Duration;
 
-/// A delivered order unpaid this many days is overdue (TUI-DESIGN.md section 2).
+// TUI-DESIGN.md section 2 sets the threshold.
 pub const OVERDUE_DAYS: i64 = 14;
 
-/// Sixteen colour slots plus a name, and the chip colours derived from them
-/// (TUI-DESIGN.md section 2).
+// TUI-DESIGN.md section 2 says what each slot is for and what it is never
+// for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Theme {
     pub name: Cow<'static, str>,
-    /// Page background.
     pub bg: Color,
-    /// Tile fill.
     pub surface: Color,
-    /// Selection band behind the selected row; never reverse video.
     pub sel: Color,
-    /// Frames and the chart baseline. Decorative only.
     pub border: Color,
-    /// Primary content.
     pub text: Color,
-    /// Labels, headers, meta lines.
     pub muted: Color,
-    /// Separators and placeholders; never the only carrier of a fact.
     pub dim: Color,
-    /// The one accent: selection marker, focus, current, links.
     pub accent: Color,
-    /// Key letters in hints and help.
     pub key: Color,
-    /// Delivered and not yet paid; also refusals and errors.
     pub unpaid: Color,
-    /// Paid, still inside the warranty period.
     pub warranty: Color,
     pub active: Color,
     pub queued: Color,
-    /// Archived and cancelled.
     pub archived: Color,
-    /// Chart bars of past months.
     pub bar: Color,
-    /// Chart bar of the current month.
     pub bar_now: Color,
     // Private so it cannot be set apart from the slots it is derived from:
     // every way of making a theme ends with `with_chips`.
@@ -57,7 +42,7 @@ const fn rgb(hex: u32) -> Color {
     Color::Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-/// Slot names in file order; also the exact key set of a theme file.
+// Also the exact key set of a theme file, in file order.
 pub const SLOTS: [&str; 16] = [
     "bg", "surface", "sel", "border", "text", "muted", "dim", "accent", "key", "unpaid",
     "warranty", "active", "queued", "archived", "bar", "bar_now",
@@ -72,8 +57,8 @@ const CHIP_CONTRAST: f64 = 4.5;
 // `t` moves in steps of 0.05 (TUI-DESIGN.md section 2), so 20 reach `text`.
 const CHIP_STEPS: u8 = 20;
 
-/// Palettes of TUI-DESIGN.md section 14.3 (the 2026-09-29 section 16.2 for
-/// the slots it keeps).
+// Palettes of TUI-DESIGN.md section 14.3 (the 2026-09-29 section 16.2 for
+// the slots it keeps); a changed value must still pass 14.4.
 impl Theme {
     pub const GIG_DARK: Theme = Theme {
         name: Cow::Borrowed("gig-dark"),
@@ -251,7 +236,8 @@ impl Theme {
     }
     .with_chips();
 
-    /// Built-ins in cycling and listing order; the first is the default.
+    // The order of TUI-DESIGN.md section 14.1, which the picker lists; the
+    // first is the default.
     pub const BUILTIN: [Theme; 8] = [
         Self::GIG_DARK,
         Self::GIG_LIGHT,
@@ -263,18 +249,16 @@ impl Theme {
         Self::DRACULA,
     ];
 
-    /// Short aliases kept for the render tests.
+    // Kept for the render tests.
     pub const DARK: Theme = Self::GIG_DARK;
     pub const LIGHT: Theme = Self::GIG_LIGHT;
 
     pub const DEFAULT_NAME: &'static str = "gig-dark";
 
-    /// A built-in by name.
     pub fn builtin(name: &str) -> Option<Theme> {
         Self::BUILTIN.into_iter().find(|t| t.name == name)
     }
 
-    /// The colour of one slot by its file key.
     pub fn slot(&self, key: &str) -> Option<Color> {
         Some(match key {
             "bg" => self.bg,
@@ -297,8 +281,8 @@ impl Theme {
         })
     }
 
-    /// Mutable access to one slot by its file key. A caller that changes a
-    /// status hue, `bg` or `text` ends with `with_chips`.
+    // A caller that changes a status hue, `bg` or `text` must end with
+    // `with_chips`: the chips derive from them.
     pub(crate) fn slot_mut(&mut self, key: &str) -> Option<&mut Color> {
         Some(match key {
             "bg" => &mut self.bg,
@@ -359,17 +343,16 @@ impl Theme {
         Style::new().fg(self.text)
     }
 
-    /// Label ink.
     pub fn muted(&self) -> Style {
         Style::new().fg(self.muted)
     }
 
-    /// Titles and headings: bold `text` (accent is for markers only).
+    // Not `accent`: the accent marks focus and "current" only (TUI-DESIGN
+    // principle 3).
     pub fn title(&self) -> Style {
         Style::new().fg(self.text).add_modifier(Modifier::BOLD)
     }
 
-    /// Separators, empty-cell dots, placeholders.
     pub fn dim(&self) -> Style {
         Style::new().fg(self.dim)
     }
@@ -378,8 +361,7 @@ impl Theme {
         Style::new().fg(self.accent)
     }
 
-    /// Links (Short Links, Pan Shares, URLs): underlined `accent`;
-    /// underline means "link" and nothing else (TUI-DESIGN section 3).
+    // Underline means "link" and nothing else (TUI-DESIGN section 3).
     pub fn link(&self) -> Style {
         Style::new()
             .fg(self.accent)
@@ -390,7 +372,7 @@ impl Theme {
         Style::new().fg(self.key).add_modifier(Modifier::BOLD)
     }
 
-    /// Refusals and errors use `unpaid` (section 2).
+    // TUI-DESIGN section 2 gives refusals and errors the `unpaid` hue.
     pub fn error(&self) -> Style {
         Style::new().fg(self.unpaid)
     }
@@ -403,8 +385,6 @@ impl Theme {
         Style::new().bg(self.sel)
     }
 
-    /// The first rule of TUI-DESIGN.md section 14.4 this theme breaks, as a
-    /// sentence (`muted 3.9:1 on sel, needs 4.5`); `None` when all pass.
     pub fn contrast_failure(&self) -> Option<String> {
         contrast::failures(self).into_iter().next()
     }
@@ -452,18 +432,16 @@ const fn channels(c: Color) -> (u8, u8, u8) {
     }
 }
 
-/// How the terminal shows colour (TUI-DESIGN.md section 14.5).
+// TUI-DESIGN.md section 14.5 says how each mode draws a theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorMode {
     TrueColor,
-    /// Slots quantised to the nearest xterm-256 index.
     Indexed,
-    /// `NO_COLOR`: every slot is the terminal default.
     NoColor,
 }
 
 impl ColorMode {
-    /// From `NO_COLOR` and `COLORTERM`, read through `env`.
+    // `env` is a parameter so tests need not touch the process environment.
     pub fn detect(env: impl Fn(&str) -> Option<String>) -> Self {
         if env("NO_COLOR").is_some_and(|v| !v.is_empty()) {
             return ColorMode::NoColor;
@@ -476,8 +454,8 @@ impl ColorMode {
 }
 
 impl Theme {
-    /// This theme as `mode` draws it. Chips are mapped like the slots, after
-    /// being derived from the full-colour slots.
+    // Chips are derived from the full-colour slots first, then mapped like the
+    // slots.
     pub fn for_mode(&self, mode: ColorMode) -> Theme {
         let mut t = self.clone();
         match mode {
@@ -540,7 +518,6 @@ impl Theme {
         t
     }
 
-    /// True under `NO_COLOR` (slots are `Reset`).
     pub fn no_color(&self) -> bool {
         self.text == Color::Reset
     }
@@ -589,8 +566,6 @@ fn nearest_where(c: Color, ok: impl Fn(Color) -> bool) -> Color {
         .unwrap_or_else(|| quantise(c))
 }
 
-/// The nearest xterm-256 colour (cube 16..231 or grey ramp 232..255) by
-/// squared distance in sRGB.
 pub fn quantise(c: Color) -> Color {
     let Color::Rgb(r, g, b) = c else { return c };
     const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
@@ -617,8 +592,7 @@ pub fn quantise(c: Color) -> Color {
     }
 }
 
-/// WCAG 2 relative luminance and contrast, and the thresholds of
-/// TUI-DESIGN.md section 14.4.
+// WCAG 2 formulas; the thresholds are those of TUI-DESIGN.md section 14.4.
 pub mod contrast {
     use super::{Theme, CHIP_CONTRAST, CHIP_SLOTS};
     use ratatui::style::Color;
@@ -669,19 +643,18 @@ pub mod contrast {
         0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
     }
 
-    /// Contrast ratio, 1.0 to 21.0.
     pub const fn ratio(a: Color, b: Color) -> f64 {
         let (la, lb) = (luminance(a), luminance(b));
         let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
         (hi + 0.05) / (lo + 0.05)
     }
 
-    /// Slots read as text: 4.5:1 on `bg`, `sel` and `surface`.
+    // Read as text, so held to 4.5:1 on `bg`, `sel` and `surface`.
     pub const TEXT_SLOTS: [&str; 9] = [
         "text", "muted", "accent", "key", "unpaid", "warranty", "active", "queued", "archived",
     ];
 
-    /// Every broken rule, in the order of section 14.4.
+    // In the order of section 14.4; `contrast_failure` reports the first.
     pub fn failures(t: &Theme) -> Vec<String> {
         let mut out = Vec::new();
         let slot = |k: &str| t.slot(k).expect("known slot");

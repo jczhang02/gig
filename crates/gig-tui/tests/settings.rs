@@ -1,7 +1,7 @@
-//! Settings and theme picker behaviour against a temporary gig home
-//! (TUI-SPEC 8.1): every accepted change is written to config.toml in place
-//! through gig-core and applied to the running dashboard; refusals write
-//! nothing; theme files are reloaded when they change.
+// TUI-SPEC sections 7 and 8, against a temporary gig home: every accepted
+// change is written to config.toml in place through gig-core and applied
+// to the running dashboard; refusals write nothing; theme files are
+// reloaded when they change.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use gig_core::config::{Config, Paths, Tui};
@@ -15,7 +15,6 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
 
-/// A gig home laid out as `GIG_HOME=<dir>` gives it, on a dark terminal.
 fn app_in(dir: &Path, settings: &Tui) -> App {
     app_on(dir, settings, Appearance::Dark)
 }
@@ -58,7 +57,6 @@ fn type_str(app: &mut App, s: &str) {
     }
 }
 
-/// Move the Settings cursor to `key`.
 fn go_to(app: &mut App, key: &str) {
     press(app, KeyCode::Home);
     let at = gig_tui::settings::Settings::index(key).unwrap();
@@ -433,7 +431,8 @@ fn r_and_editor_returns_follow_the_terminal_under_auto_only() {
     assert!(r.text.contains("nrod"), "{}", r.text);
 }
 
-/// The section 15 example, with an accent to change.
+// The accent is a parameter so a test can rewrite the file and see the
+// reload.
 fn theme_file(accent: &str) -> String {
     let t = Theme::CATPPUCCIN_MOCHA;
     let mut text = themes::to_toml(&t, "test");

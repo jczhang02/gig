@@ -1,7 +1,4 @@
-//! Orders view (TUI-SPEC 3.1, TUI-DESIGN sections 8 to 10): the money
-//! tiles, one list grouped Owed, In warranty, In progress, Queued and Quote
-//! drafts whose selected row expands in place into a tree, and Recent
-//! activity in the rows the list leaves.
+// TUI-SPEC 3.1 and TUI-DESIGN sections 8 to 10 define this view.
 
 use super::{banded, gap, tiles, DOT};
 use crate::commands::{self, Subject};
@@ -825,7 +822,6 @@ fn dated(t: &Theme, entry: &str) -> Vec<Span<'static>> {
     value
 }
 
-/// `2026-09-20: text` split into `MM-DD` and the text.
 pub(crate) fn split_dated(entry: &str) -> (Option<&str>, &str) {
     let day = date_prefix(entry);
     match day {

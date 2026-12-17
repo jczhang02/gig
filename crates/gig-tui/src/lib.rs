@@ -1,7 +1,6 @@
-//! gig-tui: the terminal dashboard behind `gig tui`. See docs/v2/TUI-SPEC.md.
-//!
-//! Reads and writes go through gig-core, the same service functions the CLI
-//! calls. This crate owns the terminal, the event loop, and the drawing.
+// docs/v2/TUI-SPEC.md defines the dashboard. Reads and writes go through
+// gig-core's services, the functions the CLI calls, so both obey the same
+// rules; this crate owns only the terminal, the event loop and the drawing.
 
 pub mod actions;
 pub mod app;
@@ -34,22 +33,18 @@ use std::io::Write;
 use theme::{Appearance, Theme};
 use themes::Catalog;
 
-/// Command-line flags of the dashboard (bare `gig` or `gig tui`). `None`
-/// means "not given", so config and environment values survive.
+// `None` means "not given", so config and environment values survive.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Opts {
-    /// `--theme <name|auto>`
     pub theme: Option<String>,
-    /// `--no-icons` maps to `Some(false)`.
     pub icons: Option<bool>,
-    /// `--refresh <seconds>`; 0 disables the timer.
+    // 0 disables the timer.
     pub refresh_seconds: Option<u64>,
-    /// `--mouse` / `--no-mouse`.
     pub mouse: Option<bool>,
 }
 
-/// Effective settings: config file, then flags, then `GIG_TUI_*` (TUI-SPEC
-/// section 8).
+// TUI-SPEC section 8: flags override the config file, `GIG_TUI_*` overrides
+// both.
 pub fn resolve_settings(config: &Tui, opts: &Opts) -> Result<Tui> {
     resolve_with_env(config, opts, |k| {
         std::env::var(k).ok().filter(|v| !v.is_empty())
@@ -103,12 +98,11 @@ pub fn theme_key(settings: &Tui, appearance: Appearance) -> &'static str {
     }
 }
 
-/// Theme and icons for gig's printed output on a terminal: the dashboard's
-/// theme choice (config, then `opts`, then `GIG_TUI_*`) and colour mode,
-/// with no database and no terminal takeover. A config that does not load
-/// gives the defaults; printing never fails over its looks. `auto` takes the
-/// dark slot, as when the terminal does not answer: asking it would need raw
-/// mode around every command.
+// Printed output takes the dashboard's theme choice without a database or
+// a terminal takeover, and never fails over its looks: a config that does
+// not load gives the defaults. `auto` takes the dark slot, as when the
+// terminal does not answer: asking it would need raw mode around every
+// command.
 pub fn print_look(opts: &Opts) -> (Theme, icons::Icons) {
     let config = Paths::from_env().ok().and_then(|p| {
         gig_core::config::Config::load(&p.config_file)
@@ -146,9 +140,8 @@ pub fn start_result(settings: &Tui, theme_warning: Option<String>) -> Option<Res
     Some(ResultLine::warning(parts.join(" \u{b7} ")))
 }
 
-/// `--list-themes`: every available name on `out`, one per line; broken
-/// theme files on `err` as `gig: theme <file>: <reason>`. Needs no database
-/// and no terminal.
+// `--list-themes` works without a database or a terminal, so it reads only
+// the themes directory.
 pub fn list_themes(out: &mut impl Write, err: &mut impl Write) -> Result<()> {
     let catalog = Catalog::load(&Paths::from_env()?.themes_dir());
     for name in catalog.names() {
@@ -160,8 +153,8 @@ pub fn list_themes(out: &mut impl Write, err: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
-/// Entry point of the dashboard: open the database once, take over the
-/// terminal, run the event loop, and restore the terminal on every exit path.
+// Opens the database once for the whole session; `Guard` restores the
+// terminal on every exit path.
 pub fn run(opts: Opts) -> Result<()> {
     let ctx = Ctx::open()?;
     let settings = resolve_settings(&ctx.config.tui, &opts)?;
@@ -193,7 +186,7 @@ pub fn run(opts: Opts) -> Result<()> {
         app.ui.preselect(order.id);
     }
     app.ui.result = start_result(&settings, warning);
-    // TUI-SPEC 8.2: capture the mouse when `tui.mouse` says so.
+    // TUI-SPEC section 9: capture the mouse when `tui.mouse` says so.
     let _ = app.set_mouse(settings.mouse);
     app.run_loop(&mut term)
 }

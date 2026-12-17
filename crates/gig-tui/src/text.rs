@@ -1,5 +1,5 @@
-//! Display-width helpers. Titles may be Chinese, so columns are measured in
-//! terminal cells (unicode-width), never in bytes or chars (spec section 3).
+// Titles may be Chinese, so columns are measured in terminal cells
+// (unicode-width), never in bytes or chars (TUI-DESIGN principle 6).
 
 use ratatui::style::Style;
 use ratatui::text::Span;
@@ -7,20 +7,19 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-/// The ellipsis appended when text is cut. One cell wide.
+// One cell wide, which the truncation arithmetic counts on.
 pub const ELLIPSIS: char = '\u{2026}';
 
-/// Cells `s` takes on screen once control characters are shown as spaces.
-/// Measured per grapheme cluster, as ratatui draws it, so emoji with a
-/// variation selector or a ZWJ sequence count as the terminal shows them.
+// Control characters count as the spaces they are drawn as. Per grapheme
+// cluster, as ratatui draws it, so emoji with a variation selector or a ZWJ
+// sequence count as the terminal shows them.
 pub fn width(s: &str) -> usize {
     flatten(s).graphemes(true).map(grapheme_width).sum()
 }
 
-/// `s` on one line, cut to at most `max` cells with a trailing ellipsis when
-/// it does not fit. Control characters (newlines, tabs) become spaces so a
-/// multi-line note cannot break a row. The result may be one cell short of
-/// `max` when a double-width character would straddle the edge.
+// Control characters (newlines, tabs) become spaces so a multi-line note
+// cannot break a row. The result may be one cell short of `max` when a
+// double-width character would straddle the edge.
 pub fn truncate(s: &str, max: usize) -> String {
     let flat = flatten(s);
     if width(&flat) <= max {
@@ -44,8 +43,7 @@ pub fn truncate(s: &str, max: usize) -> String {
     out
 }
 
-/// `s` on one line, cut from the left to at most `max` cells with a
-/// leading ellipsis: for paths, where the end names the thing.
+// From the left for paths, where the end names the thing.
 pub fn truncate_left(s: &str, max: usize) -> String {
     let flat = flatten(s);
     if width(&flat) <= max {
@@ -57,7 +55,6 @@ pub fn truncate_left(s: &str, max: usize) -> String {
     format!("{ELLIPSIS}{}", tail(&flat, max - 1))
 }
 
-/// The last `max` cells of `s` (whole grapheme clusters only).
 pub fn tail(s: &str, max: usize) -> String {
     let mut used = 0;
     let mut start = s.len();
@@ -72,7 +69,6 @@ pub fn tail(s: &str, max: usize) -> String {
     s[start..].to_string()
 }
 
-/// `truncate`, then right-pad with spaces to exactly `cells` wide.
 pub fn fit(s: &str, cells: usize) -> String {
     let mut out = truncate(s, cells);
     let w = width(&out);
@@ -92,10 +88,9 @@ pub fn spans_width(spans: &[Span]) -> usize {
     spans.iter().map(|s| width(&s.content)).sum()
 }
 
-/// `s` split into rows of at most `width` cells. Rows break after the last
-/// space (or after a wide CJK character) that fits, so English words stay
-/// whole; a word longer than the row is cut hard. Control characters become
-/// spaces. An empty `s` is one empty row; a zero width is treated as 1.
+// Rows break after the last space (or after a wide CJK character) that
+// fits, so English words stay whole; a word longer than the row is cut
+// hard. A zero width counts as 1, so every row takes something.
 pub fn wrap(s: &str, width: usize) -> Vec<String> {
     let flat = flatten(s);
     wrap_ranges(&flat, width, width)
@@ -104,10 +99,9 @@ pub fn wrap(s: &str, width: usize) -> Vec<String> {
         .collect()
 }
 
-/// Byte ranges of the rows `wrap` makes of `flat` (a string without control
-/// characters), the first row `first` cells wide and the others `rest`
-/// cells wide (a hanging indent is drawn in front of them). Spaces at a
-/// break are left out of both rows.
+// `flat` holds no control characters (`flatten` first). Rows after the
+// first take `rest` cells, leaving room for a hanging indent drawn in front
+// of them. Spaces at a break are left out of both rows.
 pub fn wrap_ranges(flat: &str, first: usize, rest: usize) -> Vec<Range<usize>> {
     let mut width = first.max(1);
     let mut rows = Vec::new();
@@ -171,7 +165,6 @@ pub fn wrap_ranges(flat: &str, first: usize, rest: usize) -> Vec<Range<usize>> {
     rows
 }
 
-/// Whole units grouped by thousands with `,`: `29550` -> `29,550`.
 pub fn group(n: i64) -> String {
     let digits = n.unsigned_abs().to_string();
     let mut out = String::new();
@@ -188,8 +181,8 @@ pub fn group(n: i64) -> String {
     }
 }
 
-/// Minor units as grouped major units, without decimals when there are no
-/// cents: `2955000` -> `29,550`, `80050` -> `800.50`.
+// No decimals when there are no cents (TUI-DESIGN section 3):
+// `2955000` -> `29,550`, `80050` -> `800.50`.
 pub fn money(minor: i64) -> String {
     let whole = group(minor / 100);
     let cents = (minor % 100).unsigned_abs();
@@ -205,8 +198,8 @@ pub fn money(minor: i64) -> String {
     }
 }
 
-/// Compact whole units for chart labels (TUI-DESIGN.md section 11.2):
-/// exact below 1,000, then one decimal and `k` or `M`, rounded half up.
+// Chart labels only (TUI-DESIGN section 3): exact below 1,000, then one
+// decimal and `k` or `M`, rounded half up.
 pub fn compact(n: i64) -> String {
     let n = n.max(0);
     let scaled = |unit: i64, suffix: &str| {
@@ -223,8 +216,8 @@ pub fn compact(n: i64) -> String {
     }
 }
 
-/// `s` cut in the middle to at most `max` cells, keeping its last `keep`
-/// cells whole (a package id keeps its date): `abc…2026-08-26`.
+// Keeps the last `keep` cells whole: a package id ends with its date, which
+// tells packages apart.
 pub fn truncate_middle(s: &str, max: usize, keep: usize) -> String {
     let flat = flatten(s);
     if width(&flat) <= max {
@@ -238,7 +231,6 @@ pub fn truncate_middle(s: &str, max: usize, keep: usize) -> String {
     format!("{head}{end}")
 }
 
-/// A link without its `https://` or `http://`.
 pub fn strip_scheme(link: &str) -> &str {
     link.strip_prefix("https://")
         .or_else(|| link.strip_prefix("http://"))
@@ -258,7 +250,6 @@ pub fn totals_by_currency<'a>(
     out.into_iter().collect()
 }
 
-/// Control characters shown as spaces.
 pub fn flatten(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_control() { ' ' } else { c })

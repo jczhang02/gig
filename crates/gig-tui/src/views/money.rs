@@ -1,9 +1,6 @@
-//! Money (TUI-SPEC 3.3, TUI-DESIGN section 12): the tiles of Orders, the
-//! money received per month as unboxed bars (the geometry of the
-//! 2026-09-29 design, 11.2), the orders paid in the picked month as rows of
-//! the Orders list, and the outstanding table. `←` `→` and a bar click pick
-//! the month; `↑` `↓` move through the month's rows, then the outstanding
-//! ones.
+// TUI-SPEC 3.3, TUI-DESIGN section 12; the bars keep the geometry of the
+// 2026-09-29 design, 11.2. The picked month's orders are rows of the Orders
+// list, so they read and act as there.
 
 use super::orders::{self, Columns, Kind};
 use super::{banded, gap, tiles, DOT};
@@ -54,7 +51,6 @@ const CHART_FIXED: u16 = 1 + 1 + 4 + 1;
 // gives way to it.
 const TABLE_KEEP: u16 = 4;
 
-/// `(year, month index 0..12)` of a `YYYY-MM` label.
 fn year_month(label: &str) -> Option<(&str, usize)> {
     let y = label.get(..4)?;
     let m = label.get(5..7)?.parse::<usize>().ok()?;
@@ -65,7 +61,6 @@ fn month_title(m: &Month) -> String {
     year_month(&m.label).map_or(m.label.clone(), |(y, k)| format!("{} {y}", MONTH_NAMES[k]))
 }
 
-/// Rows of bar in the chart at terminal height `height`.
 pub fn plot_height(height: u16) -> u16 {
     match height {
         34.. => 10,
@@ -74,8 +69,7 @@ pub fn plot_height(height: u16) -> u16 {
     }
 }
 
-/// Slot and bar widths for a chart `width` cells wide at terminal width
-/// `term_width` (2026-09-29 section 11.2).
+// Slot and bar widths follow the 2026-09-29 design, section 11.2.
 pub fn geometry(width: u16, term_width: u16) -> (u16, u16) {
     let s = width / 12;
     let b = match term_width {
@@ -202,15 +196,13 @@ fn chart_heading(frame: &mut Frame, area: Rect, cx: &RenderCx) {
     );
 }
 
-/// Eighths of a cell: ` ▁▂▃▄▅▆▇█`.
 const EIGHTHS: [&str; 9] = [
     " ", "\u{2581}", "\u{2582}", "\u{2583}", "\u{2584}", "\u{2585}", "\u{2586}", "\u{2587}",
     "\u{2588}",
 ];
 
-/// The chart: a value-label row, `h` plot rows, the baseline, the month
-/// row and the year row (`h + 4` rows). The picked month's slot is on the
-/// `sel` band with `❯` before its name.
+// `h + 4` rows: a value-label row, `h` plot rows, the baseline, the month
+// row and the year row.
 fn chart(frame: &mut Frame, area: Rect, cx: &RenderCx, h: u16, term_width: u16) {
     let t = cx.theme;
     let months = &cx.state.data.money.by_month;
@@ -334,7 +326,6 @@ fn chart(frame: &mut Frame, area: Rect, cx: &RenderCx, h: u16, term_width: u16) 
     }
 }
 
-/// Left edge of a `w`-cell label centred on the bar at `bx`, `b` wide.
 fn centred(bx: u16, b: u16, w: u16) -> u16 {
     ((2 * bx + b).saturating_sub(w)) / 2
 }
@@ -362,9 +353,6 @@ fn more(cx: &RenderCx, arrow: &str, n: usize, indent: usize) -> Line<'static> {
     ])
 }
 
-/// The orders paid in the picked month (TUI-SPEC 3.3): a heading with the
-/// count and the total, then one row of the Orders list per order, newest
-/// payment first; `Enter` on one jumps to it.
 fn month_orders(frame: &mut Frame, area: Rect, cx: &RenderCx, m: &Month) {
     let t = cx.theme;
     if area.height == 0 {
@@ -457,9 +445,8 @@ pub(crate) fn awaiting_line(cx: &RenderCx, width: usize) -> Line<'static> {
     Line::from(spans)
 }
 
-/// The outstanding table: delivered, unpaid orders, longest waiting
-/// first; confirmed orders awaiting the platform payout get a line of their
-/// own under it, apart from received money.
+// Confirmed orders awaiting the platform payout get a line of their own:
+// that money is neither owed nor received yet.
 fn outstanding(frame: &mut Frame, area: Rect, cx: &RenderCx) {
     let t = cx.theme;
     let m = &cx.state.data.money;

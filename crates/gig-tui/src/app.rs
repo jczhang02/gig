@@ -1,4 +1,4 @@
-//! Application state, global key routing (spec section 2), and the event loop.
+// TUI-SPEC sections 2 and 5 define the key routing here.
 
 use crate::actions::{self, Action, Created, Effect};
 use crate::clipboard::{Clipboard, Copied};
@@ -58,7 +58,6 @@ impl View {
         }
     }
 
-    /// `1`..`3`.
     pub fn from_digit(c: char) -> Option<View> {
         let n = c.to_digit(10)? as usize;
         n.checked_sub(1).and_then(|i| View::ALL.get(i).copied())
@@ -73,8 +72,6 @@ impl View {
     }
 }
 
-/// Case-insensitive substring match of `filter` in any of `fields`; an
-/// empty filter matches everything.
 pub fn matches_filter(filter: &str, fields: &[&str]) -> bool {
     let needle = filter.trim().to_lowercase();
     needle.is_empty() || fields.iter().any(|f| f.to_lowercase().contains(&needle))
@@ -89,8 +86,7 @@ fn order_matches(filter: &str, r: &OrderRow) -> bool {
     )
 }
 
-/// Everything the renderer needs. Kept apart from `Ctx` so drawing can be
-/// tested without a database.
+// Kept apart from `Ctx` so drawing can be tested without a database.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiState {
     pub view: View,
@@ -98,7 +94,6 @@ pub struct UiState {
     // Per view, so each list keeps its own filter (TUI-SPEC section 4).
     pub filters: [String; 3],
     pub command: String,
-    /// Full-screen Detail (`Enter` on an order or a quote draft).
     pub detail_open: bool,
     // Detail's scroll and the item `↑` `↓` focus; back to the top whenever
     // Detail opens on another row.
@@ -106,7 +101,6 @@ pub struct UiState {
     // The files `/new` scaffolded, shown in that order's Detail until it
     // is left.
     pub created: Option<Created>,
-    /// Last refresh error, shown in the activity line until the next success.
     pub error: Option<String>,
     pub result: Option<ResultLine>,
     pub busy: Option<Busy>,
@@ -131,35 +125,27 @@ pub struct UiState {
     // Rows hidden below the first screen and rows shown, as the last frame
     // of the panel found them; zero hidden means arrows close it.
     pub shortcuts_fit: std::cell::Cell<(usize, usize)>,
-    /// Selected order id in the Orders and History lists. An id rather than a
-    /// row index so the selection survives re-sorting on refresh; `None` or a
-    /// vanished id means the first row.
+    // An id rather than a row index so the selection survives re-sorting on
+    // refresh; `None` or a vanished id means the first row.
     pub selected: Option<i64>,
-    /// The quote draft selected in Orders. While it is in the list it is
-    /// the selection there, over `selected`; selecting an order clears it.
+    // While it is in the list it is the selection there, over `selected`;
+    // selecting an order clears it.
     pub selected_draft: Option<i64>,
     // `selected` of the views not shown, by view index, so moving in
     // History never moves the Orders selection.
     pub kept: [Option<i64>; 3],
-    /// The last submitted form while its call is pending or was refused:
-    /// closing the refusal brings it back with everything typed.
+    // Kept while its call is pending or was refused, so the refusal brings it
+    // back with everything typed.
     pub last_form: Option<Form>,
-    /// `,`: the full-screen Settings overlay (TUI-SPEC 8.1).
     pub settings: Option<Settings>,
-    /// `T` or the theme row: the theme picker, docked, previewing as it
-    /// moves.
     pub picker: Option<Picker>,
-    /// Money: the chart month (`YYYY-MM`) whose paid orders are listed
-    /// under the chart (a bar click, `←` `→`). A label, not a slot, so it
-    /// stays put when the 12-month window moves on.
+    // A label, not a slot, so it stays put when the 12-month window moves on.
     pub money_month: Option<String>,
-    /// What the last frame drew where, for mouse events (TUI-SPEC 8.2).
     pub hits: Hits,
     // Set by each frame: the last one showed only the size notice, so
     // nothing but q may act (TUI-DESIGN 6.1); a key typed there would
     // answer a dialog no one can see.
     pub too_small: std::cell::Cell<bool>,
-    /// The last click, to spot a double-click.
     pub last_click: Option<Click>,
 }
 
@@ -200,36 +186,29 @@ impl Default for UiState {
     }
 }
 
-/// What a key press asks the loop to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     None,
     Quit,
     // Option 2 of the quit dialog: quit although an upload runs.
     QuitAnyway,
-    /// Reload the snapshot. Returned by `r`, and by every action handler once
-    /// its gig-core call has returned (success or refusal), so the lists
-    /// show the new state (spec section 4).
+    // Also after every gig-core call, success or refusal, so the lists show
+    // the new state (TUI-SPEC section 6).
     Refresh,
-    /// An action key: carry out the effect (`App::apply`).
     Act(Effect),
-    /// Ctrl+L: clear the terminal and draw everything again.
     Redraw,
-    /// `,`: open Settings (the app reads config.toml for it).
     OpenSettings,
-    /// `T` (`None`), or Enter on a theme row (its key): open the theme
-    /// picker writing that key.
+    // `None` is `T`; a theme row passes the key it writes.
     OpenPicker(Option<&'static str>),
-    /// A settings change to validate and write through gig-core.
     WriteSetting {
         key: &'static str,
+        // As typed: gig-core parses and validates it, so its refusal is
+        // the one shown.
         raw: String,
     },
-    /// `c` in the picker: copy a built-in theme to a file and edit it.
     CopyTheme(String),
-    /// `M`: mouse capture on or off for this session (native selection).
+    // `M` gives the terminal its native selection back for this session only.
     ToggleMouse,
-    /// Not a key of this app state: the current view may use it.
     Unhandled(KeyEvent),
 }
 
@@ -323,9 +302,8 @@ impl UiState {
         self.view != View::Money && !self.detail_open && self.settings.is_none()
     }
 
-    /// The orders of the current view's list: History in History, else
-    /// the active orders, filtered by the view's text, so actions always
-    /// target a visible row. Orders also lists quote drafts (`entries`).
+    // Filtered by the view's text, so actions always target a visible row.
+    // Orders also lists quote drafts (`entries`).
     pub fn order_list(&self) -> Vec<&OrderRow> {
         let list = if self.view == View::History {
             self.data.history()
@@ -363,8 +341,8 @@ impl UiState {
         list.first().copied()
     }
 
-    /// The order actions apply to: the selected row of the view, else its
-    /// first row. `None` in Orders while a quote draft is selected.
+    // `None` in Orders while a quote draft is selected: order keys never act
+    // on an order that is not the selected row.
     pub fn selected_order(&self) -> Option<&OrderRow> {
         match self.view {
             View::Orders => match self.selected_entry()? {
@@ -382,8 +360,6 @@ impl UiState {
         }
     }
 
-    /// The quote draft `P` promotes and `Enter` shows: the selected row of
-    /// Orders when it is a draft.
     pub fn selected_draft(&self) -> Option<&Draft> {
         if self.view != View::Orders {
             return None;
@@ -546,9 +522,8 @@ impl UiState {
         }
     }
 
-    /// Select order `id` at start-up (spec 1: inside a project directory the
-    /// dashboard preselects that order). A closed order is shown where it
-    /// lives, in History.
+    // TUI-SPEC section 1: started inside a project directory, the dashboard
+    // selects that order. A closed order is shown where it lives, in History.
     pub fn preselect(&mut self, id: i64) {
         if let Some(row) = self.data.order(id) {
             let view = if row.group == crate::data::Group::Closed {
@@ -582,9 +557,9 @@ impl UiState {
         self.selected.map(EntryKey::Order)
     }
 
-    /// New snapshot. When the selected row left the list (cancelled,
-    /// archived, promoted), the selection moves to its nearest neighbour
-    /// that is still there instead of jumping to the first row.
+    // When the selected row left the list (cancelled, archived, promoted), the
+    // selection moves to its nearest neighbour that is still there instead of
+    // jumping to the first row.
     // Crate-only: tests reach it through `App::refresh`, as the loop does.
     pub(crate) fn replace_data(&mut self, data: Snapshot) {
         let before = self.list_keys();
@@ -623,7 +598,6 @@ impl UiState {
             .unwrap_or_default()
     }
 
-    /// Delivered, unpaid orders of the Money view, longest waiting first.
     pub fn owed_ids(&self) -> Vec<i64> {
         self.data.money.owed.iter().map(|o| o.order_id).collect()
     }
@@ -636,7 +610,6 @@ impl UiState {
         ids
     }
 
-    /// The selected row of Money, drill-down or outstanding table.
     pub fn selected_money(&self) -> Option<i64> {
         let ids = self.money_ids();
         self.selected
@@ -662,7 +635,6 @@ impl UiState {
         self.money_month = Some(months[next].label.clone());
     }
 
-    /// Up/Down in the current list, clamped at both ends.
     fn move_selection(&mut self, delta: isize) {
         fn step<K: Copy + PartialEq>(ids: &[K], current: Option<K>, delta: isize) -> Option<K> {
             let at = current
@@ -696,10 +668,9 @@ impl UiState {
         }
     }
 
-    /// A bracketed paste: typed into the focused text field of a form
-    /// (a multi-line field keeps the line breaks) or into the input box,
-    /// with newlines as spaces so it can never submit anything. Dropped
-    /// everywhere else, so pasted text cannot run action keys.
+    // A multi-line form field keeps the line breaks; the input box gets
+    // newlines as spaces so a paste can never submit anything. Dropped
+    // everywhere else, so pasted text cannot run action keys.
     pub fn handle_paste(&mut self, text: &str) {
         if self.dialog.is_some() {
             return;
@@ -731,9 +702,9 @@ impl UiState {
         }
     }
 
-    /// Route one key press. Precedence: dialog, docked form, theme picker,
-    /// docked panel, input box, Settings, Detail, then the list's keys. A
-    /// quit during an upload asks first.
+    // Precedence: dialog, docked form, theme picker, docked panel, input box,
+    // Settings, Detail, then the list's keys, so whatever is open on top takes
+    // the key. A quit during an upload asks first (TUI-SPEC section 6).
     pub fn handle_key(&mut self, key: KeyEvent) -> Outcome {
         let out = self.route_key(key);
         self.hold_quit(out)
@@ -810,7 +781,7 @@ impl UiState {
         if let Focus::Input(mode) = self.focus {
             return self.input_key(mode, key);
         }
-        // `M` everywhere but while typing (TUI-SPEC 8.2).
+        // `M` everywhere but while typing (TUI-SPEC section 9).
         let typing = self.settings.as_ref().is_some_and(|s| s.edit.is_some());
         if key.code == KeyCode::Char('M') && !typing && !ctrl {
             return Outcome::ToggleMouse;
@@ -1029,15 +1000,15 @@ impl UiState {
         commands::invoke(self, item.cmd)
     }
 
-    /// A plain key press, as a hint button or a double-click sends it.
+    // Hint buttons and double-clicks go through the key routing, so they take
+    // the same confirmations.
     fn press(&mut self, code: KeyCode) -> Outcome {
         self.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
     }
 
-    /// Route one mouse event (TUI-SPEC 8.2) against what the last frame
-    /// recorded in `hits`. `now` is the event time, passed in so that
-    /// double-clicks can be tested. Moves, drags, releases and the other
-    /// buttons do nothing. A quit during an upload asks first.
+    // TUI-SPEC section 9. `now` is a parameter so double-clicks can be tested.
+    // Moves, drags, releases and the other buttons do nothing. A quit during an
+    // upload asks first.
     pub fn handle_mouse(&mut self, ev: MouseEvent, now: Instant) -> Outcome {
         let out = self.route_mouse(ev, now);
         self.hold_quit(out)
@@ -1207,8 +1178,8 @@ impl UiState {
         Outcome::None
     }
 
-    /// The wheel over `pane`: lists move their selection (a list has no
-    /// scroll of its own; its window follows the selection), bodies scroll.
+    // A list has no scroll of its own (its window follows the selection), so
+    // the wheel moves the selection; bodies scroll.
     fn wheel(&mut self, pane: Option<Pane>, delta: isize) -> Outcome {
         let code = if delta < 0 {
             KeyCode::Up
@@ -1243,8 +1214,8 @@ impl UiState {
         Outcome::None
     }
 
-    /// Show order `id` where it lives: Orders, or History once it is closed
-    /// (`Enter` on a Money row). A filter that would hide it is cleared.
+    // A filter that would hide the order is cleared, so the jump always lands
+    // on a visible row.
     fn jump(&mut self, id: i64) {
         let open = self.data.active_orders().iter().any(|r| r.order.id == id);
         self.switch(if open { View::Orders } else { View::History });
@@ -1255,46 +1226,35 @@ impl UiState {
     }
 }
 
-/// The running dashboard: the one database handle plus the UI state.
 pub struct App {
     pub ctx: Ctx,
     pub ui: UiState,
     pub theme: Theme,
-    /// Every available theme and the files that failed to load, as read
-    /// from the themes directory (reloaded when a file changes).
     pub catalog: Catalog,
-    /// How this terminal draws colour; applied to every theme.
     pub mode: ColorMode,
     // Dark when the terminal did not answer: TUI-SPEC section 7, no reply
     // means dark.
     pub appearance: Appearance,
-    /// The running `[tui]` settings: config, flags and env at start, then
-    /// every change accepted in Settings.
+    // Config, flags and env at start, then every change accepted in Settings.
     pub running: Tui,
     pub icons: Icons,
-    /// `None` when `refresh_seconds` is 0.
     pub refresh_every: Option<Duration>,
-    /// When the refresh timer fires next; `None` while it is off.
     pub next_tick: Option<Instant>,
-    /// Theme file modification times at the last check (hot reload).
     stamps: Stamps,
     clipboard: Clipboard,
     // The running upload's thread and channel; `ui.upload` is what it
     // shows.
     worker: Option<upload::Worker>,
-    /// JOB.md parses kept between refreshes.
     jobs: JobCache,
     calendar: Calendar,
     late_reply: terminal::LateReply,
 }
 
-/// How long to wait for input when the refresh timer is off.
 const IDLE_POLL: Duration = Duration::from_secs(60);
 
-/// Most queued events handled before a redraw.
+// A cap, so a flood of input still shows a frame now and then.
 const EVENT_BATCH: usize = 256;
 
-/// What one input event left to do.
 enum Handled {
     Quit,
     Redraw,
@@ -1302,8 +1262,8 @@ enum Handled {
 }
 
 impl App {
-    /// `theme` is the one picked from `catalog` for `settings` and
-    /// `appearance` (`crate::theme_name`), already drawn in `mode`.
+    // `theme` comes picked (`crate::theme_name`) and mapped to `mode` by the
+    // caller, which has asked the terminal for its appearance.
     pub fn new(
         ctx: Ctx,
         settings: &Tui,
@@ -1341,8 +1301,8 @@ impl App {
         app
     }
 
-    /// Start (or stop, at 0) the refresh timer. An absurd interval
-    /// (`--refresh` of centuries) means no timer rather than an overflow.
+    // An absurd interval (`--refresh` of centuries) means no timer rather than
+    // an overflow.
     fn set_refresh(&mut self, seconds: u64) {
         self.refresh_every = (seconds > 0).then(|| Duration::from_secs(seconds));
         self.next_tick = self
@@ -1350,7 +1310,6 @@ impl App {
             .and_then(|d| Instant::now().checked_add(d));
     }
 
-    /// The running config as Settings compares it with the file.
     fn running_config(&self) -> Config {
         Config {
             general: self.ctx.config.general.clone(),
@@ -1359,8 +1318,6 @@ impl App {
         }
     }
 
-    /// Mouse capture on or off for the running dashboard. A terminal that
-    /// refuses is reported on the message row.
     // Whether the terminal took it; a failure is already on the result line.
     pub fn set_mouse(&mut self, on: bool) -> bool {
         self.running.mouse = on;
@@ -1380,7 +1337,6 @@ impl App {
         }
     }
 
-    /// `,`: read config.toml and open the overlay.
     pub fn open_settings(&mut self) {
         let path = self.ctx.paths.config_file.clone();
         let file = settings::file_config(&path);
@@ -1393,12 +1349,10 @@ impl App {
         ));
     }
 
-    /// The theme picker over the current catalog, writing `key`; `None`
-    /// is `T`, which writes the key the theme on screen comes from: under
-    /// `auto` the slot of the terminal's appearance, else `tui.theme`
-    /// (TUI-SPEC section 7). The cursor starts on that key's theme. A key
-    /// that takes `auto` lists it first, previewing the theme `auto` shows
-    /// on this terminal.
+    // `None` is `T`, which writes the key the theme on screen comes from: under
+    // `auto` the slot of the terminal's appearance, else `tui.theme` (TUI-SPEC
+    // section 7). A key that takes `auto` lists it first, previewing the theme
+    // `auto` shows on this terminal.
     pub fn open_picker(&mut self, key: Option<&'static str>) {
         let in_use = crate::theme_key(&self.running, self.appearance);
         let key = key.unwrap_or(in_use);
@@ -1441,10 +1395,9 @@ impl App {
         )
     }
 
-    /// One settings change: gig-core validates and writes it in place; a
-    /// refusal goes under the row (or to the message row when Settings is
-    /// closed) and nothing changes. An accepted value takes effect at once,
-    /// over any flag or `GIG_*` variable that set it at start.
+    // A refusal changes nothing. An accepted value takes effect at once, over
+    // any flag or `GIG_*` variable that set it at start: it is what the user
+    // just asked for.
     pub fn write_setting(&mut self, key: &'static str, raw: &str) {
         let file = match Config::set_in_file(&self.ctx.paths.config_file, key, raw) {
             Ok(cfg) => cfg,
@@ -1505,9 +1458,6 @@ impl App {
         });
     }
 
-    /// `c` in the picker: write `<themes_dir>/<name>-copy.toml` (an existing
-    /// copy is kept) and return it for `$EDITOR`. A failure is shown and
-    /// gives `None`.
     pub fn copy_theme(&mut self, name: &str) -> Option<std::path::PathBuf> {
         match crate::themes::copy_builtin(&self.ctx.paths.themes_dir(), name) {
             Ok((path, _)) => Some(path),
@@ -1518,8 +1468,7 @@ impl App {
         }
     }
 
-    /// After `$EDITOR` closed on a copied theme: reload the catalog and put
-    /// the picker's cursor on the copy, previewing it.
+    // The cursor goes on the copy, previewing it, so Enter keeps the edit.
     pub fn after_theme_edit(&mut self, path: &std::path::Path) {
         let name = path
             .file_stem()
@@ -1539,16 +1488,14 @@ impl App {
         }
     }
 
-    /// The refresh tick: new data, then hot reload of theme files.
     pub fn tick(&mut self) {
         self.refresh();
         self.check_themes();
     }
 
-    /// Hot reload (TUI-SPEC 8.1): when a file in the themes directory was
-    /// added, removed or rewritten since the last check, reload the catalog;
-    /// a changed current theme applies at once, a current file that broke
-    /// keeps the colours loaded before and says why.
+    // TUI-SPEC section 7. A changed current theme applies at once; a current
+    // file that broke keeps the colours loaded before and says why, so a
+    // half-saved edit does not take the colours away.
     pub fn check_themes(&mut self) {
         let stamps = Stamps::scan(&self.ctx.paths.themes_dir());
         if stamps == self.stamps {
@@ -1596,7 +1543,6 @@ impl App {
         }
     }
 
-    /// The open picker over the reloaded catalogue, its cursor kept.
     fn rebuild_picker(&mut self) {
         if let Some(p) = &self.ui.picker {
             let at = p.highlighted().unwrap_or_default().to_string();
@@ -1616,8 +1562,8 @@ impl App {
         self.catalog = Catalog::load(&dir);
     }
 
-    /// Reload the snapshot. Errors land in the activity line; nothing is
-    /// retried.
+    // Errors land in the activity line; nothing is retried, since the next
+    // tick reads again.
     pub fn refresh(&mut self) {
         match Snapshot::load(&self.ctx, &self.calendar, &mut self.jobs) {
             Ok(data) => {
@@ -1713,8 +1659,8 @@ impl App {
         }
     }
 
-    /// One input event. Pointer motion arrives often and changes nothing, so
-    /// it asks for no redraw; resize and other events just redraw.
+    // Pointer motion arrives often and changes nothing, so it asks for no
+    // redraw.
     fn event(&mut self, ev: Event, term: &mut Term) -> Result<Handled> {
         let outcome = match ev {
             Event::Key(key) if self.late_reply.swallow(&key, Instant::now()) => {
@@ -1745,8 +1691,9 @@ impl App {
         })
     }
 
-    /// Carry out the outcomes that need no terminal (settings, the theme
-    /// picker, refresh); the others are handed back.
+    // Everything that needs no terminal happens here, so the tests drive the
+    // same path as the loop (TUI-SPEC section 10); the rest is handed back as
+    // `Needs`.
     pub fn settle(&mut self, outcome: Outcome) -> Option<Needs> {
         match outcome {
             Outcome::Refresh => {
@@ -1785,7 +1732,7 @@ impl App {
         }
     }
 
-    /// Carry out what a key asked for; true means quit.
+    // `true` means quit.
     fn outcome(&mut self, outcome: Outcome, term: &mut Term) -> Result<bool> {
         // `r` asks the terminal again (TUI-SPEC section 7); crossterm is
         // between reads here, so the reply cannot reach it as keys.
@@ -1819,8 +1766,8 @@ impl App {
         }
     }
 
-    /// Carry out an action effect. gig-core calls end with a refresh whether
-    /// they succeeded or were refused (spec section 4).
+    // gig-core calls end with a refresh whether they succeeded or were refused
+    // (TUI-SPEC section 6).
     fn apply(&mut self, effect: Effect) -> Option<Needs> {
         match effect {
             Effect::None => None,
@@ -1877,9 +1824,8 @@ impl App {
         Ok(false)
     }
 
-    /// Confirmed `u` or `U`: build the uploader the dialog chose (a
-    /// secrets or config error is shown verbatim at once) and start the
-    /// upload on the worker thread.
+    // The uploader is built here, on the UI thread, so a `secrets` or `config`
+    // error shows verbatim at once (TUI-SPEC section 6).
     pub fn upload(&mut self, job: UploadJob) {
         match uploader_by_name(&self.ctx.config, &self.ctx.paths, &job.uploader) {
             Ok(uploader) => self.start_upload(job, uploader),
@@ -1952,8 +1898,8 @@ impl App {
         Ok(())
     }
 
-    /// Draw one frame on any backend (the tests use `TestBackend`); this
-    /// also records the mouse regions of the frame.
+    // Generic over the backend so tests draw on `TestBackend`; drawing also
+    // records the frame's mouse regions.
     pub fn draw_on<B: ratatui::backend::Backend>(
         &self,
         term: &mut ratatui::Terminal<B>,
@@ -2008,8 +1954,8 @@ impl App {
         }
     }
 
-    /// `y` and finished uploads: the link to the clipboard, else to the
-    /// terminal's through OSC 52 on the screen's own output.
+    // Falls back to OSC 52 on the screen's own output when there is no system
+    // clipboard (TUI-SPEC section 6).
     fn copy(&mut self, clip: Clip) {
         let how = self.clipboard.copy(clip.link(), &mut std::io::stdout());
         self.copied(clip, how);

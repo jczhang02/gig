@@ -1,6 +1,5 @@
-//! Mouse support against a temporary gig home (TUI-SPEC 8.2): events go
-//! through the app after a frame is drawn on a `TestBackend`, and the
-//! outcomes that need no terminal are carried out.
+// TUI-SPEC section 9. A frame is drawn on a `TestBackend` before each
+// event, so clicks land on the regions the renderer recorded.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use gig_core::config::{Config, Paths, Tui};
@@ -51,7 +50,6 @@ fn app_in(dir: &Path, settings: &Tui) -> App {
     app
 }
 
-/// Draw a frame, returning the screen as text rows.
 fn draw(app: &App) -> Vec<String> {
     let mut term = Terminal::new(TestBackend::new(W, H)).unwrap();
     app.draw_on(&mut term).unwrap();
@@ -61,7 +59,8 @@ fn draw(app: &App) -> Vec<String> {
         .collect()
 }
 
-/// Cell of `needle` on the screen (ASCII, one symbol per cell).
+// The byte offset is the column only while the row up to the needle is
+// ASCII.
 fn find(screen: &[String], needle: &str) -> (u16, u16) {
     screen
         .iter()
@@ -70,7 +69,6 @@ fn find(screen: &[String], needle: &str) -> (u16, u16) {
         .unwrap_or_else(|| panic!("{needle:?} not on screen:\n{}", screen.join("\n")))
 }
 
-/// Draw, click `needle`, then settle what needs no terminal.
 fn click(app: &mut App, needle: &str, now: Instant) -> Option<Needs> {
     let (x, y) = find(&draw(app), needle);
     let ev = MouseEvent {

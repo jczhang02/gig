@@ -1,8 +1,6 @@
-//! One module per view. Each exposes `render(frame, area, cx)`.
-//!
-//! Lists are drawn as plain lines (whitespace, fills and colour, no table
-//! borders) with columns sized in display cells, so Chinese titles stay
-//! aligned.
+// Lists are drawn as plain lines (whitespace, fills and colour, no table
+// borders) with columns sized in display cells, so Chinese titles stay
+// aligned.
 
 pub mod detail;
 pub mod history;
@@ -18,7 +16,6 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::Frame;
 
-/// Draw the body of `view` into `area`.
 pub fn render(frame: &mut Frame, area: Rect, view: View, cx: &RenderCx) {
     match view {
         View::Orders => orders::render(frame, area, cx),
@@ -27,7 +24,6 @@ pub fn render(frame: &mut Frame, area: Rect, view: View, cx: &RenderCx) {
     }
 }
 
-/// `3 of 5`: rows the current view's filter keeps, of all its rows.
 pub fn filter_count(state: &crate::app::UiState) -> String {
     let (shown, all) = match state.view {
         View::Orders => (state.entries().len(), state.data.orders_list().len()),
@@ -37,15 +33,14 @@ pub fn filter_count(state: &crate::app::UiState) -> String {
     format!("{shown} of {all}")
 }
 
-/// The empty-cell dot, and the separator between meta items.
 pub(crate) const DOT: &str = "\u{b7}";
 
-/// Blank cells.
 pub(crate) fn gap(cells: usize) -> Span<'static> {
     Span::raw(" ".repeat(cells))
 }
 
-/// The status word as people read it: `in progress`, not `in_progress`.
+// TUI-DESIGN section 3: status words use display labels, never enum
+// spellings.
 pub fn status_word(status: OrderStatus) -> &'static str {
     match status {
         OrderStatus::InProgress => "in progress",
@@ -53,7 +48,6 @@ pub fn status_word(status: OrderStatus) -> &'static str {
     }
 }
 
-/// `line` on the selection band, padded to `width`.
 pub(crate) fn banded(mut line: Line<'static>, width: u16, theme: &Theme) -> Line<'static> {
     let pad = usize::from(width).saturating_sub(line.width());
     if pad > 0 {

@@ -1,12 +1,11 @@
-//! Money view model (spec section 2.3). All amounts are minor units; each
-//! total carries its take-home, summed per order as round(price x cut_ratio)
-//! because the cut differs between orders.
+// TUI-SPEC 3.3. All amounts are minor units; each total carries its
+// take-home, summed per order as round(price x cut_ratio) because the cut
+// differs between orders.
 
 use super::day_part;
 use gig_core::clock::Zone;
 use gig_core::models::{Order, OrderStatus};
 
-/// Months in the bar chart.
 pub const MONTHS: usize = 12;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -27,41 +26,34 @@ pub fn take_home(price_minor: i64, cut_ratio: f64) -> i64 {
     (price_minor as f64 * cut_ratio).round() as i64
 }
 
-/// One delivered, unpaid order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Owed {
     pub order_id: i64,
     pub slug: String,
     pub price_minor: Option<i64>,
     pub currency: String,
-    /// Calendar days since `delivered_at`; `None` when it is missing.
     pub days: Option<i64>,
 }
 
-/// Received in one calendar month.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Month {
-    /// `YYYY-MM`.
     pub label: String,
     pub amount: Amount,
-    /// The orders paid out in the month, newest payout first (the Money
-    /// drill-down, TUI-SPEC 8.2).
+    // Newest payout first, as the picked month lists them (TUI-SPEC 3.3).
     pub order_ids: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Money {
-    /// Delivered and unpaid.
     pub outstanding: Amount,
-    /// Received (paid out by the platform) in the current month / year.
+    // Received means paid out by the platform, not confirmed by the client.
     pub month: Amount,
     pub year: Amount,
-    /// The last `MONTHS` months, oldest first, current month last; months
-    /// without payments are present with zero.
+    // Months without payments are present with zero, so every bar keeps its
+    // slot.
     pub by_month: Vec<Month>,
-    /// Outstanding orders, longest waiting first.
     pub owed: Vec<Owed>,
-    /// Confirmed by the client, platform payout not recorded yet.
+    // Confirmed by the client, platform payout not recorded yet.
     pub awaiting: Amount,
     pub awaiting_orders: usize,
     // The totals above count the label currency only.
@@ -89,13 +81,11 @@ fn add_other(list: &mut Vec<(String, i64)>, o: &Order) {
 }
 
 impl Money {
-    /// Aggregate over all orders. `today` is `YYYY-MM-DD`.
-    ///
-    /// Received money is every order with a `received_at`, keyed by its date
-    /// part (a date from `gig paid --received`, or the copy of `paid_at` the
-    /// V002 migration made). Paid or archived orders with a `paid_at` and no
-    /// `received_at` are awaiting the platform payout. Cancelled orders are
-    /// left out even when they carry dates.
+    // Received money is every order with a `received_at`, keyed by its date
+    // part (a date from `gig paid --received`, or the copy of `paid_at` the
+    // V002 migration made). Paid or archived orders with a `paid_at` and no
+    // `received_at` are awaiting the platform payout. Cancelled orders are
+    // left out even when they carry dates.
     pub fn compute(orders: &[Order], today: &str, zone: &Zone, currency: &str) -> Self {
         let this_month = today.get(..7).unwrap_or("");
         let this_year = today.get(..4).unwrap_or("");
@@ -185,8 +175,6 @@ impl Money {
     }
 }
 
-/// `YYYY-MM` labels of the `n` months ending with the month of `today`,
-/// oldest first. Empty when `today` is not a date.
 pub fn last_months(today: &str, n: usize) -> Vec<String> {
     let parsed = today
         .get(..4)
@@ -205,7 +193,6 @@ pub fn last_months(today: &str, n: usize) -> Vec<String> {
         .collect()
 }
 
-/// Minor units as major units for tight spots: "800", "800.50", "-20".
 pub fn major(minor: i64) -> String {
     let s = gig_core::money::format_minor(minor);
     s.strip_suffix(".00").map(str::to_string).unwrap_or(s)

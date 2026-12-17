@@ -1,23 +1,20 @@
-//! Read-only view of a project's `.gig/JOB.md`: the tail of "## Status" and
-//! the unanswered items of "## Client questions". Older projects use the
-//! Chinese headings "## 状态" and "## 待客户确认"; both are accepted.
-//!
-//! JOB.md is written by agents and by hand, so parsing never fails: a missing
-//! or odd file just yields fewer entries.
+// Read-only: agents and people write JOB.md; the dashboard only shows the
+// tail of "## Status" and the open items of "## Client questions". Older
+// projects use the Chinese headings "## 状态" and "## 待客户确认"; both are
+// accepted. Parsing never fails: a missing or odd file just yields fewer
+// entries.
 
 use std::path::Path;
 
-/// Entries shown in the detail's "Latest status" section.
+// TUI-SPEC 3.2: Latest status shows the last 3 entries.
 pub const STATUS_ENTRIES: usize = 3;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JobMd {
-    /// The file existed and was read.
     pub found: bool,
-    /// The last `STATUS_ENTRIES` entries of "Status", newest first (the
-    /// section is an append-only dated log, so file order is age order).
+    // Newest first: the section is an append-only dated log, so file order is
+    // age order.
     pub status: Vec<String>,
-    /// Items of "Client questions" not marked answered, in file order.
     pub open_questions: Vec<String>,
 }
 
@@ -29,9 +26,8 @@ enum Section {
 }
 
 impl JobMd {
-    /// Read and parse `path`; a missing or unreadable file gives the
-    /// default. Invalid UTF-8 is read lossily: the file exists and its
-    /// sections are still worth showing.
+    // Invalid UTF-8 is read lossily: the file exists and its sections are
+    // still worth showing.
     pub fn load(path: &Path) -> Self {
         match std::fs::read(path) {
             Ok(bytes) => Self::parse(&String::from_utf8_lossy(&bytes)),
@@ -112,7 +108,6 @@ impl JobMd {
         }
     }
 
-    /// The newest status entry, for the Orders list's second line.
     pub fn latest_status(&self) -> Option<&str> {
         self.status.first().map(String::as_str)
     }
@@ -127,7 +122,6 @@ fn heading_section(title: &str) -> Section {
     }
 }
 
-/// A top-level list item: `- `, `* `, `+ `, `1. ` or `1) ` at column 0.
 fn starts_item(line: &str) -> bool {
     marker_len(line).is_some()
 }
@@ -153,16 +147,17 @@ fn strip_marker(line: &str) -> &str {
     line[n..].trim()
 }
 
-/// Template placeholders such as "(none)", "(无)" or "(to fill: ...)".
+// The JOB.md template fills empty sections with these; they are not
+// entries.
 fn is_placeholder(entry: &str) -> bool {
     let e = entry.trim();
     e.starts_with('(') && e.ends_with(')') && !e.contains('\n')
         || e.starts_with('\u{ff08}') && e.ends_with('\u{ff09}')
 }
 
-/// The skill marks answered questions by appending "answered, see decision N"
-/// ("已答, 见决策 N" in Chinese projects); a ticked checkbox counts too.
-/// "unanswered" does not count.
+// The skill marks answered questions by appending "answered, see decision
+// N" ("已答, 见决策 N" in Chinese projects); a ticked checkbox counts too.
+// "unanswered" does not count.
 fn is_answered(entry: &str) -> bool {
     let lower = entry.to_lowercase();
     if lower.contains("已答") || lower.starts_with("[x]") {

@@ -1,12 +1,8 @@
-//! Order and draft actions (TUI-SPEC section 5): the forms and numbered
-//! dialogs the commands open, what a submitted form or a chosen option
-//! turns into, and the gig-core call behind it.
-//!
-//! Everything here is terminal-free so tests can drive it with key events and
-//! a `Ctx`: handlers return an `Effect`, and `App` carries out the effects
-//! that need the terminal ($EDITOR, clipboard, uploads). Every service call
-//! passes the order's slug as the key; `None` would resolve the TUI's own
-//! cwd.
+// TUI-SPEC section 5. Everything here is terminal-free so tests can drive
+// it with key events and a `Ctx`: handlers return an `Effect`, and `App`
+// carries out the effects that need the terminal ($EDITOR, clipboard,
+// uploads). Every service call passes the order's slug as the key; `None`
+// would resolve the TUI's own cwd.
 
 use crate::app::UiState;
 use crate::data::OrderRow;
@@ -25,7 +21,6 @@ use gig_core::services::{archive, artifacts, drafts, orders, packages, validate_
 use gig_core::{Error, Field as CoreField, Result};
 use std::path::PathBuf;
 
-/// Which form is docked, and the order it belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormKind {
     Paid {
@@ -46,13 +41,11 @@ pub enum FormKind {
     Cancel {
         slug: String,
     },
-    /// `/sent` after the channel dialog: the optional note.
     SentNote {
         slug: String,
         package_id: String,
         channel: String,
     },
-    /// `U`: the file path.
     Artifact {
         slug: String,
     },
@@ -60,8 +53,8 @@ pub enum FormKind {
     NewDraft,
 }
 
-/// One gig-core call with the raw form input; parsing happens in `run` so
-/// parse refusals (`invalid_input`) surface like any other refusal.
+// Holds the raw form input: parsing happens in `run` so parse refusals
+// (`invalid_input`) surface like any other refusal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Start {
@@ -95,7 +88,8 @@ pub enum Action {
         score: String,
         note: String,
     },
-    /// Only built from the cancel dialog; runs `cancel(yes=true)`.
+    // Runs `cancel(yes=true)`, so only the cancel dialog, which is the
+    // confirmation, builds it.
     Cancel {
         slug: String,
         reason: String,
@@ -103,21 +97,17 @@ pub enum Action {
     ArchivePreview {
         slug: String,
     },
-    /// `/upload` after the package dialog: dry run, then the uploader
-    /// dialog.
     UploadPreview {
         slug: String,
         package_id: String,
     },
-    /// `/sent` after the package dialog: dry run, then the channel dialog.
     SentPreview {
         slug: String,
         package_id: String,
     },
-    /// Only built from the note form after the channel dialog; runs
-    /// `packages::sent(yes=true)`.
+    // Runs `packages::sent(yes=true)`, so only the note form after the channel
+    // dialog, which is the confirmation, builds it.
     MarkSent(MarkSent),
-    /// `U` after the path form: dry run, then the uploader dialog.
     ArtifactPreview {
         slug: String,
         path: String,
@@ -131,7 +121,7 @@ pub enum Action {
     },
 }
 
-/// Fields of the New order form (TUI-SPEC section 5 `/new`).
+// The fields TUI-SPEC section 5 lists for `/new`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NewOrder {
     pub slug: String,
@@ -144,40 +134,33 @@ pub struct NewOrder {
     pub from_draft: bool,
 }
 
-/// Input of `/sent`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkSent {
     pub slug: String,
     pub package_id: String,
-    /// `phone` or `other`; oss, pan and folder go through `/upload`.
+    // `phone` or `other` only: oss, pan and folder record the send themselves
+    // through `/upload`.
     pub channel: String,
     pub note: String,
 }
 
-/// What the app loop must do after a key press.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     None,
     Refresh,
-    /// Run a gig-core call (`perform`), then refresh.
     Call(Action),
-    /// Ctrl+E: open $EDITOR on field `index` of the docked form.
     EditField(usize),
-    /// Open $EDITOR on a file in place (JOB.md), then refresh.
     EditFile(PathBuf),
-    /// Put a link on the clipboard, or show it when there is none.
     Copy(String),
-    /// Build the job's uploader and start the upload on the worker thread;
-    /// its result line comes when it ends (`App::upload`).
     Upload(UploadJob),
 }
 
-/// Choices of the project type select, as gig-core spells them.
 fn project_types() -> Vec<&'static str> {
     ProjectType::ALL.iter().map(|t| t.as_str()).collect()
 }
 
-/// The draft type select also allows "none".
+// Only the draft select offers it: an order needs a project type, a draft
+// may leave it open.
 const NO_TYPE: &str = "none";
 
 // The form docks in place of the input box and takes every key, as a
@@ -654,8 +637,7 @@ pub fn form_key(ui: &mut UiState, key: crossterm::event::KeyEvent) -> Effect {
     }
 }
 
-/// A click on form field `i` (a locked field keeps the focus where it
-/// is). Leaving a filled field checks it, as Tab does.
+// Leaving a filled field checks it, as Tab does.
 pub fn focus_field(ui: &mut UiState, i: usize) {
     let Some(form) = ui.form.as_mut() else {
         return;
@@ -773,8 +755,8 @@ pub fn field_message(e: &Error) -> String {
     }
 }
 
-/// Every field checked, each problem set on its field; the first one
-/// back for the result line.
+// Checks every field, not only up to the first problem, so each shows its
+// own; the first goes on the result line.
 fn validate(ui: &UiState, form: &mut Form) -> Option<Error> {
     let mut first = None;
     for i in 0..form.fields.len() {
@@ -790,8 +772,8 @@ fn validate(ui: &UiState, form: &mut Form) -> Option<Error> {
     Some(e)
 }
 
-/// A submitted form: a call, or (for cancel) the dialog that confirms it.
-/// A value gig-core's parsers refuse stops it here, under its field.
+// Cancel goes to the dialog that confirms it, not straight to a call. A
+// value gig-core's parsers refuse stops here, under its field.
 fn submit(ui: &mut UiState, mut form: Form) -> Effect {
     if let Some(e) = validate(ui, &mut form) {
         ui.result = Some(ResultLine::refusal(&e));
@@ -876,9 +858,9 @@ fn submit(ui: &mut UiState, mut form: Form) -> Effect {
     Effect::Call(action)
 }
 
-/// The path typed in `U`: `~` expanded, and a relative path taken from the
-/// order's project directory (not from where gig tui was started). The
-/// confirmation shows the absolute path either way.
+// A relative path is taken from the order's project directory, not from
+// where gig tui was started: the file belongs to the order. The
+// confirmation shows the absolute path either way.
 fn resolve_artifact_path(ui: &UiState, slug: &str, typed: &str) -> String {
     let typed = typed.trim();
     if typed.is_empty() {
@@ -900,14 +882,12 @@ fn resolve_artifact_path(ui: &UiState, slug: &str, typed: &str) -> String {
     }
 }
 
-/// Text back from $EDITOR for field `index` of the docked form.
 pub fn set_edited_field(ui: &mut UiState, index: usize, text: &str) {
     if let Some(form) = ui.form.as_mut() {
         form.set_text(index, text);
     }
 }
 
-/// Current text of field `index` of the docked form, for $EDITOR.
 pub fn field_text(ui: &UiState, index: usize) -> String {
     ui.form
         .as_ref()
@@ -1006,11 +986,9 @@ fn label_of(kind: &FormKind, field: CoreField) -> Option<&'static str> {
     Some(label)
 }
 
-/// Run `action` and show the outcome: a result line, a dialog, or a new
-/// order's Detail,
-/// or the refusal verbatim as a red result line with the refused form
-/// back, as typed, the message under the field it refused. The caller
-/// refreshes the snapshot afterwards either way.
+// A refusal shows verbatim as a red result line and brings the refused
+// form back as typed, the message under the field it refused, so it can
+// be fixed in place.
 // Crate-only so a test cannot run a call without the refresh after it;
 // tests go through `App::settle`.
 pub(crate) fn perform(ctx: &Ctx, ui: &mut UiState, action: &Action) {
@@ -1058,7 +1036,7 @@ fn order_title(ctx: &Ctx, slug: &str) -> Result<String> {
     Ok(repo_orders::resolve(&ctx.conn, slug)?.title)
 }
 
-/// The gig-core call behind `action`, with the same arguments the CLI passes.
+// The same arguments the CLI passes, so a refusal reads the same in both.
 pub fn run(ctx: &Ctx, action: &Action) -> Result<Reply> {
     match action {
         Action::Start { slug } => {
@@ -1263,9 +1241,9 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Reply> {
 }
 
 impl Action {
-    /// Text of the spinner row drawn before a call that can take a while on
-    /// the UI thread (hashing a package, walking a project, scaffolding);
-    /// `None` for quick database writes.
+    // These calls run on the UI thread and can take a while (hashing a
+    // package, walking a project, scaffolding), so a spinner row is drawn
+    // first; quick database writes need none.
     pub fn busy_text(&self) -> Option<&'static str> {
         match self {
             Action::UploadPreview { .. } | Action::SentPreview { .. } | Action::MarkSent(_) => {
@@ -1297,9 +1275,8 @@ fn count(name: &str, s: &str) -> Result<i64> {
         .map_err(|_| Error::InvalidInput(format!("{name} must be a whole number, got {s:?}")))
 }
 
-/// Newest link among the order's packages and artifacts: the short link when
-/// there is one, else the full url. A Folder Copy has no link (CONTEXT.md):
-/// its record holds the copy's path, which is never copied for one.
+// A Folder Copy has no link (CONTEXT.md): its record holds the copy's path,
+// which is never copied for one.
 pub fn latest_link(row: &OrderRow) -> Option<String> {
     let packages = row
         .packages
@@ -1454,7 +1431,6 @@ pub fn sent_note_form(slug: &str, package_id: &str, channel: &str) -> Form {
     )
 }
 
-/// `U`: one typed path; `~/` is expanded.
 pub fn artifact_form(slug: &str) -> Form {
     Form::new(
         format!("Upload an artifact \u{b7} {slug}"),
@@ -1465,7 +1441,6 @@ pub fn artifact_form(slug: &str) -> Form {
     )
 }
 
-/// `N`, or `P` on a draft: `from_draft` on and the slug fixed.
 pub fn new_order_form(draft: Option<&Draft>) -> Form {
     let types = project_types();
     let ty = draft
