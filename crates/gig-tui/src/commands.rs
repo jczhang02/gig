@@ -131,7 +131,7 @@ fn link(s: Subject) -> Result<(), &'static str> {
     let r = s.order().ok_or(NEEDS_ORDER)?;
     actions::latest_link(r)
         .map(|_| ())
-        .ok_or("needs an uploaded link")
+        .ok_or("needs a link; the order has none")
 }
 
 fn quote_draft(s: Subject) -> Result<(), &'static str> {
@@ -734,7 +734,7 @@ mod tests {
         );
         assert_eq!(
             why("copy", Subject::Order(queued)),
-            "needs an uploaded link"
+            "needs a link; the order has none"
         );
         assert_eq!(
             why("edit", Subject::Order(queued)),

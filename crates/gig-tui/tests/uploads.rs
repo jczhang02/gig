@@ -298,6 +298,38 @@ fn a_folder_copy_runs_on_the_worker_while_the_dashboard_takes_keys() {
     assert!(!screen(&app).contains("Copying"));
 }
 
+// CONTEXT.md: a Folder Copy has no link. Its record holds the copy's
+// path as `remote_url`, which `y` and `/copy` must not take for one.
+#[test]
+fn y_and_copy_say_a_folder_copy_has_no_link() {
+    let dir = TempDir::new().unwrap();
+    let mut app = app_in(dir.path());
+    let (id, pkg) = checked_package(&mut app, "tk-nolink");
+    press(&mut app, 'u');
+    press(&mut app, '1');
+    let job = upload_job(press(&mut app, '1'));
+    let uploader = uploader_by_name(&app.ctx.config, &app.ctx.paths, &job.uploader).unwrap();
+    app.start_upload(job, uploader);
+    poll_until(&mut app, "the copy", |a| a.ui.upload.is_none());
+    assert_eq!(package_status(&app, id, &pkg), PackageStatus::Sent);
+    app.ui.result = None;
+    let row = app.ui.data.order(id).unwrap();
+    assert!(row.packages[0].remote_url.is_some(), "the copy's path");
+    assert_eq!(actions::latest_link(row), None);
+    for keys in [vec![KeyCode::Char('y')], "/copy\n".chars().map(|c| match c {
+        '\n' => KeyCode::Enter,
+        c => KeyCode::Char(c),
+    }).collect()] {
+        for k in keys {
+            assert_eq!(key(&mut app, k, KeyModifiers::NONE), None, "nothing to copy");
+        }
+        let r = app.ui.result.take().expect("a result line");
+        assert_eq!(r.kind, ResultKind::Warning);
+        assert_eq!(r.text, "/copy needs a link; the order has none");
+        assert_eq!(r.link, None);
+    }
+}
+
 #[test]
 fn a_refused_copy_comes_back_over_the_channel_in_red() {
     let dir = TempDir::new().unwrap();

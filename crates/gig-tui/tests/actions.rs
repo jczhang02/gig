@@ -806,7 +806,7 @@ fn other_forms_reach_gig_core() {
     h.key(KeyCode::Char('y'));
     assert_eq!(
         h.result(ResultKind::Warning),
-        "/copy needs an uploaded link"
+        "/copy needs a link; the order has none"
     );
 
     // The scorecard is for paid orders.

@@ -1191,21 +1191,61 @@ fn new_order_popup(c: &orders::OrderCreated) -> Popup {
 }
 
 /// Newest link among the order's packages and artifacts: the short link when
-/// there is one, else the full url.
+/// there is one, else the full url. A Folder Copy has no link (CONTEXT.md):
+/// its record holds the copy's path, which is never copied for one.
 pub fn latest_link(row: &OrderRow) -> Option<String> {
-    let packages = row.packages.iter().filter_map(|p| {
-        let link = p.short_url.clone().or_else(|| p.remote_url.clone())?;
-        let at = p.sent_at.clone().unwrap_or_else(|| p.updated_at.clone());
-        Some((at, link))
-    });
-    let artifacts = row.artifacts.iter().filter_map(|a| {
-        let link = a.short_url.clone().or_else(|| a.remote_url.clone())?;
-        Some((a.uploaded_at.clone(), link))
-    });
+    let packages = row
+        .packages
+        .iter()
+        .filter(|p| !folder_package(p))
+        .filter_map(|p| {
+            let link = p.short_url.clone().or_else(|| p.remote_url.clone())?;
+            let at = p.sent_at.clone().unwrap_or_else(|| p.updated_at.clone());
+            Some((at, link))
+        });
+    let artifacts = row
+        .artifacts
+        .iter()
+        .filter(|a| !folder_artifact(a))
+        .filter_map(|a| {
+            let link = a.short_url.clone().or_else(|| a.remote_url.clone())?;
+            Some((a.uploaded_at.clone(), link))
+        });
     packages
         .chain(artifacts)
         .max_by(|a, b| a.0.cmp(&b.0))
         .map(|(_, link)| link)
+}
+
+// A package sent by a Folder Copy: its channel says so, and its uploader
+// names the folder.
+pub fn folder_package(p: &gig_core::models::Package) -> bool {
+    p.channel == Some(Channel::Folder) || is_folder_uploader(p.uploader.as_deref())
+}
+
+// An artifact has no channel; only its uploader tells a Folder Copy.
+pub fn folder_artifact(a: &gig_core::models::Artifact) -> bool {
+    is_folder_uploader(a.uploader.as_deref())
+}
+
+fn is_folder_uploader(name: Option<&str>) -> bool {
+    name.is_some_and(|n| matches!(UploaderName::parse(n), Ok(UploaderName::Folder(_))))
+}
+
+/// The link a package or artifact gives the client, if any: the Short
+/// Link, else the URL (a Pan Share's carries its code).
+pub fn package_link(p: &gig_core::models::Package) -> Option<&str> {
+    if folder_package(p) {
+        return None;
+    }
+    p.short_url.as_deref().or(p.remote_url.as_deref())
+}
+
+pub fn artifact_link(a: &gig_core::models::Artifact) -> Option<&str> {
+    if folder_artifact(a) {
+        return None;
+    }
+    a.short_url.as_deref().or(a.remote_url.as_deref())
 }
 
 fn minor_text(m: Option<i64>) -> String {
