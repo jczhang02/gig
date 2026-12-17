@@ -1,6 +1,7 @@
-//! Order detail (TUI-DESIGN.md section 9): the right pane at Medium and
-//! Wide, full screen at Narrow and from History and Money. Shows the order
-//! the actions apply to.
+//! Order detail in its 2026-09-29 form, full screen (`Enter` on an order in
+//! Orders, History or Money) until issue 07 restyles it. Shows the order
+//! the actions apply to. `full: false` is the 2-line-capped form of the
+//! old right pane, which Orders no longer has.
 //!
 //! Lines are wrapped here, not by the Paragraph, so continuation rows keep
 //! their hanging indent and the row count is known: a detail taller than

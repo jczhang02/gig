@@ -2,10 +2,9 @@
 //! cancelled included, newest first, flat. `Enter` opens the detail full
 //! screen.
 
-use super::orders::{GAP, PRICE, SLUG, STATUS};
 use super::{
     banded, cell, cell_right, empty, empty_right, gap, highlighted, marker, price_cell,
-    status_chip, status_style, window_start,
+    status_chip, status_style, window_start, GAP, PRICE, SLUG, STATUS,
 };
 use crate::data::{day_part, Group, OrderRow};
 use crate::ui::{BodyClass, RenderCx, MIN_TITLE};

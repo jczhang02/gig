@@ -28,10 +28,12 @@ pub enum Target {
     Key(KeyEvent),
     // The unfocused input box: a click focuses it.
     Input,
-    /// A row of the Orders or History list.
+    /// A row of the Orders or History list, its expansion included.
     Order(i64),
-    /// A row of the Drafts list.
+    /// A quote-draft row of the Orders list.
     Draft(i64),
+    // The Received tiles open Money.
+    View(crate::app::View),
     /// A row of the Money outstanding table.
     Owed(i64),
     /// A month slot of the Money chart, by its index (0 is the oldest).
@@ -153,14 +155,14 @@ impl Map {
     }
 }
 
-/// The key a hint names: `Enter`, `Esc`, `Tab`, `Space`, or one character.
-/// Compound hints (`1-4`, `+ -`, `↑↓`) are not buttons.
+/// The key a hint names: `Enter`, `Esc`, `Tab`, `Space` (any case), or
+/// one character. Compound hints (`1-3`, `+ -`, `↑↓`) are not buttons.
 pub fn key_of(hint: &str) -> Option<KeyEvent> {
     let code = match hint {
-        "Enter" => KeyCode::Enter,
-        "Esc" => KeyCode::Esc,
-        "Tab" => KeyCode::Tab,
-        "Space" => KeyCode::Char(' '),
+        "Enter" | "enter" => KeyCode::Enter,
+        "Esc" | "esc" => KeyCode::Esc,
+        "Tab" | "tab" => KeyCode::Tab,
+        "Space" | "space" => KeyCode::Char(' '),
         _ => {
             let mut chars = hint.chars();
             let c = chars.next()?;
@@ -299,7 +301,7 @@ mod tests {
             Span::raw("?"),
             Span::raw(" keys"),
             Span::raw("  "),
-            Span::raw("1-4"),
+            Span::raw("1-3"),
             Span::raw(" views"),
             Span::raw("  "),
             Span::raw("Esc"),
@@ -323,7 +325,7 @@ mod tests {
         assert_eq!(key(20), None);
         assert_eq!(key(26), None, "the group dot");
         assert_eq!(key(27), press('?'));
-        // `1-4` is not a button; `Esc` is.
+        // `1-3` is not a button; `Esc` is.
         let one_to_four = 27 + 6 + 2;
         assert_eq!(key(one_to_four), None);
         let esc = one_to_four + 9 + 2;
@@ -341,10 +343,11 @@ mod tests {
     #[test]
     fn keys_of_hints() {
         assert_eq!(key_of("Enter").unwrap().code, KeyCode::Enter);
+        assert_eq!(key_of("enter").unwrap().code, KeyCode::Enter);
         assert_eq!(key_of("Space").unwrap().code, KeyCode::Char(' '));
         assert_eq!(key_of("N").unwrap().modifiers, KeyModifiers::SHIFT);
         assert_eq!(key_of("$").unwrap().code, KeyCode::Char('$'));
-        for compound in ["1-4", "+ -", "\u{2191}\u{2193}", ""] {
+        for compound in ["1-3", "+ -", "\u{2191}\u{2193}", ""] {
             assert_eq!(key_of(compound), None, "{compound}");
         }
     }
@@ -533,8 +536,27 @@ mod events {
         click_xy(&mut s, 80, 24, 40, y + 1, t0 + MS(900));
         assert_eq!(s.selected, Some(10));
         // Header and group headings select nothing.
-        click_on(&mut s, 80, 24, "owed", 2, t0 + MS(2000));
+        click_on(&mut s, 80, 24, "Owed  3", 5, t0 + MS(2000));
+        click_on(&mut s, 80, 24, "orders", 0, t0 + MS(3000));
         assert_eq!(s.selected, Some(10));
+    }
+
+    #[test]
+    fn hints_on_the_next_line_are_buttons_and_tiles_open_their_rows() {
+        let t0 = Instant::now();
+        let mut s = state();
+        // `p paid` on the selected row's Next line presses `p`.
+        let out = click_on(&mut s, 120, 36, "p paid", 2, t0);
+        assert_eq!(out, Outcome::Act(Effect::None));
+        assert!(matches!(s.popup, Some(Popup::Form(_))), "{:?}", s.popup);
+        s.popup = None;
+        // The Owed tile selects the first owed row; the others open Money.
+        s.selected = Some(2);
+        click_on(&mut s, 120, 36, "Owed", 2, t0 + MS(1000));
+        assert_eq!(s.selected, Some(7));
+        assert_eq!(s.view, View::Orders);
+        click_on(&mut s, 120, 36, "Received in 2026", 2, t0 + MS(2000));
+        assert_eq!(s.view, View::Money);
     }
 
     #[test]
@@ -556,9 +578,10 @@ mod events {
         let mut s = state();
         // The view indicator is Tab.
         click_on(&mut s, 120, 36, "\u{25b8}\u{25b8} orders", 35, t0);
-        assert_eq!(s.view, View::Drafts);
-        click_on(&mut s, 120, 36, "tab to switch", 35, t0 + MS(1000));
         assert_eq!(s.view, View::Money);
+        click_on(&mut s, 120, 36, "tab to switch", 35, t0 + MS(1000));
+        assert_eq!(s.view, View::History);
+        s.view = View::Money;
         // `? for shortcuts` opens the panel; a click outside closes it.
         click_on(&mut s, 120, 36, "? for", 35, t0);
         assert_eq!(s.focus, Focus::Panel(Panel::Shortcuts));
@@ -578,7 +601,7 @@ mod events {
         // The header is not a button.
         s.focus = Focus::List;
         click_on(&mut s, 120, 36, "gig", 0, t0);
-        click_on(&mut s, 120, 36, "owed", 0, t0);
+        click_on(&mut s, 120, 36, "orders", 0, t0);
         assert_eq!((s.view, s.focus), (View::Orders, Focus::List));
     }
 
@@ -661,7 +684,8 @@ mod events {
         assert_eq!(s.selected, Some(6));
         wheel_at(&mut s, 120, 36, x, y, false);
         assert_eq!(s.selected, Some(7));
-        // Over the detail pane: it scrolls when it is taller than the pane.
+        // Over the full-screen detail: it scrolls when it is taller than
+        // the body.
         s.selected = Some(3);
         let notes: String = (1..=5)
             .map(|d| format!("[2026-09-0{d}T10:00:00Z] note {d}\n"))
@@ -669,23 +693,23 @@ mod events {
         for r in &mut s.data.orders {
             r.notes = crate::data::parse_notes(&notes);
         }
+        s.detail_open = true;
         draw(&s, 120, 16);
         let max = s.detail_scroll.max.get();
         assert!(max > 0, "the detail must overflow at 120x16");
-        let pane = ui::shell(ratatui::layout::Rect::new(0, 0, 120, 16), &s)
-            .pane
-            .unwrap();
-        wheel_at(&mut s, 120, 16, pane.x + 2, pane.y + 2, true);
+        let body = ui::shell(ratatui::layout::Rect::new(0, 0, 120, 16), &s).body;
+        wheel_at(&mut s, 120, 16, body.x + 2, body.y + 2, true);
         assert_eq!(s.detail_scroll.offset, super::WHEEL_ROWS.min(max));
-        assert_eq!(s.selected, Some(3), "the list stays put");
-        wheel_at(&mut s, 120, 16, pane.x + 2, pane.y + 2, false);
+        assert_eq!(s.selected, Some(3), "the selection stays put");
+        wheel_at(&mut s, 120, 16, body.x + 2, body.y + 2, false);
         assert_eq!(s.detail_scroll.offset, 0);
         // Over the header or the dock: nothing.
         wheel_at(&mut s, 120, 16, 5, 0, true);
         wheel_at(&mut s, 120, 16, 5, 15, true);
         wheel_at(&mut s, 120, 16, 5, 13, true);
-        assert_eq!(s.selected, Some(3));
+        assert_eq!((s.selected, s.detail_scroll.offset), (Some(3), 0));
         // The shortcuts panel is modal: the list under it does not move.
+        s.detail_open = false;
         s.focus = Focus::Panel(Panel::Shortcuts);
         wheel_at(&mut s, 120, 36, x, 3, true);
         assert_eq!(s.selected, Some(3));
@@ -823,7 +847,7 @@ mod events {
         s.focus = Focus::Input(InputMode::Command);
         s.command = "/pa".into();
         click_on(&mut s, 120, 36, "tab to switch", 35, t0);
-        assert_eq!(s.view, View::Drafts);
+        assert_eq!(s.view, View::Money);
         assert_eq!(s.focus, Focus::List);
         assert_eq!(s.command, "");
         // A popup that opened over the box (a finished upload) takes its
@@ -839,35 +863,28 @@ mod events {
     }
 
     #[test]
-    fn the_wheel_over_the_notes_pane_moves_the_draft_selection() {
+    fn quote_draft_rows_select_and_double_click_shows_notes() {
+        let t0 = Instant::now();
         let mut s = state();
-        s.view = View::Drafts;
         for (id, slug) in [(2, "dr-two"), (1, "dr-one")] {
-            s.data.drafts.push(gig_core::models::Draft {
-                id,
-                slug: slug.into(),
-                title: Some(slug.into()),
-                material_path: None,
-                project_type: None,
-                notes_dir: "/nonexistent".into(),
-                status: gig_core::models::DraftStatus::Open,
-                drop_reason: None,
-                notes_snapshot: None,
-                promoted_order_id: None,
-                created_at: "2026-09-19T00:00:00Z".into(),
-                closed_at: None,
-            });
+            s.data
+                .drafts
+                .push(crate::data::tests::draft(id, slug, "2026-09-19T00:00:00Z"));
         }
-        let ids: Vec<i64> = s.draft_list().iter().map(|d| d.id).collect();
-        assert_eq!(ids.len(), 2);
-        s.selected_draft = Some(ids[0]);
-        crate::actions::draft_notes(&mut s, true);
-        assert!(s.notes_pane.is_some());
-        let buf = draw(&s, 160, 45);
-        let (x, y) = find(&buf, "Notes");
-        drop(buf);
-        wheel_at(&mut s, 160, 45, x + 2, y + 1, true);
-        assert_eq!(s.selected_draft, Some(ids[1]));
+        click_on(&mut s, 120, 40, "dr-one", 2, t0);
+        assert_eq!(s.selected_draft().map(|d| d.slug.as_str()), Some("dr-one"));
+        assert_eq!(s.selected_order(), None, "no order under the selection");
+        // Double-click: the NOTES.md tail, here the reason there is none.
+        click_on(&mut s, 120, 40, "dr-one", 2, t0 + MS(100));
+        let r = s.result.clone().expect("a result line");
+        assert!(r.text.contains("no NOTES.md in /nonexistent"), "{}", r.text);
+        // The wheel moves on through the drafts, an order click leaves them.
+        let buf = draw(&s, 120, 40);
+        let (x, y) = find(&buf, "dr-one");
+        wheel_at(&mut s, 120, 40, x, y, false);
+        assert_eq!(s.selected_draft().map(|d| d.slug.as_str()), Some("dr-two"));
+        click_on(&mut s, 120, 40, " o6  ", 2, t0 + MS(5000));
+        assert_eq!((s.selected, s.selected_draft), (Some(6), None));
     }
 
     #[test]
@@ -913,23 +930,18 @@ mod events {
         }
         s.selected = Some(6);
         let copy = Outcome::Act(Effect::Copy("https://go.jczhang.cc/0a1b2c3d".into()));
-        // In the list's second line and in the detail pane.
+        // On the Package line of the expansion.
         let buf = draw(&s, 120, 36);
         let (x1, y1) = find(&buf, "go.jczhang.cc");
-        assert!(x1 < ui::split(120).0, "the first one is in the list");
         assert_eq!(click_xy(&mut s, 120, 36, x1 + 5, y1, t0), copy);
-        let (x2, y2) = find_from(&buf, "go.jczhang.cc", y1 + 1)
-            .or_else(|| {
-                // Same row: search right of the list.
-                (0..36).find_map(|y| {
-                    let (x, _) = find_from(&buf, "go.jczhang.cc", y)?;
-                    (x > x1).then_some((x, y))
-                })
-            })
-            .unwrap();
-        assert_eq!(click_xy(&mut s, 120, 36, x2, y2, t0), copy);
         // Next to the link, the row just selects.
-        assert_eq!(click_xy(&mut s, 120, 36, x1 - 3, y1, t0), Outcome::None);
+        assert_eq!(click_xy(&mut s, 120, 36, 12, y1, t0), Outcome::None);
+        assert_eq!(s.selected, Some(6));
+        // In the full-screen detail.
+        s.detail_open = true;
+        let buf = draw(&s, 120, 36);
+        let (x2, y2) = find(&buf, "go.jczhang.cc");
+        assert_eq!(click_xy(&mut s, 120, 36, x2, y2, t0), copy);
     }
 
     fn settings() -> crate::settings::Settings {

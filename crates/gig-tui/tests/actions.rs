@@ -387,9 +387,10 @@ fn new_order_scaffolds_like_the_cli() {
 #[test]
 fn drafts_new_and_promote() {
     let mut h = Harness::new();
-    h.key(KeyCode::Char('2'));
-    assert_eq!(h.ui.view, View::Drafts);
-    h.key(KeyCode::Char('N'));
+    h.register("tk-order", Some(1000));
+    // `D` registers a quote draft from Orders; it joins the list as the
+    // last group.
+    h.key(KeyCode::Char('D'));
     h.chars("tk-draft");
     h.key(KeyCode::Tab);
     h.chars("Draft title");
@@ -399,29 +400,39 @@ fn drafts_new_and_promote() {
     h.key(KeyCode::Right); // none -> tool
     h.key(KeyCode::Enter);
     h.done("created draft tk-draft");
-
-    // Enter shows the tail of NOTES.md, read only.
-    let d = h.ui.selected_draft().unwrap().clone();
+    assert_eq!(h.ui.view, View::Orders);
+    let slugs: Vec<&str> = h.ui.entries().iter().map(|e| e.slug()).collect();
+    assert_eq!(slugs, ["tk-order", "tk-draft"]);
+    // The last NOTES.md line is read for the expansion.
+    let d = h.ui.data.open_drafts().next().unwrap().clone();
     let notes = Path::new(&d.notes_dir).join("NOTES.md");
     let body: String = (1..=50).map(|i| format!("line {i}\n")).collect();
-    std::fs::write(&notes, &body).unwrap();
-    // Medium and Wide: a pane with the last 30 lines; Enter again closes it.
-    h.key(KeyCode::Enter);
-    let pane = h.ui.notes_pane.clone().expect("notes pane at 200 columns");
-    assert_eq!(pane.lines.len(), 30);
-    assert_eq!(pane.lines.last().map(String::as_str), Some("line 50"));
-    assert_eq!(h.ui.popup, None);
-    h.key(KeyCode::Enter);
-    assert_eq!(h.ui.notes_pane, None);
-    // Narrow: the popup.
-    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-    assert_eq!(h.ui.handle_key(enter, 80), Outcome::None);
-    let text = h.popup_text();
-    assert!(text.starts_with("notes tk-draft"), "{text}");
-    assert!(text.contains("(20 earlier lines)") && text.contains("line 50"));
-    assert!(!text.contains("line 20\n"));
-    h.key(KeyCode::Esc);
-    assert_eq!(std::fs::read_to_string(&notes).unwrap(), body);
+    std::fs::write(&notes, format!("{body}\n\n")).unwrap();
+    h.refresh();
+    assert_eq!(
+        h.ui.data.last_notes_line.get(&d.id).map(String::as_str),
+        Some("line 50")
+    );
+
+    // Down onto the draft; Enter shows the tail of NOTES.md, read only, at
+    // every width.
+    h.key(KeyCode::Down);
+    assert_eq!(h.ui.selected_draft().map(|x| x.id), Some(d.id));
+    for w in [80, 200] {
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(h.ui.handle_key(enter, w), Outcome::None);
+        let text = h.popup_text();
+        assert!(text.starts_with("notes tk-draft"), "{text}");
+        // 50 lines and 2 blank ones: the last 30 of them.
+        assert!(
+            text.contains("(22 earlier lines)") && text.contains("line 50"),
+            "{text}"
+        );
+        assert!(!text.contains("line 22\n"));
+        assert!(!h.ui.detail_open);
+        h.key(KeyCode::Esc);
+    }
+    assert!(std::fs::read_to_string(&notes).unwrap().starts_with(&body));
 
     h.key(KeyCode::Char('P'));
     match &h.ui.popup {
@@ -1091,10 +1102,9 @@ fn pastes_type_text_and_never_run_keys() {
     let mut h = Harness::new();
     let id = h.register("tk-paste", Some(1000));
     h.deliver(id);
-    // In the list a paste does nothing: no `s`, `x` or `a` runs.
-    h.ui.handle_paste("start x archive\ny");
+    // In the list a paste does nothing: no `s`, `x` or `A` runs.
+    h.ui.handle_paste("start x Archive\ny");
     assert_eq!(h.ui.popup, None);
-    assert!(!h.ui.show_closed);
     assert_eq!(h.order("tk-paste").status, OrderStatus::Delivered);
     // Into the cancel form: the newline does not submit, `y` is text.
     h.key(KeyCode::Char('x'));

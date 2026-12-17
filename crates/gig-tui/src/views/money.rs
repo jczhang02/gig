@@ -2,8 +2,9 @@
 //! month for the last 12 months as unboxed bars, and the outstanding
 //! table.
 
-use super::orders::{GAP, PRICE, SLUG};
-use super::{banded, cell, cell_right, empty_right, gap, marker, price_cell, DOT};
+use super::{
+    banded, cell, cell_right, empty_right, gap, marker, price_cell, DOT, GAP, PRICE, SLUG,
+};
 use crate::data::money::{Amount, Month};
 use crate::data::{day_part, Group};
 use crate::mouse::Target;

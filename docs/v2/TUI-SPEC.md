@@ -28,7 +28,7 @@ Focus is in one of three places: the list (default), the input box, or a docked 
 - One list, grouped in this order: Owed (delivered), In warranty (paid; includes paid orders waiting for archive), In progress, Queued, Quote drafts (open drafts). Each group heading shows its count and total. Sorting inside a group: days in status, descending. Archived and cancelled orders are in History only (the `a` toggle is removed).
 - A row: slug, status chip, days in status, price, title. A quote draft row: slug, chip `draft`, age, title.
 - The selected row expands in place to at most 5 lines: next action with the keys that apply, up to two **Client Packages** (kind, status, channel and date, **Short Link** or **Pan Share**), the latest JOB.md status entry, open client questions (count). A selected quote draft shows its material path and the last NOTES.md line.
-- Recent: the rows left below the list show recent activity across active orders, newest first: lifecycle dates (created, started, delivered, paid, received), package sends with channel, the events `check_rejected`, `preview_sent`, `warranty_start`, `payout_received`, and stamped notes. Hidden when fewer than 4 rows are left.
+- Recent: the rows left below the list show recent activity across active orders, newest first: lifecycle dates (created, started, delivered, paid, received), package sends with channel, the events `check_rejected`, `preview_sent`, `warranty_start`, `payout_received`, and stamped notes. It covers the orders the list shows, so a filter narrows it too. Hidden when fewer than 4 rows are left.
 - `Enter` opens Detail; on a quote draft, Detail shows NOTES.md.
 
 ### 3.2 Detail
@@ -103,7 +103,7 @@ Settings view: schema-driven as before (gig-core's settings schema); editable ke
 
 ## 9. Mouse
 
-On by default; `M` toggles capture. Click a row: select; double-click: Detail. Wheel: scroll the pane under the pointer. Click a command in the menu, an option in a dialog, a field in a form: same as choosing it by key. Click a link (a result line's too): copy it, with a result line (never opens a browser). Click the unfocused input box: focus it, to filter where the view has a list and to type a command elsewhere. `?` and the view name on the status line act as their keys, with the input box focused too: the click leaves the box as `Enter` does, keeping a filter and dropping a half-typed command. Click outside the dock while a panel is open: `Esc`. Money: click a bar to select its month. No hover effects, no drag, no context menus.
+On by default; `M` toggles capture. Click a row: select; double-click: Detail. Wheel: scroll the pane under the pointer. Click a command in the menu, an option in a dialog, a field in a form: same as choosing it by key. Click a link (a result line's too): copy it, with a result line (never opens a browser). Click the unfocused input box: focus it, to filter where the view has a list and to type a command elsewhere. Key hints on the selected row act as their keys. `?` and the view name on the status line act as their keys, with the input box focused too: the click leaves the box as `Enter` does, keeping a filter and dropping a half-typed command. Click outside the dock while a panel is open: `Esc`. Money: click a bar to select its month. No hover effects, no drag, no context menus.
 
 ## 10. Tests
 
