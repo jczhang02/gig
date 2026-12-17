@@ -542,6 +542,195 @@ fn yes_gates_and_error_envelope() {
     assert_eq!(env.err(&["show", "p"]), "not_found");
 }
 
+// Written out by hand: agents parse this envelope, so a change of key
+// order, spacing or wording would break them even where the code stays.
+fn refusal_text(command: &str, code: &str, message: &str) -> String {
+    let message = serde_json::to_string(message).unwrap();
+    format!(
+        "{{\n  \"command\": \"{command}\",\n  \"error\": {{\n    \"code\": \"{code}\",\n    \"message\": {message}\n  }},\n  \"ok\": false\n}}\n"
+    )
+}
+
+// The refusals the dashboard shows under a form field carry that field
+// inside gig-core; the CLI prints them as it did before they did.
+#[test]
+fn refusals_print_the_same_json_envelope_byte_for_byte() {
+    let env = Env::new();
+    env.ok(&["new", "p", "--title", "t", "--price", "800"]);
+    env.ok(&["new", "np", "--title", "t"]);
+    fs::create_dir_all(env.dev().join("taken")).unwrap();
+    let folder = env.root.path().join("a-folder");
+    fs::create_dir_all(&folder).unwrap();
+    let missing = env.root.path().join("missing.pdf");
+    let folder_s = folder.display().to_string();
+    let missing_s = missing.display().to_string();
+    let slug_rule =
+        "1-64 lowercase ASCII letters, digits, '-', '_' or '.', starting with a letter or digit";
+    let cases: Vec<(Vec<&str>, String)> = vec![
+        (
+            vec!["new", "Bad Slug", "--title", "t"],
+            refusal_text(
+                "new",
+                "invalid_input",
+                &format!("invalid input: invalid slug \"Bad Slug\": {slug_rule}"),
+            ),
+        ),
+        (
+            vec!["new", "blank", "--title", "  "],
+            refusal_text("new", "invalid_input", "invalid input: title is empty"),
+        ),
+        (
+            vec!["new", "taken", "--title", "t"],
+            refusal_text(
+                "new",
+                "invalid_input",
+                &format!(
+                    "invalid input: {} already exists; pass --adopt to register it as is",
+                    env.dev().join("taken").display()
+                ),
+            ),
+        ),
+        (
+            vec!["new", "ghost", "--title", "t", "--from-draft"],
+            refusal_text("new", "not_found", "not found: draft ghost"),
+        ),
+        (
+            vec!["price", "p", "--amount=-5", "--reason", "x"],
+            refusal_text(
+                "price",
+                "invalid_input",
+                "invalid input: price must not be negative",
+            ),
+        ),
+        (
+            vec!["price", "p", "--amount", "900", "--reason", " "],
+            refusal_text("price", "invalid_input", "invalid input: reason is empty"),
+        ),
+        (
+            vec!["change", "p", "--desc", " "],
+            refusal_text(
+                "change",
+                "invalid_input",
+                "invalid input: description is empty",
+            ),
+        ),
+        (
+            vec!["change", "p", "--desc", "x", "--price-delta=-900"],
+            refusal_text(
+                "change",
+                "invalid_input",
+                "invalid input: price must not be negative",
+            ),
+        ),
+        (
+            vec!["change", "np", "--desc", "x", "--price-delta", "5"],
+            refusal_text(
+                "change",
+                "invalid_input",
+                "invalid input: np has no price to change; set one with gig price first",
+            ),
+        ),
+        (
+            vec!["note", "--order", "p", " "],
+            refusal_text("note", "invalid_input", "invalid input: note is empty"),
+        ),
+        (
+            vec![
+                "scorecard",
+                "p",
+                "--decisions=-1",
+                "--repeat-questions",
+                "0",
+                "--cleanups",
+                "0",
+                "--report-reworks",
+                "0",
+                "--score",
+                "3",
+            ],
+            refusal_text(
+                "scorecard",
+                "invalid_input",
+                "invalid input: decisions must not be negative",
+            ),
+        ),
+        (
+            vec![
+                "scorecard",
+                "p",
+                "--decisions",
+                "0",
+                "--repeat-questions",
+                "0",
+                "--cleanups",
+                "0",
+                "--report-reworks",
+                "0",
+                "--score",
+                "7",
+            ],
+            refusal_text(
+                "scorecard",
+                "invalid_input",
+                "invalid input: score must be 1..5",
+            ),
+        ),
+        (
+            vec!["cancel", "p", "--reason", " "],
+            refusal_text("cancel", "invalid_input", "invalid input: reason is empty"),
+        ),
+        (
+            vec!["paid", "p", "--amount=-5"],
+            refusal_text(
+                "paid",
+                "invalid_input",
+                "invalid input: amount must not be negative",
+            ),
+        ),
+        (
+            vec!["artifact", "upload", "--order", "p", &folder_s],
+            refusal_text(
+                "artifact upload",
+                "unsafe_package",
+                &format!("unsafe package: {folder_s} is not a regular file"),
+            ),
+        ),
+        (
+            vec!["artifact", "upload", "--order", "p", &missing_s],
+            refusal_text(
+                "artifact upload",
+                "io",
+                &format!(
+                    "path {missing_s} is not accessible: No such file or directory (os error 2)"
+                ),
+            ),
+        ),
+        (
+            vec!["draft", "new", "p"],
+            refusal_text(
+                "draft new",
+                "invalid_input",
+                "invalid input: an order named p already exists",
+            ),
+        ),
+        (
+            vec!["show", "nope"],
+            refusal_text("show", "not_found", "not found: order \"nope\""),
+        ),
+    ];
+    for (args, want) in cases {
+        let out = Command::new(env!("CARGO_BIN_EXE_gig"))
+            .args(&args)
+            .env("GIG_HOME", env.root.path())
+            .current_dir(env.root.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), want, "{args:?}");
+        assert!(out.stderr.is_empty(), "{args:?}");
+    }
+}
+
 #[test]
 fn adopt_registers_without_touching_files() {
     let env = Env::new();

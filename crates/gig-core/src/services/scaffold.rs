@@ -4,7 +4,7 @@ use super::git;
 use crate::config::Config;
 use crate::models::Order;
 use crate::templates;
-use crate::{clock, Error, Result};
+use crate::{clock, Error, Field, Result};
 use std::path::{Path, PathBuf};
 
 pub struct Scaffolded {
@@ -74,7 +74,8 @@ pub fn create(
         return Err(Error::InvalidInput(format!(
             "{} already exists; use --adopt to register an existing directory",
             dev_path.display()
-        )));
+        ))
+        .at(Field::Slug));
     }
     let tdir = &config.general.templates_dir;
     let missing = templates::missing(tdir);

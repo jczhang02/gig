@@ -22,7 +22,7 @@ use gig_core::models::{Channel, Draft, OrderStatus, PackageKind, ProjectType};
 use gig_core::money::{format_minor, parse_amount};
 use gig_core::repo::orders as repo_orders;
 use gig_core::services::{archive, artifacts, drafts, orders, packages, validate_slug, Ctx};
-use gig_core::{Error, Result};
+use gig_core::{Error, Field as CoreField, Result};
 use std::path::PathBuf;
 
 /// Which form is docked, and the order it belongs to.
@@ -767,7 +767,7 @@ fn slug_taken(ui: &UiState, kind: &FormKind, slug: &str) -> bool {
 // Without the `invalid input:` gig-core's display adds: the result line
 // keeps the code, and the field has few cells.
 pub fn field_message(e: &Error) -> String {
-    match e {
+    match e.inner() {
         Error::InvalidInput(m) => m.clone(),
         other => other.to_string(),
     }
@@ -974,39 +974,36 @@ impl Created {
     }
 }
 
-// The field travels with the error so the reopened form can show the
-// message where the refused value is.
-#[derive(Debug)]
-pub struct Refusal {
-    pub error: Error,
-    pub field: Option<&'static str>,
-}
-
-impl From<Error> for Refusal {
-    fn from(error: Error) -> Self {
-        Self { error, field: None }
-    }
-}
-
 // A parse of one field alone: its refusal can only be about that field.
-fn at(label: &'static str) -> impl Fn(Error) -> Refusal {
-    move |error| Refusal {
-        error,
-        field: Some(label),
-    }
+fn at(field: CoreField) -> impl Fn(Error) -> Error {
+    move |e| e.at(field)
 }
 
-// gig-core's service refusals carry no field, but word their messages
-// after the input (`reason is empty`, `score must be 1..5`).
-fn naming(fields: &'static [(&'static str, &'static str)]) -> impl Fn(Error) -> Refusal {
-    move |error| {
-        let text = error.to_string();
-        let field = fields
-            .iter()
-            .find(|(needle, _)| text.contains(needle))
-            .map(|(_, label)| *label);
-        Refusal { error, field }
-    }
+// gig-core names the input a refusal is about; this is where each form
+// shows that input. A field no form edits stays on the result line.
+fn label_of(kind: &FormKind, field: CoreField) -> Option<&'static str> {
+    use CoreField as F;
+    let label = match (kind, field) {
+        (FormKind::Paid { .. }, F::Date) => "date",
+        (FormKind::Paid { .. }, F::Amount) => "amount",
+        (FormKind::Price { .. }, F::Price) => "amount",
+        (FormKind::Price { .. } | FormKind::Cancel { .. }, F::Reason) => "reason",
+        (FormKind::Change { .. }, F::Description) => "description",
+        (FormKind::Change { .. }, F::PriceDelta) => "price delta",
+        (FormKind::Note { .. }, F::Note) => "text",
+        (FormKind::Scorecard { .. }, F::Decisions) => "decisions",
+        (FormKind::Scorecard { .. }, F::RepeatQuestions) => "repeat qs",
+        (FormKind::Scorecard { .. }, F::Cleanups) => "cleanups",
+        (FormKind::Scorecard { .. }, F::ReportReworks) => "report reworks",
+        (FormKind::Scorecard { .. }, F::Score) => "score",
+        (FormKind::Artifact { .. }, F::Path) => "path",
+        (FormKind::NewOrder | FormKind::NewDraft, F::Slug) => "slug",
+        (FormKind::NewOrder | FormKind::NewDraft, F::ProjectType) => "type",
+        (FormKind::NewOrder, F::Title) => "title",
+        (FormKind::NewOrder, F::Price) => "price",
+        _ => return None,
+    };
+    Some(label)
 }
 
 /// Run `action` and show the outcome: a result line, a dialog, or a new
@@ -1042,13 +1039,13 @@ pub fn perform(ctx: &Ctx, ui: &mut UiState, action: &Action) {
             ui.open_dialog(*d);
             ui.last_form = None;
         }
-        Err(r) => {
-            ui.result = Some(ResultLine::refusal(&r.error));
+        Err(e) => {
+            ui.result = Some(ResultLine::refusal(&e));
             let Some(mut form) = ui.last_form.take() else {
                 return;
             };
-            if let Some(label) = r.field {
-                form.refuse(label, field_message(&r.error));
+            if let Some(label) = e.field().and_then(|f| label_of(&form.kind, f)) {
+                form.refuse(label, field_message(&e));
             }
             open(ui, form);
         }
@@ -1060,20 +1057,15 @@ fn order_title(ctx: &Ctx, slug: &str) -> Result<String> {
 }
 
 /// The gig-core call behind `action`, with the same arguments the CLI passes.
-pub fn run(ctx: &Ctx, action: &Action) -> std::result::Result<Reply, Refusal> {
+pub fn run(ctx: &Ctx, action: &Action) -> Result<Reply> {
     match action {
         Action::Start { slug } => {
             let o = orders::start(ctx, Some(slug))?;
             Ok(Reply::Done(format!("started {slug}: now {}", o.status)))
         }
         Action::Paid { slug, date, amount } => {
-            let date = non_empty(date);
-            if let Some(d) = date {
-                clock::parse_date(d).map_err(at("date"))?;
-            }
-            let amount = opt_amount(amount).map_err(at("amount"))?;
-            let o = orders::paid(ctx, Some(slug), date, amount, None, None)
-                .map_err(naming(&[("amount must", "amount")]))?;
+            let amount = opt_amount(amount).map_err(at(CoreField::Amount))?;
+            let o = orders::paid(ctx, Some(slug), non_empty(date), amount, None, None)?;
             let mut parts = vec![format!("{slug} is {}", o.status)];
             if let Some(p) = &o.paid_at {
                 parts.push(format!("paid {p}"));
@@ -1088,11 +1080,8 @@ pub fn run(ctx: &Ctx, action: &Action) -> std::result::Result<Reply, Refusal> {
             amount,
             reason,
         } => {
-            let amount = parse_amount(amount).map_err(at("amount"))?;
-            let o = orders::price(ctx, Some(slug), amount, reason.trim()).map_err(naming(&[
-                ("price must", "amount"),
-                ("reason is empty", "reason"),
-            ]))?;
+            let amount = parse_amount(amount).map_err(at(CoreField::Price))?;
+            let o = orders::price(ctx, Some(slug), amount, reason.trim())?;
             Ok(Reply::Done(format!(
                 "{slug} price is now {}",
                 minor_text(o.price_minor)
@@ -1103,19 +1092,17 @@ pub fn run(ctx: &Ctx, action: &Action) -> std::result::Result<Reply, Refusal> {
             description,
             delta,
         } => {
-            let delta = opt_amount(delta).map_err(at("price delta"))?.unwrap_or(0);
-            let shown = orders::change(ctx, Some(slug), description, delta).map_err(naming(&[
-                ("description is empty", "description"),
-                ("has no price to change", "price delta"),
-                ("price must", "price delta"),
-            ]))?;
+            let delta = opt_amount(delta)
+                .map_err(at(CoreField::PriceDelta))?
+                .unwrap_or(0);
+            let shown = orders::change(ctx, Some(slug), description, delta)?;
             Ok(Reply::Done(format!(
                 "recorded a requirement change for {slug} \u{b7} price {}",
                 minor_text(shown.order.price_minor)
             )))
         }
         Action::Note { slug, text } => {
-            orders::note(ctx, Some(slug), text).map_err(naming(&[("note is empty", "text")]))?;
+            orders::note(ctx, Some(slug), text)?;
             Ok(Reply::Done(format!("added a note to {slug}")))
         }
         Action::Scorecard {
@@ -1128,27 +1115,20 @@ pub fn run(ctx: &Ctx, action: &Action) -> std::result::Result<Reply, Refusal> {
             note,
         } => {
             let input = orders::ScorecardInput {
-                decisions: count("decisions", decisions).map_err(at("decisions"))?,
+                decisions: count("decisions", decisions).map_err(at(CoreField::Decisions))?,
                 repeat_questions: count("repeat_questions", repeat_questions)
-                    .map_err(at("repeat qs"))?,
-                cleanups: count("cleanups", cleanups).map_err(at("cleanups"))?,
+                    .map_err(at(CoreField::RepeatQuestions))?,
+                cleanups: count("cleanups", cleanups).map_err(at(CoreField::Cleanups))?,
                 report_reworks: count("report_reworks", report_reworks)
-                    .map_err(at("report reworks"))?,
-                score: count("score", score).map_err(at("score"))?,
+                    .map_err(at(CoreField::ReportReworks))?,
+                score: count("score", score).map_err(at(CoreField::Score))?,
                 note: non_empty(note).map(str::to_string),
             };
-            // The score is a 1..5 select, so its refusal cannot come back.
-            orders::scorecard(ctx, Some(slug), &input).map_err(naming(&[
-                ("decisions must", "decisions"),
-                ("repeat_questions must", "repeat qs"),
-                ("cleanups must", "cleanups"),
-                ("report_reworks must", "report reworks"),
-            ]))?;
+            orders::scorecard(ctx, Some(slug), &input)?;
             Ok(Reply::Done(format!("saved the scorecard of {slug}")))
         }
         Action::Cancel { slug, reason } => {
-            let r = orders::cancel(ctx, Some(slug), reason, true)
-                .map_err(naming(&[("reason is empty", "reason")]))?;
+            let r = orders::cancel(ctx, Some(slug), reason, true)?;
             Ok(Reply::Done(format!("{slug} is {}", r.order.status)))
         }
         Action::ArchivePreview { slug } => {
@@ -1216,15 +1196,10 @@ pub fn run(ctx: &Ctx, action: &Action) -> std::result::Result<Reply, Refusal> {
         }
         Action::ArtifactPreview { slug, path } => {
             if path.trim().is_empty() {
-                return Err(at("path")(Error::InvalidInput("path is empty".into())));
+                return Err(Error::InvalidInput("path is empty".into()).at(CoreField::Path));
             }
             let file = upload::expand_home(path);
-            // Everything but the order's own state is about the file.
-            let dry = artifacts::upload(ctx, Some(slug), &file, false, &DryRunUploader::default())
-                .map_err(|e| {
-                    let field = (!matches!(e, Error::InvalidState(_))).then_some("path");
-                    Refusal { error: e, field }
-                })?;
+            let dry = artifacts::upload(ctx, Some(slug), &file, false, &DryRunUploader::default())?;
             let uploaders = offered(&ctx.config.delivery)?;
             Ok(Reply::Dialog(Box::new(artifact_dialog(
                 slug,
@@ -1235,8 +1210,9 @@ pub fn run(ctx: &Ctx, action: &Action) -> std::result::Result<Reply, Refusal> {
             ))))
         }
         Action::NewOrder(n) => {
-            let price_minor = opt_amount(&n.price).map_err(at("price"))?;
-            let project_type = ProjectType::parse(&n.project_type).map_err(at("type"))?;
+            let price_minor = opt_amount(&n.price).map_err(at(CoreField::Price))?;
+            let project_type =
+                ProjectType::parse(&n.project_type).map_err(at(CoreField::ProjectType))?;
             let created = orders::new(
                 ctx,
                 &orders::NewOrderInput {
@@ -1255,15 +1231,7 @@ pub fn run(ctx: &Ctx, action: &Action) -> std::result::Result<Reply, Refusal> {
                     adopt_status: None,
                     no_scaffold: false,
                 },
-            )
-            .map_err(naming(&[
-                ("invalid slug", "slug"),
-                ("already exists", "slug"),
-                ("not found: draft ", "slug"),
-                ("invalid state: draft ", "slug"),
-                ("price must", "price"),
-                ("title is empty", "title"),
-            ]))?;
+            )?;
             Ok(Reply::Created(Box::new(Created::from_core(&created))))
         }
         Action::NewDraft {
@@ -1274,7 +1242,7 @@ pub fn run(ctx: &Ctx, action: &Action) -> std::result::Result<Reply, Refusal> {
         } => {
             let project_type = match project_type.trim() {
                 "" | NO_TYPE => None,
-                t => Some(ProjectType::parse(t).map_err(at("type"))?),
+                t => Some(ProjectType::parse(t).map_err(at(CoreField::ProjectType))?),
             };
             let created = drafts::new(
                 ctx,
@@ -1282,11 +1250,7 @@ pub fn run(ctx: &Ctx, action: &Action) -> std::result::Result<Reply, Refusal> {
                 non_empty(title),
                 non_empty(material),
                 project_type,
-            )
-            .map_err(naming(&[
-                ("invalid slug", "slug"),
-                ("already exists", "slug"),
-            ]))?;
+            )?;
             Ok(Reply::Done(format!(
                 "created draft {} \u{b7} notes {}",
                 created.draft.slug,
@@ -1570,6 +1534,61 @@ mod tests {
         assert!(e.to_string().contains("no uploader is set"), "{e}");
         let some = require_uploader("", vec!["s3:a".into()]).unwrap();
         assert_eq!(some, ["s3:a"]);
+    }
+
+    // Every form, so a label renamed in a builder cannot leave a gig-core
+    // refusal with nowhere to go.
+    #[test]
+    fn each_mapped_field_is_a_field_of_its_form() {
+        use CoreField as F;
+        let snap = crate::data::tests::sample_snapshot("2026-09-29");
+        let r = &snap.orders[0];
+        let draft = crate::data::tests::draft(1, "d", "2026-09-01T00:00:00Z");
+        let forms = [
+            paid_form(r, "2026-09-29"),
+            price_form(r),
+            change_form(r),
+            note_form(r),
+            scorecard_form(r),
+            cancel_form(r),
+            sent_note_form(&r.order.slug, "v1", "phone"),
+            artifact_form(&r.order.slug),
+            new_order_form(None),
+            new_order_form(Some(&draft)),
+            new_draft_form(),
+        ];
+        let all = [
+            F::Slug,
+            F::Title,
+            F::ProjectType,
+            F::Price,
+            F::Amount,
+            F::Date,
+            F::Reason,
+            F::Description,
+            F::PriceDelta,
+            F::Note,
+            F::Decisions,
+            F::RepeatQuestions,
+            F::Cleanups,
+            F::ReportReworks,
+            F::Score,
+            F::Path,
+        ];
+        let mut placed = Vec::new();
+        for form in &forms {
+            for field in all {
+                let Some(label) = label_of(&form.kind, field) else {
+                    continue;
+                };
+                assert!(form.field(label).is_some(), "{:?} {field:?}", form.kind);
+                placed.push(field);
+            }
+        }
+        // Each field gig-core names has a place in some form.
+        for field in all {
+            assert!(placed.contains(&field), "{field:?}");
+        }
     }
 
     #[test]

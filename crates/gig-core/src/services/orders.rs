@@ -10,7 +10,7 @@ use crate::repo::{
     self, artifacts, drafts as draft_repo, events, orders as repo_orders, packages, scorecards,
 };
 use crate::services::{drafts, require_yes, scaffold, validate_slug, Ctx};
-use crate::{clock, Error, Result};
+use crate::{clock, Error, Field, Result};
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -44,7 +44,7 @@ pub struct OrderCreated {
 pub fn new(ctx: &Ctx, input: &NewOrderInput<'_>) -> Result<OrderCreated> {
     validate_slug(input.slug)?;
     if input.title.trim().is_empty() {
-        return Err(Error::InvalidInput("title is empty".into()));
+        return Err(Error::InvalidInput("title is empty".into()).at(Field::Title));
     }
     if let Some(r) = input.cut_ratio {
         if !(0.0..=1.0).contains(&r) {
@@ -54,7 +54,7 @@ pub fn new(ctx: &Ctx, input: &NewOrderInput<'_>) -> Result<OrderCreated> {
         }
     }
     if input.price_minor.is_some_and(|p| p < 0) {
-        return Err(Error::InvalidInput("price must not be negative".into()));
+        return Err(Error::InvalidInput("price must not be negative".into()).at(Field::Price));
     }
     let dev_path = ctx.config.general.dev_root.join(input.slug);
     let exists = dev_path.exists();
@@ -62,7 +62,8 @@ pub fn new(ctx: &Ctx, input: &NewOrderInput<'_>) -> Result<OrderCreated> {
         return Err(Error::InvalidInput(format!(
             "{} already exists; pass --adopt to register it as is",
             dev_path.display()
-        )));
+        ))
+        .at(Field::Slug));
     }
     if input.adopt && !exists {
         return Err(Error::NotFound(format!(
@@ -76,7 +77,8 @@ pub fn new(ctx: &Ctx, input: &NewOrderInput<'_>) -> Result<OrderCreated> {
         ));
     }
     let draft = if input.from_draft {
-        Some(drafts::open_draft(ctx, input.slug)?)
+        // The draft is named by the order's slug.
+        Some(drafts::open_draft(ctx, input.slug).map_err(|e| e.at(Field::Slug))?)
     } else {
         None
     };
@@ -301,7 +303,7 @@ pub fn change(
         return Err(Error::InvalidState(format!("order is {}", o.status)));
     }
     if description.trim().is_empty() {
-        return Err(Error::InvalidInput("description is empty".into()));
+        return Err(Error::InvalidInput("description is empty".into()).at(Field::Description));
     }
     let new = match (o.price_minor, price_delta_minor) {
         (_, 0) => o.price_minor,
@@ -310,12 +312,14 @@ pub fn change(
             return Err(Error::InvalidInput(format!(
                 "{} has no price to change; set one with gig price first",
                 o.slug
-            )))
+            ))
+            .at(Field::PriceDelta))
         }
         (Some(p), d) => Some(p + d),
     };
+    // The delta is the input that took the price below zero.
     if new.is_some_and(|p| p < 0) {
-        return Err(Error::InvalidInput("price must not be negative".into()));
+        return Err(Error::InvalidInput("price must not be negative".into()).at(Field::PriceDelta));
     }
     let now = clock::now();
     repo::insert_requirement_change(&ctx.conn, o.id, description.trim(), price_delta_minor, &now)?;
@@ -336,10 +340,10 @@ pub fn change(
 pub fn price(ctx: &Ctx, key: Option<&str>, new_minor: i64, reason: &str) -> Result<Order> {
     let o = context::resolve_key_or_cwd(&ctx.conn, key)?;
     if new_minor < 0 {
-        return Err(Error::InvalidInput("price must not be negative".into()));
+        return Err(Error::InvalidInput("price must not be negative".into()).at(Field::Price));
     }
     if reason.trim().is_empty() {
-        return Err(Error::InvalidInput("reason is empty".into()));
+        return Err(Error::InvalidInput("reason is empty".into()).at(Field::Reason));
     }
     let now = clock::now();
     repo::insert_price_history(
@@ -357,7 +361,7 @@ pub fn price(ctx: &Ctx, key: Option<&str>, new_minor: i64, reason: &str) -> Resu
 pub fn note(ctx: &Ctx, key: Option<&str>, text: &str) -> Result<Order> {
     let o = context::resolve_key_or_cwd(&ctx.conn, key)?;
     if text.trim().is_empty() {
-        return Err(Error::InvalidInput("note is empty".into()));
+        return Err(Error::InvalidInput("note is empty".into()).at(Field::Note));
     }
     repo_orders::append_note(&ctx.conn, o.id, &clock::now(), text)?;
     repo_orders::find_by_id(&ctx.conn, o.id)
@@ -380,7 +384,7 @@ pub fn paid(
         clock::parse_date(d)?;
     }
     if amount_minor.is_some_and(|a| a < 0) {
-        return Err(Error::InvalidInput("amount must not be negative".into()));
+        return Err(Error::InvalidInput("amount must not be negative".into()).at(Field::Amount));
     }
     let days = ctx.config.general.warranty_days;
     let now = clock::now();
@@ -388,7 +392,7 @@ pub fn paid(
         OrderStatus::Delivered => {
             let date = match date {
                 Some(d) => {
-                    clock::parse_date(d)?;
+                    clock::parse_date(d).map_err(|e| e.at(Field::Date))?;
                     d.to_string()
                 }
                 None => clock::today(),
@@ -483,7 +487,7 @@ pub fn cancel(ctx: &Ctx, key: Option<&str>, reason: &str, yes: bool) -> Result<C
         )));
     }
     if reason.trim().is_empty() {
-        return Err(Error::InvalidInput("reason is empty".into()));
+        return Err(Error::InvalidInput("reason is empty".into()).at(Field::Reason));
     }
     if !yes {
         return Ok(CancelResult {
@@ -514,16 +518,20 @@ pub struct ScorecardInput {
 pub fn scorecard(ctx: &Ctx, key: Option<&str>, input: &ScorecardInput) -> Result<Scorecard> {
     let o = context::resolve_key_or_cwd(&ctx.conn, key)?;
     if !(1..=5).contains(&input.score) {
-        return Err(Error::InvalidInput("score must be 1..5".into()));
+        return Err(Error::InvalidInput("score must be 1..5".into()).at(Field::Score));
     }
-    for (name, v) in [
-        ("decisions", input.decisions),
-        ("repeat_questions", input.repeat_questions),
-        ("cleanups", input.cleanups),
-        ("report_reworks", input.report_reworks),
+    for (name, v, field) in [
+        ("decisions", input.decisions, Field::Decisions),
+        (
+            "repeat_questions",
+            input.repeat_questions,
+            Field::RepeatQuestions,
+        ),
+        ("cleanups", input.cleanups, Field::Cleanups),
+        ("report_reworks", input.report_reworks, Field::ReportReworks),
     ] {
         if v < 0 {
-            return Err(Error::InvalidInput(format!("{name} must not be negative")));
+            return Err(Error::InvalidInput(format!("{name} must not be negative")).at(field));
         }
     }
     let days_to_preview = match (
@@ -1200,5 +1208,118 @@ pub(crate) mod tests {
         assert!(repo::list_price_history(&ctx.conn, o.id)
             .unwrap()
             .is_empty());
+    }
+
+    fn field_of<T: std::fmt::Debug>(r: Result<T>) -> Option<Field> {
+        r.unwrap_err().field()
+    }
+
+    fn scores(
+        decisions: i64,
+        repeat: i64,
+        cleanups: i64,
+        reworks: i64,
+        score: i64,
+    ) -> ScorecardInput {
+        ScorecardInput {
+            decisions,
+            repeat_questions: repeat,
+            cleanups,
+            report_reworks: reworks,
+            score,
+            note: None,
+        }
+    }
+
+    // The dashboard shows these under the form field they name.
+    #[test]
+    fn input_refusals_name_their_field() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(root.path());
+        let input = |slug| {
+            let mut i = from_draft_input(slug);
+            i.from_draft = false;
+            i
+        };
+        let bad = NewOrderInput {
+            slug: "Bad Slug",
+            ..input("x")
+        };
+        assert_eq!(field_of(new(&ctx, &bad)), Some(Field::Slug));
+        let blank = NewOrderInput {
+            title: "  ",
+            ..input("blank")
+        };
+        assert_eq!(field_of(new(&ctx, &blank)), Some(Field::Title));
+        let negative = NewOrderInput {
+            price_minor: Some(-1),
+            ..input("neg")
+        };
+        assert_eq!(field_of(new(&ctx, &negative)), Some(Field::Price));
+        std::fs::create_dir_all(root.path().join("dev/taken")).unwrap();
+        assert_eq!(field_of(new(&ctx, &input("taken"))), Some(Field::Slug));
+        assert_eq!(
+            field_of(new(&ctx, &from_draft_input("ghost"))),
+            Some(Field::Slug)
+        );
+        drafts::new(&ctx, "gone", None, None, None).unwrap();
+        drafts::drop(&ctx, "gone", "no budget", true).unwrap();
+        assert_eq!(
+            field_of(new(&ctx, &from_draft_input("gone"))),
+            Some(Field::Slug)
+        );
+        let unscaffolded = NewOrderInput {
+            no_scaffold: true,
+            ..input("bare")
+        };
+        new(&ctx, &unscaffolded).unwrap();
+        assert_eq!(field_of(new(&ctx, &unscaffolded)), Some(Field::Slug));
+
+        make(&ctx, "o");
+        let o = Some("o");
+        assert_eq!(field_of(price(&ctx, o, -1, "x")), Some(Field::Price));
+        assert_eq!(field_of(price(&ctx, o, 1, " ")), Some(Field::Reason));
+        assert_eq!(field_of(change(&ctx, o, " ", 0)), Some(Field::Description));
+        assert_eq!(
+            field_of(change(&ctx, o, "x", -80001)),
+            Some(Field::PriceDelta)
+        );
+        assert_eq!(
+            field_of(change(&ctx, Some("bare"), "x", 5)),
+            Some(Field::PriceDelta)
+        );
+        assert_eq!(field_of(note(&ctx, o, " ")), Some(Field::Note));
+        assert_eq!(field_of(cancel(&ctx, o, " ", true)), Some(Field::Reason));
+        for (input, field) in [
+            (scores(0, 0, 0, 0, 6), Field::Score),
+            (scores(-1, 0, 0, 0, 3), Field::Decisions),
+            (scores(0, -1, 0, 0, 3), Field::RepeatQuestions),
+            (scores(0, 0, -1, 0, 3), Field::Cleanups),
+            (scores(0, 0, 0, -1, 3), Field::ReportReworks),
+        ] {
+            assert_eq!(field_of(scorecard(&ctx, o, &input)), Some(field));
+        }
+
+        deliver(&ctx, "d");
+        let d = Some("d");
+        let amount = paid(&ctx, d, None, Some(-1), None, None);
+        assert_eq!(field_of(amount), Some(Field::Amount));
+        let date = paid(&ctx, d, Some("2026-13-45"), None, None, None);
+        assert_eq!(field_of(date), Some(Field::Date));
+    }
+
+    // A refusal about the order rather than a value stays on the result
+    // line.
+    #[test]
+    fn state_refusals_name_no_field() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(root.path());
+        make(&ctx, "q");
+        let q = Some("q");
+        assert_eq!(field_of(paid(&ctx, q, None, None, None, None)), None);
+        assert_eq!(field_of(note(&ctx, Some("nope"), "x")), None);
+        cancel(&ctx, q, "gone", true).unwrap();
+        assert_eq!(field_of(change(&ctx, q, "x", 0)), None);
+        assert_eq!(field_of(cancel(&ctx, q, "x", true)), None);
     }
 }

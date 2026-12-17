@@ -18,4 +18,4 @@ pub mod secrets;
 pub mod services;
 pub mod templates;
 
-pub use error::{Error, Result};
+pub use error::{Error, Field, Result};

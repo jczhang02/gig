@@ -55,6 +55,34 @@ pub enum Error {
 
     #[error("template error: {0}")]
     Template(#[from] minijinja::Error),
+
+    // The dashboard shows a refusal under the form field it is about; the
+    // field rides along so placement never depends on the wording. Code
+    // and message are the wrapped error's, so the CLI prints the same.
+    #[error("{error}")]
+    Field { field: Field, error: Box<Error> },
+}
+
+// The inputs of the services that a dashboard form edits, named after the
+// service's parameter rather than a form's label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Slug,
+    Title,
+    ProjectType,
+    Price,
+    Amount,
+    Date,
+    Reason,
+    Description,
+    PriceDelta,
+    Note,
+    Decisions,
+    RepeatQuestions,
+    Cleanups,
+    ReportReworks,
+    Score,
+    Path,
 }
 
 // toml's Display quotes the offending line of the file, and in
@@ -105,6 +133,31 @@ impl Error {
             Error::LegacyDb(_) => "legacy_db",
             Error::Io(_) | Error::PathUnavailable(_, _) => "io",
             Error::Db(_) | Error::Migration(_) => "db",
+            Error::Field { error, .. } => error.code(),
+        }
+    }
+
+    // A second field replaces the first: the error is about one input.
+    pub fn at(self, field: Field) -> Error {
+        let error = match self {
+            Error::Field { error, .. } => error,
+            other => Box::new(other),
+        };
+        Error::Field { field, error }
+    }
+
+    pub fn field(&self) -> Option<Field> {
+        match self {
+            Error::Field { field, .. } => Some(*field),
+            _ => None,
+        }
+    }
+
+    // What to match on: the refusal without the field it is about.
+    pub fn inner(&self) -> &Error {
+        match self {
+            Error::Field { error, .. } => error,
+            other => other,
         }
     }
 }
@@ -123,5 +176,31 @@ mod tests {
         let io: Error = io::Error::new(io::ErrorKind::NotFound, "nope").into();
         assert_eq!(io.code(), "io");
         assert!(io.to_string().contains("nope"));
+    }
+
+    #[test]
+    fn a_field_keeps_the_code_and_the_message() {
+        let bare = Error::InvalidInput("reason is empty".into());
+        let shown = bare.to_string();
+        let e = Error::InvalidInput("reason is empty".into()).at(Field::Reason);
+        assert_eq!(e.field(), Some(Field::Reason));
+        assert_eq!(e.code(), "invalid_input");
+        assert_eq!(e.to_string(), shown);
+        assert!(matches!(e.inner(), Error::InvalidInput(m) if m == "reason is empty"));
+        assert_eq!(bare.field(), None);
+        assert!(matches!(bare.inner(), Error::InvalidInput(_)));
+        let io: Error = io::Error::new(io::ErrorKind::NotFound, "nope").into();
+        let io = io.at(Field::Path);
+        assert_eq!((io.code(), io.field()), ("io", Some(Field::Path)));
+    }
+
+    #[test]
+    fn a_second_field_replaces_the_first() {
+        let e = Error::NotFound("draft x".into())
+            .at(Field::Path)
+            .at(Field::Slug);
+        assert_eq!(e.field(), Some(Field::Slug));
+        assert!(matches!(e.inner(), Error::NotFound(_)));
+        assert_eq!(e.to_string(), "not found: draft x");
     }
 }

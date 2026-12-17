@@ -11,7 +11,7 @@ pub mod scaffold;
 pub mod split_secrets;
 
 use crate::config::{Config, Paths};
-use crate::{db, Error, Result};
+use crate::{db, Error, Field, Result};
 use rusqlite::Connection;
 
 /// Everything a service call needs.
@@ -80,7 +80,8 @@ pub fn validate_slug(slug: &str) -> Result<()> {
     } else {
         Err(Error::InvalidInput(format!(
             "invalid slug {slug:?}: 1-64 lowercase ASCII letters, digits, '-', '_' or '.', starting with a letter or digit"
-        )))
+        ))
+        .at(Field::Slug))
     }
 }
 
