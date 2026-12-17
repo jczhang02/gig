@@ -1864,6 +1864,53 @@ fn a_terminal_of_no_width_prints_at_a_default_width() {
     );
 }
 
+// Result lines wrap at spaces to the terminal and hang under their text.
+#[cfg(unix)]
+#[test]
+fn long_warnings_wrap_to_the_terminal() {
+    let env = Env::new();
+    let new = [
+        "new",
+        "wrap",
+        "--title",
+        "Wrap",
+        "--price",
+        "800",
+        "--no-scaffold",
+    ];
+    let out = strip_sgr(&printed(&env, &new, 80, &[("NO_COLOR", "1")]));
+    assert!(out.contains("cut ratio not given"), "{out}");
+    {
+        use gig_core::config::Paths;
+        use gig_core::models::OrderStatus;
+        use gig_core::repo::orders as repo_orders;
+        let paths = Paths::under_root(env.root.path());
+        let conn = gig_core::db::open(&paths.db_file).unwrap();
+        let id = repo_orders::resolve(&conn, "wrap").unwrap().id;
+        repo_orders::set_status(&conn, id, OrderStatus::Paid).unwrap();
+        repo_orders::set_text(&conn, id, "paid_at", Some("2026-12-01")).unwrap();
+        repo_orders::set_text(&conn, id, "platform", Some("xianyu")).unwrap();
+    }
+    let out = strip_sgr(&printed(
+        &env,
+        &["archive", "--order", "wrap"],
+        80,
+        &[("NO_COLOR", "1")],
+    ));
+    assert!(out.contains("payout not recorded"), "{out}");
+    for row in out
+        .lines()
+        .filter(|r| r.contains("warning:") || r.starts_with("  "))
+    {
+        assert!(gig_tui::text::width(row) <= 80, "{row:?}\n{out}");
+    }
+    let rows: Vec<&str> = out
+        .lines()
+        .skip_while(|r| !r.starts_with("● warning"))
+        .collect();
+    assert!(rows.len() >= 2 && rows[1].starts_with("  paid --received"), "{out}");
+}
+
 #[cfg(unix)]
 fn strip_sgr(s: &str) -> String {
     let mut out = String::new();

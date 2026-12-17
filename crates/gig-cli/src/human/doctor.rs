@@ -36,7 +36,7 @@ pub fn doctor(data: &Value, look: &Look) -> Vec<Line<'static>> {
     } else {
         parts.join(" \u{b7} ")
     };
-    let mut lines = vec![result(hue, vec![Span::styled(verdict, t.text())], look)];
+    let mut lines = result(hue, vec![Span::styled(verdict, t.text())], look);
     for (title, items) in [
         ("Problems", &problems),
         ("Warnings", &warnings),

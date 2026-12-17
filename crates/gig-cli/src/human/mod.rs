@@ -88,7 +88,7 @@ pub fn success(command: &str, data: &Value, warnings: &[String], look: &Look) ->
         } else {
             "add --yes to do it"
         };
-        let line = result(
+        let mut head = result(
             look.theme.warranty,
             vec![Span::styled(
                 format!("dry run: nothing changed; {how}"),
@@ -96,7 +96,8 @@ pub fn success(command: &str, data: &Value, warnings: &[String], look: &Look) ->
             )],
             look,
         );
-        lines.splice(0..0, [line, Line::default()]);
+        head.push(Line::default());
+        lines.splice(0..0, head);
     }
     let warnings: Vec<&String> = warnings
         .iter()
@@ -109,7 +110,7 @@ pub fn success(command: &str, data: &Value, warnings: &[String], look: &Look) ->
         }
         for w in warnings {
             let words = vec![Span::styled(format!("warning: {w}"), look.theme.text())];
-            lines.push(result(look.theme.warranty, words, look));
+            lines.extend(result(look.theme.warranty, words, look));
         }
     }
     ansi::to_string(&lines, look.color)
@@ -119,7 +120,7 @@ pub fn success(command: &str, data: &Value, warnings: &[String], look: &Look) ->
 pub fn failure(command: &str, code: &str, message: &str, look: &Look) -> String {
     let t = &look.theme;
     let message = message.split_whitespace().collect::<Vec<_>>().join(" ");
-    let line = result(
+    let lines = result(
         t.unpaid,
         vec![
             Span::styled(format!("gig {command}: "), t.muted()),
@@ -128,7 +129,7 @@ pub fn failure(command: &str, code: &str, message: &str, look: &Look) -> String 
         ],
         look,
     );
-    ansi::to_string(&[line], look.color)
+    ansi::to_string(&lines, look.color)
 }
 
 // Shared helpers for the views and the generic renderer.
@@ -192,13 +193,73 @@ pub(crate) fn spans_width(spans: &[Span]) -> usize {
     spans.iter().map(|s| text::width(&s.content)).sum()
 }
 
-pub(crate) fn result(hue: Color, message: Vec<Span<'static>>, look: &Look) -> Line<'static> {
-    let mut spans = vec![
+pub(crate) fn result(hue: Color, message: Vec<Span<'static>>, look: &Look) -> Vec<Line<'static>> {
+    let bullet = vec![
         Span::styled(BULLET, look.theme.text().fg(hue)),
         Span::raw(" "),
     ];
-    spans.extend(message);
-    Line::from(spans)
+    let hang = spans_width(&bullet);
+    let room = look.width.saturating_sub(hang).max(1);
+    // Rows break at spaces only; a path, link or package id wider than the
+    // row stays whole. Other overlong words (CJK runs) are cut.
+    let mut rows: Vec<Vec<Span<'static>>> = vec![Vec::new()];
+    let mut used = 0;
+    let mut pending = 0;
+    for span in &message {
+        for (i, word) in span.content.split(' ').enumerate() {
+            if i > 0 {
+                pending += 1;
+            }
+            if word.is_empty() {
+                continue;
+            }
+            let pieces: Vec<String> = if text::width(word) > room && !word.is_ascii() {
+                cut(word, room)
+            } else {
+                vec![word.to_string()]
+            };
+            for piece in pieces {
+                let w = text::width(&piece);
+                if used > 0 && used + pending + w > room {
+                    rows.push(Vec::new());
+                    used = 0;
+                } else if used > 0 {
+                    rows.last_mut()
+                        .unwrap()
+                        .push(Span::styled(" ".repeat(pending), span.style));
+                    used += pending;
+                }
+                pending = 0;
+                rows.last_mut()
+                    .unwrap()
+                    .push(Span::styled(piece, span.style));
+                used += w;
+            }
+        }
+    }
+    rows.into_iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let mut spans = if i == 0 {
+                bullet.clone()
+            } else {
+                vec![gap(hang)]
+            };
+            spans.extend(row);
+            Line::from(spans)
+        })
+        .collect()
+}
+
+fn cut(word: &str, room: usize) -> Vec<String> {
+    let mut out = vec![String::new()];
+    for c in word.chars() {
+        if text::width(out.last().unwrap()) + text::width(&c.to_string()) > room {
+            out.push(String::new());
+        }
+        out.last_mut().unwrap().push(c);
+    }
+    out
 }
 
 // Under NO_COLOR a fill shows nothing, so brackets mark the chip.
@@ -365,6 +426,35 @@ pub(crate) mod tests {
             icons: Icons::new(true),
             ..Look::plain(width)
         }
+    }
+
+    #[test]
+    fn a_long_result_line_wraps_under_its_text() {
+        let w =
+            "platform payout not recorded; archive keeps it in gig ls until gig paid --received";
+        let out = success("archive", &json!({}), &[w.to_string()], &Look::plain(40));
+        assert_fits(&out, 40);
+        let rows: Vec<&str> = out.lines().collect();
+        assert!(rows.len() >= 3, "{out}");
+        assert!(rows[0].starts_with("● warning: platform"), "{out}");
+        assert!(
+            rows[1..]
+                .iter()
+                .all(|r| r.starts_with("  ") && !r.starts_with("   ")),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_path_in_a_result_line_is_never_cut() {
+        let p = "/very/long/path/that/does/not/fit/in/the/row/at/all.txt";
+        let out = success(
+            "x",
+            &json!({}),
+            &[format!("saved {p} ok")],
+            &Look::plain(30),
+        );
+        assert!(out.lines().any(|r| r.trim() == p), "{out}");
     }
 
     #[test]
