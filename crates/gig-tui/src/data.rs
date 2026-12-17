@@ -34,6 +34,8 @@ pub struct Snapshot {
     pub drafts: Vec<Draft>,
     // By draft id. Read at load so drawing never touches the disk.
     pub last_notes_line: BTreeMap<i64, String>,
+    // NOTES.md of each open draft, whole, for its Detail; by draft id.
+    pub draft_notes: BTreeMap<i64, String>,
     pub money: Money,
     /// The code the totals are labelled with: the currency most orders are
     /// in, else `[general] default_currency` (no orders yet); empty means
@@ -231,13 +233,14 @@ impl Snapshot {
         cache.retain(&used);
         let raw: Vec<Order> = rows.iter().map(|r| r.order.clone()).collect();
         let drafts = drafts::list(conn, true)?;
-        let last_notes_line = drafts
+        let draft_notes: BTreeMap<i64, String> = drafts
             .iter()
             .filter(|d| d.status == DraftStatus::Open)
-            .filter_map(|d| {
-                let text = gig_core::services::drafts::read_notes(d)?;
-                Some((d.id, last_line(&text)?))
-            })
+            .filter_map(|d| Some((d.id, gig_core::services::drafts::read_notes(d)?)))
+            .collect();
+        let last_notes_line = draft_notes
+            .iter()
+            .filter_map(|(id, text)| Some((*id, last_line(text)?)))
             .collect();
         Ok(Self {
             today: today.to_string(),
@@ -245,6 +248,7 @@ impl Snapshot {
             orders: rows,
             drafts,
             last_notes_line,
+            draft_notes,
             currency: label_currency(&raw, &ctx.config.general.default_currency),
         })
     }
@@ -634,6 +638,7 @@ pub(crate) mod tests {
             orders: v.into_iter().rev().map(|o| row(o, today)).collect(),
             drafts: vec![],
             last_notes_line: BTreeMap::new(),
+            draft_notes: BTreeMap::new(),
             currency: "CNY".into(),
         }
     }

@@ -13,7 +13,6 @@ use crate::data::OrderRow;
 use crate::dialog::{Dialog, Fact, Then, Tone};
 use crate::dock::ResultLine;
 use crate::form::{Field, Form, FormKey};
-use crate::popup::{Popup, PopupKey};
 use crate::upload::{self, UploadJob, UploadKind};
 use crate::views::status_word;
 use gig_core::clock;
@@ -180,40 +179,6 @@ fn project_types() -> Vec<&'static str> {
 
 /// The draft type select also allows "none".
 const NO_TYPE: &str = "none";
-
-/// Lines of NOTES.md shown by `Enter` on a quote draft.
-pub const NOTES_TAIL: usize = 30;
-
-/// `Enter` on a quote draft: the tail of its NOTES.md, read only.
-pub fn draft_notes(ui: &mut UiState) {
-    let Some(d) = ui.selected_draft() else {
-        return;
-    };
-    let title = format!("notes {}", d.slug);
-    ui.popup = Some(match drafts::read_notes(d) {
-        Some(text) => {
-            let all: Vec<&str> = text.lines().collect();
-            let skip = all.len().saturating_sub(NOTES_TAIL);
-            let mut lines = Vec::new();
-            if skip > 0 {
-                lines.push(format!("({skip} earlier lines)"));
-            }
-            lines.extend(all[skip..].iter().map(|l| l.to_string()));
-            if lines.is_empty() {
-                lines.push("(NOTES.md is empty)".into());
-            }
-            // Opened at the end: the newest notes matter most.
-            Popup::message_at_end(title, lines)
-        }
-        None => {
-            ui.result = Some(ResultLine::refused(format!(
-                "{title}: no NOTES.md in {}",
-                d.notes_dir
-            )));
-            return;
-        }
-    });
-}
 
 // The form docks in place of the input box and takes every key, as a
 // dialog does.
@@ -525,6 +490,121 @@ pub fn archive_dialog(r: &archive::ArchiveReport) -> Dialog {
     d.choice("OK", Then::Nothing)
 }
 
+// Detail's items (TUI-SPEC 3.2): a package offers what can be done with
+// it from here. While an upload runs, Upload is left out, as the `u` hint
+// leaves the Next line, and a warning says why.
+pub fn detail_package_dialog(
+    r: &OrderRow,
+    p: &gig_core::models::Package,
+    running: Option<&upload::Running>,
+) -> Dialog {
+    let o = &r.order;
+    let checked = p.status == gig_core::models::PackageStatus::Checked;
+    let link = package_link(p);
+    let question = match (checked, link) {
+        (true, _) => "Send it to the client?",
+        (false, Some(_)) => "Copy its link?",
+        (false, None) if folder_package(p) => "A Folder Copy has no link.",
+        (false, None) => "It has no link to copy.",
+    };
+    let mut facts = vec![p.kind.to_string(), p.status.to_string()];
+    if let Some(c) = p.channel {
+        let day = p.sent_at.as_deref().and_then(crate::data::day_part);
+        facts.push(match day {
+            Some(d) => format!("{c} {d}"),
+            None => c.to_string(),
+        });
+    }
+    if let Some(n) = p.file_count {
+        facts.push(format!("{n} {}", if n == 1 { "file" } else { "files" }));
+    }
+    let mut d = Dialog::new("Client package", question)
+        .target(&o.slug, &o.title)
+        .fact(Fact::new(p.package_id.clone(), Tone::Text))
+        .fact(Fact::new(facts.join(" \u{b7} "), Tone::Muted));
+    match (link, &p.remote_url) {
+        (Some(l), _) => d = d.fact(Fact::new(l, Tone::Text)),
+        (None, Some(path)) if folder_package(p) => d = d.fact(Fact::new(path.clone(), Tone::Muted)),
+        _ => {}
+    }
+    let slug = o.slug.clone();
+    let id = p.package_id.clone();
+    if checked {
+        match running {
+            Some(run) => {
+                d = d.fact(Fact::labelled(
+                    "warning",
+                    format!("one upload at a time: {} has not finished", run.job.what()),
+                    Tone::Warning,
+                ))
+            }
+            None => {
+                d = d.choice(
+                    "Upload",
+                    Then::Call(Action::UploadPreview {
+                        slug: slug.clone(),
+                        package_id: id.clone(),
+                    }),
+                )
+            }
+        }
+        return d
+            .choice(
+                "Mark sent by hand",
+                Then::Call(Action::SentPreview {
+                    slug,
+                    package_id: id,
+                }),
+            )
+            .choice("No", Then::Nothing);
+    }
+    match link {
+        Some(l) => d
+            .choice("Copy link", Then::Copy(l.to_string()))
+            .choice("No", Then::Nothing),
+        None => d.choice("OK", Then::Nothing),
+    }
+}
+
+pub fn detail_artifact_dialog(r: &OrderRow, a: &gig_core::models::Artifact) -> Dialog {
+    let o = &r.order;
+    let link = artifact_link(a);
+    let question = match link {
+        Some(_) => "Copy its link?",
+        None if folder_artifact(a) => "A Folder Copy has no link.",
+        None => "It has no link to copy.",
+    };
+    let mut facts = Vec::new();
+    if let Some(d) = crate::data::day_part(&a.uploaded_at) {
+        facts.push(format!("uploaded {d}"));
+    }
+    if let Some(u) = &a.uploader {
+        facts.push(u.clone());
+    }
+    let mut d = Dialog::new("Delivery artifact", question)
+        .target(&o.slug, &o.title)
+        .fact(Fact::new(
+            a.local_path
+                .clone()
+                .unwrap_or_else(|| crate::views::detail::artifact_name(a)),
+            Tone::Text,
+        ));
+    if !facts.is_empty() {
+        d = d.fact(Fact::new(facts.join(" \u{b7} "), Tone::Muted));
+    }
+    match (link, &a.remote_url) {
+        (Some(l), _) => d = d.fact(Fact::new(l, Tone::Text)),
+        (None, Some(path)) => d = d.fact(Fact::new(path.clone(), Tone::Muted)),
+        _ => {}
+    }
+    match link {
+        Some(l) => d
+            .choice("Copy link", Then::Copy(l.to_string()))
+            .choice("No", Then::Nothing),
+        None => d.choice("OK", Then::Nothing),
+    }
+}
+
 fn offered(delivery: &Delivery) -> Result<Vec<String>> {
     require_uploader(&delivery.uploader, upload::uploader_options(delivery))
 }
@@ -537,18 +617,6 @@ fn require_uploader(default: &str, names: Vec<String>) -> Result<Vec<String>> {
         UploaderName::parse(default)?;
     }
     Ok(names)
-}
-
-/// A key while a popup (a message, upload progress) is open: Esc, Enter,
-/// q or Space close a message, the scroll keys scroll it.
-pub fn popup_key(ui: &mut UiState, key: crossterm::event::KeyEvent) -> Effect {
-    let Some(popup) = ui.popup.as_mut() else {
-        return Effect::None;
-    };
-    if popup.handle_key(key) == PopupKey::Close {
-        ui.popup = None;
-    }
-    Effect::None
 }
 
 // Leaving a filled field checks it, so a refused value shows before
@@ -832,8 +900,59 @@ pub fn field_text(ui: &UiState, index: usize) -> String {
 pub enum Reply {
     Done(String),
     // Boxed: a dialog is ten times the size of a result line.
-    Popup(Box<Popup>),
     Dialog(Box<Dialog>),
+    Created(Box<Created>),
+}
+
+// What `/new` scaffolded: a result line, then the new order's Detail with
+// the files (TUI-SPEC section 5), since a list of paths is something to
+// read rather than a result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Created {
+    pub order_id: i64,
+    pub slug: String,
+    // Relative to the project directory when inside it.
+    pub files: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+impl Created {
+    pub fn from_core(c: &orders::OrderCreated) -> Self {
+        let dev = c.order.dev_path.as_deref().map(std::path::Path::new);
+        let files = c
+            .created_files
+            .iter()
+            .map(|f| {
+                dev.and_then(|d| f.strip_prefix(d).ok())
+                    .unwrap_or(f)
+                    .display()
+                    .to_string()
+            })
+            .collect();
+        Self {
+            order_id: c.order.id,
+            slug: c.order.slug.clone(),
+            files,
+            warnings: c.warnings.clone(),
+        }
+    }
+
+    // The next step first, so a cut line keeps it; Detail lists every
+    // file.
+    pub fn result_line(&self) -> ResultLine {
+        let mut text = format!("registered {} \u{b7} next step: grill", self.slug);
+        if !self.files.is_empty() {
+            text.push_str(&format!(" \u{b7} created {}", self.files.join(", ")));
+        }
+        for w in &self.warnings {
+            text.push_str(&format!(" \u{b7} {w}"));
+        }
+        if self.warnings.is_empty() {
+            ResultLine::done(text)
+        } else {
+            ResultLine::warning(text)
+        }
+    }
 }
 
 // The field travels with the error so the reopened form can show the
@@ -871,7 +990,8 @@ fn naming(fields: &'static [(&'static str, &'static str)]) -> impl Fn(Error) -> 
     }
 }
 
-/// Run `action` and show the outcome: a result line, a dialog or a popup,
+/// Run `action` and show the outcome: a result line, a dialog, or a new
+/// order's Detail,
 /// or the refusal verbatim as a red result line with the refused form
 /// back, as typed, the message under the field it refused. The caller
 /// refreshes the snapshot afterwards either way.
@@ -881,9 +1001,10 @@ pub fn perform(ctx: &Ctx, ui: &mut UiState, action: &Action) {
             ui.result = Some(ResultLine::done(text));
             ui.last_form = None;
         }
-        Ok(Reply::Popup(p)) => {
-            ui.popup = Some(*p);
+        Ok(Reply::Created(c)) => {
+            ui.result = Some(c.result_line());
             ui.last_form = None;
+            ui.show_created(*c);
         }
         Ok(Reply::Dialog(d)) => {
             ui.open_dialog(*d);
@@ -1103,7 +1224,7 @@ pub fn run(ctx: &Ctx, action: &Action) -> std::result::Result<Reply, Refusal> {
                 ("draft ", "slug"),
                 ("price must", "price"),
             ]))?;
-            Ok(Reply::Popup(Box::new(new_order_popup(&created))))
+            Ok(Reply::Created(Box::new(Created::from_core(&created))))
         }
         Action::NewDraft {
             slug,
@@ -1170,26 +1291,6 @@ fn count(name: &str, s: &str) -> Result<i64> {
         .map_err(|_| Error::InvalidInput(format!("{name} must be a whole number, got {s:?}")))
 }
 
-/// Result of `N`: what was created, then the next step (spec 2.1).
-fn new_order_popup(c: &orders::OrderCreated) -> Popup {
-    let mut lines = vec![format!("registered {} ({})", c.order.slug, c.order.status)];
-    if let Some(dev) = &c.order.dev_path {
-        lines.push(format!("directory: {dev}"));
-    }
-    if !c.created_files.is_empty() {
-        lines.push("created files:".into());
-        lines.extend(c.created_files.iter().map(|p| format!("  {}", p.display())));
-    }
-    for w in &c.warnings {
-        lines.push(format!("warning: {w}"));
-    }
-    lines.push(String::new());
-    lines.push(
-        "Next step: grill. Have the agent grill the requirements in the project directory.".into(),
-    );
-    Popup::message(format!("new order {}", c.order.slug), lines)
-}
-
 /// Newest link among the order's packages and artifacts: the short link when
 /// there is one, else the full url. A Folder Copy has no link (CONTEXT.md):
 /// its record holds the copy's path, which is never copied for one.
@@ -1232,8 +1333,8 @@ fn is_folder_uploader(name: Option<&str>) -> bool {
     name.is_some_and(|n| matches!(UploaderName::parse(n), Ok(UploaderName::Folder(_))))
 }
 
-/// The link a package or artifact gives the client, if any: the Short
-/// Link, else the URL (a Pan Share's carries its code).
+// The link a package or artifact gives the client: the Short Link, else
+// the URL (a Pan Share's carries its code).
 pub fn package_link(p: &gig_core::models::Package) -> Option<&str> {
     if folder_package(p) {
         return None;

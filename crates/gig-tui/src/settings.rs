@@ -10,7 +10,6 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use gig_core::config::schema::{self, Entry, Kind, SelectSource};
 use gig_core::config::Config;
 use ratatui::layout::Rect;
-use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
@@ -385,6 +384,10 @@ const VALUE_MIN: usize = 6;
 
 /// Label column width.
 const LABEL_W: usize = 14;
+
+// The focused row's bar at the left edge, as a focused form field has it
+// (TUI-DESIGN 13.4).
+const FOCUS_BAR: &str = "\u{258c}";
 /// The label column is dropped below this body width.
 const LABEL_MIN_BODY: usize = 70;
 
@@ -462,7 +465,7 @@ pub fn render(frame: &mut Frame, area: Rect, cx: &RenderCx, s: &Settings) {
         let selected = i == s.cursor;
         let marker = || {
             if selected {
-                Span::styled(crate::views::SELECTED_MARK, t.accent())
+                Span::styled(FOCUS_BAR, t.accent())
             } else {
                 Span::raw(" ")
             }
@@ -742,10 +745,7 @@ fn value_spans(
             Span::styled(text::truncate(raw, w.saturating_sub(4)), t.text()),
             Span::styled(" \u{203a}", t.muted()),
         ],
-        _ if raw.is_empty() => vec![Span::styled(
-            "not set",
-            t.dim().add_modifier(Modifier::ITALIC),
-        )],
+        _ if raw.is_empty() => vec![Span::styled("not set", t.dim())],
         _ => vec![Span::styled(text::truncate(raw, w), t.text())],
     };
     (spans, None)

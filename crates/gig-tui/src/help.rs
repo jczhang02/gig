@@ -35,18 +35,31 @@ fn commands_of(group: Group) -> Vec<Pair> {
         .collect()
 }
 
-fn global() -> Vec<Pair> {
+// `f` filters a list; Money and Detail have none, so they leave it out.
+fn global(state: &UiState) -> Vec<Pair> {
     NAV.iter()
         .copied()
+        .filter(|(k, _)| *k != "f" || state.has_list())
         .chain(commands_of(Group::Global))
         .collect()
 }
 
-// `y` and the other order keys act on the outstanding row: they are in the
+// `y` and the other order keys act on the selected row: they are in the
 // `order` group.
-const MONEY: &[Pair] = &[("enter", "open order"), ("esc", "close the month")];
+const MONEY: &[Pair] = &[
+    ("\u{2190}\u{2192}", "pick a month"),
+    ("enter", "go to the order"),
+    ("esc", "close the month"),
+];
 
 const HISTORY: &[Pair] = &[("enter", "detail")];
+
+const DETAIL: &[Pair] = &[
+    ("\u{2191}\u{2193}", "move between items"),
+    ("enter", "open the item"),
+    ("pgup pgdn", "scroll"),
+    ("esc", "back to the list"),
+];
 
 const SETTINGS: &[Pair] = &[
     ("\u{2191}\u{2193}", "select"),
@@ -73,23 +86,28 @@ pub fn groups(state: &UiState) -> Vec<(&'static str, Vec<Pair>)> {
     let order = ("order", commands_of(Group::Order));
     let package = ("package", commands_of(Group::Package));
     if state.detail_open {
-        return vec![("global", global()), order, package];
+        return vec![
+            ("global", global(state)),
+            order,
+            package,
+            ("detail", DETAIL.to_vec()),
+        ];
     }
     match state.view {
         View::Orders => vec![
-            ("global", global()),
+            ("global", global(state)),
             order,
             package,
             ("draft", commands_of(Group::Draft)),
         ],
         View::Money => vec![
-            ("global", global()),
+            ("global", global(state)),
             order,
             package,
             ("money", MONEY.to_vec()),
         ],
         View::History => vec![
-            ("global", global()),
+            ("global", global(state)),
             order,
             package,
             ("history", HISTORY.to_vec()),

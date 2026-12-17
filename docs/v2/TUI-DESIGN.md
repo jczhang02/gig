@@ -84,9 +84,10 @@ Every glyph below is in JetBrainsMono Nerd Font Mono (checked with `fc-list :cha
 | select field arrows | `‹` `›` | U+2039, U+203A | `muted` |
 | spinner | `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` | U+280B.. | `accent`, 10 frames per second |
 | frames | `╭╮╰╯─│` | | `border`, or `accent` when focused |
-| chart | `▁▂▃▄▅▆▇█`, `─`, `┈` | | `bar`, `bar_now`, `border`, `dim` |
+| chart | `▁▂▃▄▅▆▇█`, `─`, `┈`; `▒` for past bars under NO_COLOR (14.5) | | `bar`, `bar_now`, `border`, `dim` |
 | separators, truncation | `·` U+00B7, `…` U+2026 | | `dim` |
 | hidden rows of a scrolled list (`↓ 3 more`, `↑ 2 more`) | `↓` `↑` | U+2193, U+2191 | `muted` |
+| arrow keys named in hints and the shortcuts panel (`↑↓ preview`, `←→ pick a month`) | `↑` `↓` `←` `→` | U+2191, U+2193, U+2190, U+2192 | as the hint |
 
 Nerd Font icons (decided by JC, 2026-12-16): the dashboard is drawn for a Nerd Font. Icons come from the Font Awesome BMP range (U+F000..U+F2E0), stable in Nerd Fonts v2 and v3 and already proven in JC's tmux; each is 1 cell.
 
@@ -188,16 +189,49 @@ Cases decided in issue 03: Recent lists only the orders the list shows, so a fil
 
 Full screen under the header. Title bold `text` (wraps to 2 lines at most), then the meta line: chip, `cv_ml · xianyu · 1,600 CNY · cut 60% · take-home 960 · warranty until 12-31` in `muted`. Then sections, one blank row apart, each a bold heading with a `muted` count and a tree body as in section 9. Actionable items (packages, artifacts, links) take a focus: `sel` band and `▌` in `accent` at the left margin; `↑` `↓` move it. The page scrolls when longer than the body; `↓ n more` marks the rest.
 
+```
+ 南方水库底泥重金属预测模型优化与《环境科学学报》矢量图修订
+  delivered   research_writing · xianyu · 1,600 CNY · cut 60% · take-home 960
+
+ Next
+ └  await client confirmation · 0d                          p paid  y copy link  n note
+
+ Client packages  2
+▌└   lake-sediment-paper-opt-v1.0.0  full · sent · pan 12-16 · 86 files
+       pan.baidu.com/s/1AbCdEfGhIjKlMnOpQr_xYQ?pwd=x7k2
+       lake-sediment-paper-opt-preview-2026-12-14  preview · sent · oss 12-14 · 1 file
+       go.jczhang.cc/4d5e6f70
+```
+
+Cases decided in issue 07:
+
+- Width: the body of every view, inside the page margins (no prose measure: the `Next` hints and the links align right with the list's). The meta items wrap whole at their separators, under the text after the chip. Overdue days follow the `Next` value as ` · 26d`, styled as in the list.
+- Sections, in this order, each left out when empty: Next (no count), Created files (section 5 `/new`, until Detail is left), Client packages, Delivery artifacts, Latest status (the last 3 JOB.md entries), Client questions, Requirement changes, Notes (the last 5; the count is of all), Scorecard (no count; `score 4/5` bold, the counts `muted`, packed at ` · `). The empty ones are named together after the last, `muted`, packed at ` · `: `no artifacts · no requirement changes · no scorecard (k records one)`.
+- Tree: the `└` sits under the heading's first cell, the text 3 cells right of it; continuation rows of an entry hang under its text. Dated entries read `MM-DD  text` (`YYYY-MM-DD` outside the current year).
+- A package is two items: its row, `file-archive icon, package id  kind · status · channel MM-DD · 86 files` (id `text`, the rest `muted`, `checked` in `queued`; the id is cut in the middle, keeping its last 10 cells, so the facts stay whole while it keeps 16 cells), and under it its link (link icon `accent`, the link underlined `accent`, cut in the middle keeping 10 cells). A Folder Copy shows its path in `muted` instead, no icon, not an item (CONTEXT.md: it has no link). An artifact is `paperclip icon, file name  MM-DD · uploader`, then its link likewise. Legacy packages are listed too (`legacy` in `muted`): Detail shows the whole record.
+- Focus: `▌` in the page margin (column 0) on every row of the item, the band from there across the body. Detail opens on the first item with the page at the top; `↑` `↓` move the focus and scroll as little as shows the item; `PgUp` `PgDn` (10 rows), `Home`, `End` and the wheel (3 rows) scroll and leave the focus where it is. With no items, `↑` `↓` scroll one row.
+- Scrolling: `↑ n more` and `↓ n more` (`muted`, at the tree's text column) take rows of their own and count rows. A page cut short never ends on a blank row or a heading, so the `↓` line sits under what it counts. Below 3 rows there are no counting rows.
+- A quote draft's Detail: its title (the slug when it has none), the meta line `draft` chip, type, `4d old`, `material <path>`; Next `promote it once the client accepts the quote` with the `P promote` hint; then `NOTES.md  n` (its line count) and the file's lines as a tree, blank lines kept. Without the file: `no NOTES.md in <dir>`, `muted`.
+
 ## 12. Money and History
 
 - Money: tiles (section 8), one blank row, then the chart and outstanding table, both unchanged from the 2026-09-29 design sections 11.2 and 11.3 except: no type glyph in the outstanding rows; the selected month and the selected outstanding row use the `sel` band and `❯`. The month drill-down (2026-09-29 section 11.4) lists its orders as rows of section 9 without expansion.
 - History: the row of section 9 with two more columns at Medium and Wide: score (`3/5`, `muted`) and warranty end (`MM-DD`, `muted`); no expansion, `Enter` opens Detail.
 
+Cases decided in issue 07:
+
+- Money's tiles collapse into the header as in Orders (section 6.2). The chart keeps the 2026-09-29 geometry; its plot shrinks while the outstanding table needs its heading, header and two rows, and below one plot row the chart and its heading are left out.
+- The picked month: its slot on the `sel` band across every chart row, `❯` (`accent`, bold) in the cell left of its name, the name bold `text`. The 2026-09-29 accent underline goes: underline means link.
+- The drill-down: heading `Received in June 2026` bold, the count `muted`, the month's total `muted` ending at the price column of the rows under it; then section 9 rows (no header row, as in Orders), `sel` band and `❯` on the selected one, `↑ n more` and `↓ n more` when it scrolls; a month without payments says `no payments in June 2026`.
+- The outstanding table: heading as the drill-down's; header `order`, the currency, `since`, `title` (`muted`); rows `❯` 2, slug 22, price 6, days since delivery 5 (bold `unpaid` when overdue), title (`muted`, `text` when selected). The title stays at every width while it gets 10 cells: without the type glyph a row is 41 cells, and dropping the title at Narrow (the 2026-09-29 rule, made for a narrower class) left half the row empty.
+- When the body cannot hold both, the block holding the selection keeps its rows (the drill-down its heading and one row, the table its heading, header and one row) and the other is left out unless it gets as many: the selected row stays on screen.
+- History leaves section 9's next-action column out at Wide (archived and cancelled orders, most of History, have none); score (3 cells) and warranty end (5) sit between the price and the title, a `dim` `·` when unset. The window scrolls as Orders' does, with `↑ n more` and `↓ n more`. Empty: `no orders yet · /new registers one`; filtered to nothing: `no order matches the filter · esc clears it`.
+
 ## 13. Bottom dock
 
 ### 13.1 Input box
 
-A rounded frame 3 rows high across `W - 2`, fill `bg`. Frame `border`, or `accent` when focused. Inside: `❯` then 1 space then the text, so the text starts at column 5; unfocused it shows the placeholder `/ commands · f filter · ? shortcuts` in `dim`. The terminal cursor is the real cursor (`Frame::set_cursor_position`). In filter mode a `muted` count `3 of 9` sits right-aligned inside the frame. A kept filter stays in the unfocused box (`text`) with its count, so a filtered list never looks complete. Text longer than the box keeps its end. Settings takes every key itself, so there the placeholder names Settings' keys instead (`+ - step · enter type · esc close · ? shortcuts`; `enter save · esc cancel` while a value is typed).
+A rounded frame 3 rows high across `W - 2`, fill `bg`. Frame `border`, or `accent` when focused. Inside: `❯` then 1 space then the text, so the text starts at column 5; unfocused it shows the placeholder `/ commands · f filter · ? shortcuts` in `dim`. The terminal cursor is the real cursor (`Frame::set_cursor_position`). In filter mode a `muted` count `3 of 9` sits right-aligned inside the frame. A kept filter stays in the unfocused box (`text`) with its count, so a filtered list never looks complete. Text longer than the box keeps its end. Settings takes every key itself, so there the placeholder names Settings' keys instead (`+ - step · enter type · esc close · ? shortcuts`; `enter save · esc cancel` while a value is typed). Money and Detail have no list to filter, so their placeholder leaves `f filter` out: `/ commands · ? shortcuts` (issue 07).
 
 ### 13.2 Command menu
 
@@ -225,6 +259,12 @@ Cases decided in issue 05:
 
 - Shortcuts (`?`): replaces the input box, no frame, three columns of `key  description` (key bold `key` in a column as wide as the widest key, 2 cells, description `muted`), grouped `global`, `order`, `package`; the current theme name in the last row (`theme gig-dark (auto)`, `muted`); any key closes it and does nothing else. The groups flow down the columns, column after column, as short as 3 columns allow; a heading (bold `text`) never ends a column. Columns start at column 3, like the dock's other text. Orders adds a `draft` group (`D` new draft, `P` promote); Money and History, whose order keys act on their selected row too (TUI-SPEC section 5), add their own group after `order` and `package`: `money`, `history`; Settings shows `settings` and the global keys it honours. A click outside the dock closes it.
 - Theme picker (`T`): replaces the input box, rounded frame `accent` with title `theme`, one row per theme: name, then a five-swatch strip (bg, text, accent, unpaid, warranty, 2 cells each); a picker that writes `tui.theme` starts with an `auto` row carrying the swatches of the theme `auto` shows; the highlighted row on `sel`; files that failed to load are `dim` with the error. The whole screen previews the highlighted theme.
+
+Cases decided in issue 07:
+
+- Picker rows start at column 3: `❯` (`accent`, bold) on the highlighted row, its name bold; the name column as wide as the longest name (8 to 20 cells); a tag column of 7, `current` in `accent` for the theme the key held at opening, `file` in `muted` for a user theme; then the swatches, the bg one `Aa` in the theme's text on its bg (a `██` in the bg colour would vanish on a dock of the same lightness), the others `██`, 1 cell apart. A broken file: its name `dim` and `! <error>` in `muted`, since `dim` never carries a fact alone; it takes no highlight.
+- The title ` theme ` sits bold in the top edge in `accent`. Up to 12 rows show; more scroll with the highlight, counted as `↑ 2 more` and `↓ 3 more` (`muted`) right-aligned in the top and bottom edges, as a form's fields are. The last inner row is the footer `↑↓ preview · enter keep · c copy · esc restore` (keys `key`, words `dim`); its keys are buttons.
+- Settings, restyled to this file's rules: the cursor row's bar is `▌` in `accent` (as a focused form field's), on the `sel` band with its help and error lines; an empty value reads `not set` in `dim`, no italic.
 
 ### 13.6 Activity line
 

@@ -17,7 +17,6 @@ pub mod help;
 pub mod icons;
 pub mod mouse;
 pub mod picker;
-pub mod popup;
 pub mod settings;
 pub mod terminal;
 pub mod text;

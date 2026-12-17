@@ -35,13 +35,22 @@ Focus is in one of three places: the list (default), the input box, or a docked 
 
 Full screen, one column, the order's sections as trees: header (title, slug, type, platform, price and cut, warranty end), Next action, Client Packages, Delivery Artifacts, Latest status (last 3 JOB.md entries), Client questions, Requirement changes, Notes (last 5), Scorecard. `↑` `↓` move a focus marker over the actionable items (each package, each artifact, each link); `Enter` on an item opens its numbered dialog (upload, mark sent, copy link). The order's single keys (section 5) work here too. `Esc` returns to the list with the same row selected.
 
+Cases decided in issue 07:
+
+- A package's dialog (`Client package`, its id, kind, status, channel and date, link or Folder Copy path as facts) offers what applies: a checked package 1 Upload (then the uploader dialog, as `/upload`), 2 Mark sent by hand (then the channel dialog, as `/sent`), 3 No; a sent one with a link 1 Copy link, 2 No; a Folder Copy or a package sent by hand only OK, the question saying it has no link. While an upload runs, Upload is left out and a `warning` fact says `one upload at a time: <id> has not finished`, the rule of the `u upload` hint; an Upload chosen in any dialog while one runs is refused with that line. An artifact's dialog (`Delivery artifact`) offers Copy link or OK likewise.
+- `Enter` on a link copies it at once, with a result line: its dialog would hold one option.
+- `PgUp` `PgDn` `Home` `End` and the wheel scroll the page. With nothing to focus, `↑` `↓` scroll it.
+- A quote draft's Detail shows its header (title, type, age, material), `Next` with `P promote`, and its NOTES.md whole, read at each refresh as the list's last line is; `P` works there.
+
 ### 3.3 Money
 
 Tiles as in Orders; a bar chart of money received per month, last 12 months, current month in the accent; the outstanding list (slug, price, days since delivery). Clicking a bar or pressing `←` `→` selects a month and lists the orders paid out in it under the chart; `Enter` on such a row or on an outstanding row jumps to that order in Orders (History when it is archived).
 
+Cases decided in issue 07: with no month picked, `←` and `→` both pick the current month; they stop at the ends; a click on the picked bar or `Esc` drops it. `↑` `↓` move through the picked month's rows, then the outstanding ones, as one list; the commands act on the selected row of either.
+
 ### 3.4 History
 
-All orders including archived and cancelled, newest first, with status chip, price, scorecard score and warranty end. Typing in the input box filters it. `Enter` opens Detail.
+All orders including archived and cancelled, newest first, with status chip, price, scorecard score and warranty end. Typing in the input box filters it (`f`, as in Orders). `Enter` opens Detail.
 
 ## 4. Input box and command menu
 
@@ -67,8 +76,8 @@ Each command has a name in the menu and, where listed, a single key that works w
 | `m` | `/sent` | a checked package | `packages::sent(yes=true)` | pick a checked package, then dialog: 1 Phone, 2 Other, 3 No; then an optional note |
 | `U` | `/artifact` | active | `artifacts::upload(yes=true)` | form: path; then the uploader dialog as for `u` |
 | `e` | `/edit` | an order with `.gig/JOB.md` | `$EDITOR <dev_path>/.gig/JOB.md` | the dashboard suspends and resumes |
-| `y` | `/copy` | an order with a link | | copies the latest Short Link (or URL, or Pan Share with its code) to the clipboard |
-| `N` | `/new` | always | `orders::new` with scaffold | form: slug, title, price, type, material path, platform, client words (multi-line), from draft; the result line lists created files and says the next step is grill |
+| `y` | `/copy` | an order with a link | | copies the latest Short Link (or URL, or Pan Share with its code) to the clipboard; a Folder Copy has no link and is skipped, so an order with nothing else says `/copy needs a link; the order has none` |
+| `N` | `/new` | always | `orders::new` with scaffold | form: slug, title, price, type, material path, platform, client words (multi-line), from draft; the result line says the next step is grill and lists created files (amber with gig-core's warnings); the new order's Detail opens with every file under `Created files` |
 | `D` | `/draft` | always | `drafts::new` | form: slug, title, material path, type |
 | `P` | `/promote` | a quote draft | `orders::new` from the draft | the `/new` form with `from_draft` set and the slug fixed |
 | `T` | `/theme` | always | config write `tui.theme*` | theme picker (section 7) |
@@ -111,6 +120,8 @@ Settings view: schema-driven as before (gig-core's settings schema); editable ke
 ## 9. Mouse
 
 On by default; `M` toggles capture. Click a row: select; double-click: Detail. Wheel: scroll the pane under the pointer. Click a command in the menu, an option in a dialog, a field in a form: same as choosing it by key. Click a link (a result line's too): copy it, with a result line (never opens a browser). Click the unfocused input box: focus it, to filter where the view has a list and to type a command elsewhere. Key hints on the selected row act as their keys. `?` and the view name on the status line act as their keys, with the input box focused too: the click leaves the box as `Enter` does, keeping a filter and dropping a half-typed command. Click outside the dock while a panel is open: `Esc`. Money: click a bar to select its month. No hover effects, no drag, no context menus.
+
+Targets decided in issue 07: in Detail a click on a package, artifact or link row focuses it and a double-click is `Enter` on it (a click on the link itself copies it); the hints on its `Next` line are buttons. A Money row (the month's or the outstanding table's) is a row like any other: a click selects it, a double-click opens its Detail, which `Esc` leaves for Money; `Enter` still jumps. A theme in the picker: a click highlights it (the screen previews it), a double-click keeps it; the wheel over the picker moves its highlight. "Outside the dock" is above it: the activity and status lines belong to it. There are no popups left, so no popup buttons or scrim.
 
 ## 10. Tests
 

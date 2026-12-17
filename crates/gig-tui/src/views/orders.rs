@@ -10,7 +10,7 @@ use crate::mouse::{span_x, Target};
 use crate::text;
 use crate::theme::{Theme, OVERDUE_DAYS};
 use crate::ui::{tiles_shown, RenderCx, WidthClass};
-use gig_core::models::{Channel, Draft, OrderStatus, Package, PackageStatus};
+use gig_core::models::{Draft, OrderStatus, Package, PackageStatus};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -74,6 +74,13 @@ impl Columns {
         let days = if self.days > 0 { self.days + GAP } else { 0 };
         let next = if self.next > 0 { GAP + self.next } else { 0 };
         self.indent() + self.slug + GAP + self.chip + GAP + days + self.price + GAP + next
+    }
+
+    // Where the price column ends: Money's headings right-align their
+    // totals there.
+    pub fn price_end(&self) -> usize {
+        let days = if self.days > 0 { self.days + GAP } else { 0 };
+        self.indent() + self.slug + GAP + self.chip + GAP + days + self.price
     }
 
     pub fn label_x(&self) -> usize {
@@ -204,11 +211,11 @@ impl Item<'_> {
     }
 }
 
-struct TreeLine {
-    line: Line<'static>,
-    link: Option<String>,
+pub(crate) struct TreeLine {
+    pub(crate) line: Line<'static>,
+    pub(crate) link: Option<String>,
     // The hints and the cell they start at, so clicks find their keys.
-    hints: Option<(usize, Line<'static>)>,
+    pub(crate) hints: Option<(usize, Line<'static>)>,
 }
 
 pub fn render(frame: &mut Frame, area: Rect, cx: &RenderCx) {
@@ -385,8 +392,7 @@ fn heading(cx: &RenderCx, g: Group, entries: &[Entry]) -> Line<'static> {
     ])
 }
 
-fn chip_word(cx: &RenderCx, cols: &Columns, e: &Entry) -> (&'static str, &'static str) {
-    let short = cols.class == WidthClass::Compact;
+fn chip_word(cx: &RenderCx, short: bool, e: &Entry) -> (&'static str, &'static str) {
     match e {
         Entry::Draft(_) => ("draft", cx.icons.draft()),
         Entry::Order(r) => {
@@ -415,19 +421,22 @@ fn chip_colours(t: &Theme, e: &Entry) -> (Color, Color) {
 }
 
 // Under NO_COLOR a fill shows nothing, so brackets mark the chip.
-fn chip(cx: &RenderCx, cols: &Columns, e: &Entry) -> Vec<Span<'static>> {
+pub(crate) fn chip_span(cx: &RenderCx, e: &Entry, short: bool) -> Span<'static> {
     let t = cx.theme;
-    let (word, icon) = chip_word(cx, cols, e);
+    let (word, icon) = chip_word(cx, short, e);
     let label = cx.icons.label(icon, word);
-    let (body, style) = if t.no_color() {
-        (format!("[{label}]"), Style::new())
-    } else {
-        let (fg, fill) = chip_colours(t, e);
-        (format!(" {label} "), Style::new().fg(fg).bg(fill))
-    };
-    let body = text::truncate(&body, cols.chip);
+    if t.no_color() {
+        return Span::styled(format!("[{label}]"), Style::new());
+    }
+    let (fg, fill) = chip_colours(t, e);
+    Span::styled(format!(" {label} "), Style::new().fg(fg).bg(fill))
+}
+
+pub(crate) fn chip(cx: &RenderCx, cols: &Columns, e: &Entry) -> Vec<Span<'static>> {
+    let span = chip_span(cx, e, cols.class == WidthClass::Compact);
+    let body = text::truncate(&span.content, cols.chip);
     let pad = cols.chip.saturating_sub(text::width(&body));
-    vec![Span::styled(body, style), gap(pad)]
+    vec![Span::styled(body, span.style), gap(pad)]
 }
 
 fn right(s: &str, cells: usize, style: Style) -> Span<'static> {
@@ -441,7 +450,7 @@ fn overdue(e: &Entry) -> bool {
         && r.days_in_status.is_some_and(|d| d >= OVERDUE_DAYS))
 }
 
-fn days_style(t: &Theme, e: &Entry) -> Style {
+pub(crate) fn days_style(t: &Theme, e: &Entry) -> Style {
     if overdue(e) {
         t.title().fg(t.unpaid)
     } else {
@@ -535,7 +544,7 @@ pub fn clip(spans: Vec<Span<'static>>, room: usize) -> Vec<Span<'static>> {
     out
 }
 
-fn spans_width(spans: &[Span]) -> usize {
+pub(crate) fn spans_width(spans: &[Span]) -> usize {
     spans.iter().map(|s| text::width(&s.content)).sum()
 }
 
@@ -550,7 +559,10 @@ fn tree_prefix(cx: &RenderCx, cols: &Columns, first: bool, label: &str) -> Vec<S
     ]
 }
 
-fn hint_spans(cx: &RenderCx, hints: &[(&'static str, &'static str)]) -> Vec<Span<'static>> {
+pub(crate) fn hint_spans(
+    cx: &RenderCx,
+    hints: &[(&'static str, &'static str)],
+) -> Vec<Span<'static>> {
     let t = cx.theme;
     let mut out = Vec::new();
     for (i, (k, l)) in hints.iter().enumerate() {
@@ -566,7 +578,7 @@ fn hint_spans(cx: &RenderCx, hints: &[(&'static str, &'static str)]) -> Vec<Span
 // The value says something (the days moved there at Narrow and Compact),
 // the hints repeat `?`: hints go first, the last one first, until the
 // value fits; only then is the value cut.
-fn hinted(
+pub(crate) fn hinted(
     cx: &RenderCx,
     prefix: Vec<Span<'static>>,
     value: Vec<Span<'static>>,
@@ -724,9 +736,9 @@ fn package_line(cx: &RenderCx, cols: &Columns, p: &Package, width: usize) -> Tre
     }
     let prefix = tree_prefix(cx, cols, false, "Package");
     let lead = spans_width(&prefix) + spans_width(&value);
-    let url = p.short_url.as_deref().or(p.remote_url.as_deref());
     // A Folder Copy holds a path: no link, nothing to copy (CONTEXT.md).
-    let folder = p.channel == Some(Channel::Folder) && p.short_url.is_none();
+    let folder = crate::actions::folder_package(p);
+    let url = p.short_url.as_deref().or(p.remote_url.as_deref());
     let link_icon = cx.icons.link();
     let icon_w = if link_icon.is_empty() || folder { 0 } else { 2 };
     let room = width.saturating_sub(lead + 2 + icon_w);

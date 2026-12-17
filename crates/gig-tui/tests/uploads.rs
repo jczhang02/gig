@@ -316,18 +316,77 @@ fn y_and_copy_say_a_folder_copy_has_no_link() {
     let row = app.ui.data.order(id).unwrap();
     assert!(row.packages[0].remote_url.is_some(), "the copy's path");
     assert_eq!(actions::latest_link(row), None);
-    for keys in [vec![KeyCode::Char('y')], "/copy\n".chars().map(|c| match c {
-        '\n' => KeyCode::Enter,
-        c => KeyCode::Char(c),
-    }).collect()] {
+    for keys in [
+        vec![KeyCode::Char('y')],
+        "/copy\n"
+            .chars()
+            .map(|c| match c {
+                '\n' => KeyCode::Enter,
+                c => KeyCode::Char(c),
+            })
+            .collect(),
+    ] {
         for k in keys {
-            assert_eq!(key(&mut app, k, KeyModifiers::NONE), None, "nothing to copy");
+            assert_eq!(
+                key(&mut app, k, KeyModifiers::NONE),
+                None,
+                "nothing to copy"
+            );
         }
         let r = app.ui.result.take().expect("a result line");
         assert_eq!(r.kind, ResultKind::Warning);
         assert_eq!(r.text, "/copy needs a link; the order has none");
         assert_eq!(r.link, None);
     }
+}
+
+// Detail (TUI-SPEC 3.2): Enter on a checked package offers the upload, the
+// same flow as `u`; after the Folder Copy the package has a path and no
+// link, so it is no longer an item to copy and its dialog says so.
+#[test]
+fn a_package_in_detail_uploads_like_u_and_a_folder_copy_offers_no_link() {
+    let dir = TempDir::new().unwrap();
+    let mut app = app_in(dir.path());
+    let (id, pkg) = checked_package(&mut app, "tk-detail-up");
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.ui.detail_open);
+    assert_eq!(
+        app.ui.detail_items(),
+        [gig_tui::views::detail::Item::Package(pkg.clone())]
+    );
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let labels: Vec<String> = app
+        .ui
+        .dialog
+        .as_ref()
+        .unwrap()
+        .choices
+        .iter()
+        .map(|c| c.label.clone())
+        .collect();
+    assert_eq!(labels, ["Upload", "Mark sent by hand", "No"]);
+    // 1 checks the package and offers the uploaders, as `u` then `1` do.
+    press(&mut app, '1');
+    let d = app.ui.dialog.clone().expect("the uploader dialog");
+    assert_eq!(d.title, "Upload a package");
+    let job = upload_job(press(&mut app, '1'));
+    let uploader = uploader_by_name(&app.ctx.config, &app.ctx.paths, &job.uploader).unwrap();
+    app.start_upload(job, uploader);
+    poll_until(&mut app, "the copy", |a| a.ui.upload.is_none());
+    assert_eq!(package_status(&app, id, &pkg), PackageStatus::Sent);
+    assert!(app.ui.detail_open, "Detail stays open through the upload");
+    // The copy's path shows, not as a link; its dialog has only OK.
+    assert_eq!(
+        app.ui.detail_items(),
+        [gig_tui::views::detail::Item::Package(pkg.clone())]
+    );
+    let shown = screen(&app);
+    assert!(shown.contains("folder"), "{shown}");
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let d = app.ui.dialog.clone().unwrap();
+    assert_eq!(d.question, "A Folder Copy has no link.");
+    let labels: Vec<&str> = d.choices.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(labels, ["OK"]);
 }
 
 #[test]

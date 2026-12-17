@@ -14,8 +14,7 @@ use std::time::Duration;
 pub const OVERDUE_DAYS: i64 = 14;
 
 /// Sixteen colour slots plus a name, and the chip colours derived from them
-/// (TUI-DESIGN.md section 2). The 2026-09-29 views still fill popups with
-/// `surface` and draw the in-progress status in `text`.
+/// (TUI-DESIGN.md section 2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Theme {
     pub name: Cow<'static, str>,
@@ -25,7 +24,7 @@ pub struct Theme {
     pub surface: Color,
     /// Selection band behind the selected row; never reverse video.
     pub sel: Color,
-    /// Frames, chart baseline, progress track. Decorative only.
+    /// Frames and the chart baseline. Decorative only.
     pub border: Color,
     /// Primary content.
     pub text: Color,
@@ -33,7 +32,7 @@ pub struct Theme {
     pub muted: Color,
     /// Separators and placeholders; never the only carrier of a fact.
     pub dim: Color,
-    /// The one accent: selection marker, active tab, focus, current.
+    /// The one accent: selection marker, focus, current, links.
     pub accent: Color,
     /// Key letters in hints and help.
     pub key: Color,
@@ -352,8 +351,9 @@ impl Theme {
         }]
     }
 
-    /// Status colours of the 2026-09-29 views: unpaid red, warranty amber,
-    /// in progress `text`, queued blue, archived and cancelled grey.
+    /// Status words in the CLI's human output (ADR 0003), until issue 08
+    /// moves it to the chips: unpaid red, warranty amber, in progress
+    /// `text`, queued blue, archived and cancelled grey.
     pub fn status_color(&self, status: OrderStatus) -> Color {
         match status {
             OrderStatus::Delivered => self.unpaid,
@@ -777,7 +777,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn status_colours_of_the_old_views_are_fixed() {
+    fn status_colours_of_the_cli_are_fixed() {
         for theme in Theme::BUILTIN {
             assert_eq!(theme.status_color(OrderStatus::InProgress), theme.text);
             assert_eq!(

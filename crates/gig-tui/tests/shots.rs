@@ -1,8 +1,8 @@
 // Snapshot artifact (TUI-SPEC section 10, TUI-DESIGN section 15): a fixture
 // database built through gig-core in a temporary gig home, drawn at 80x24
 // and 120x36 in gig-dark and gig-light for every view and dock state
-// (dialogs and docked forms included), and written as SVG to
-// target/tui-shots/<view>-<state>-<theme>-<W>x<H>.svg.
+// (dialogs, docked forms and the theme picker included), and written as
+// SVG to target/tui-shots/<view>-<state>-<theme>-<W>x<H>.svg.
 // `rsvg-convert -z 1.5 in.svg -o out.png` turns them into the PNGs that go
 // into pull requests.
 
@@ -10,7 +10,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use gig_core::config::{Config, Paths};
 use gig_core::db;
 use gig_core::models::{Channel, OrderStatus, PackageKind, PackageStatus, ProjectType};
-use gig_core::repo::{events, orders as repo_orders, packages};
+use gig_core::repo::{artifacts, events, orders as repo_orders, packages};
 use gig_core::services::{drafts, orders, packages as package_service, Ctx};
 use gig_tui::actions::{self, Effect};
 use gig_tui::app::{Outcome, UiState, View};
@@ -335,6 +335,34 @@ fn fixture(root: &Path) -> Ctx {
         },
     )
     .unwrap();
+    // An extra file with a Short Link, and a scorecard for the paid order,
+    // so Detail and History show them.
+    artifacts::insert(
+        &ctx.conn,
+        &artifacts::NewArtifact {
+            order_id: soil,
+            local_path: Some("/home/jc/dev/lake-sediment-paper-opt/reviewer-response.pdf"),
+            uploader: Some("s3:r2"),
+            remote_url: Some("https://r2.example.com/reviewer-response.pdf"),
+            short_url: Some("https://go.jczhang.cc/8f9e0d1c"),
+            expires_at: None,
+            uploaded_at: "2026-12-16T06:10:00Z",
+        },
+    )
+    .unwrap();
+    orders::scorecard(
+        &ctx,
+        Some("ftir-polymer-analysis"),
+        &orders::ScorecardInput {
+            decisions: 3,
+            repeat_questions: 1,
+            cleanups: 0,
+            report_reworks: 0,
+            score: 4,
+            note: Some("清楚的需求, 一次改版".into()),
+        },
+    )
+    .unwrap();
     events::insert(
         &ctx.conn,
         soil,
@@ -513,12 +541,10 @@ fn dialogs(ctx: &Ctx, base: &UiState) -> Vec<(&'static str, &'static str, UiStat
         ),
     ];
     for (_, name, ui) in &out[1..] {
-        let d = ui.dialog.as_ref().unwrap_or_else(|| {
-            panic!(
-                "{name}: no dialog, result {:?}, popup {:?}",
-                ui.result, ui.popup
-            )
-        });
+        let d = ui
+            .dialog
+            .as_ref()
+            .unwrap_or_else(|| panic!("{name}: no dialog, result {:?}", ui.result));
         assert!(!d.choices.is_empty(), "{name}");
     }
     // A command that does not apply, highlighted in the menu.
@@ -656,14 +682,71 @@ fn states(base: &UiState) -> Vec<(&'static str, &'static str, UiState)> {
             },
         ));
     }
-    out.push((
-        "detail",
-        "normal",
-        UiState {
-            detail_open: true,
-            ..base.clone()
-        },
-    ));
+    let mut detail = base.clone();
+    detail.open_detail();
+    out.push(("detail", "normal", detail.clone()));
+    // The focus on the second package's link, the page scrolled to it.
+    let mut link = detail.clone();
+    link.detail.focus = 3;
+    link.detail.follow = true;
+    out.push(("detail", "item-focus", link));
+    let mut shortcuts = detail.clone();
+    shortcuts.focus = Focus::Panel(Panel::Shortcuts);
+    out.push(("detail", "shortcuts", shortcuts));
+    // A quote draft's Detail: its NOTES.md.
+    let mut draft_detail = base.clone();
+    draft_detail.selected_draft = draft_detail.data.open_drafts().next().map(|d| d.id);
+    draft_detail.open_detail();
+    out.push(("detail", "draft", draft_detail));
+    // After `/new`: the result line, and the files in the new order's
+    // Detail.
+    let mut created = base.clone();
+    let tk = created
+        .data
+        .orders
+        .iter()
+        .find(|r| r.order.slug == "kb-png-compress")
+        .map(|r| r.order.id)
+        .unwrap();
+    let new = actions::Created {
+        order_id: tk,
+        slug: "kb-png-compress".into(),
+        files: [
+            ".gig/JOB.md",
+            ".gig/QUOTE.md",
+            "AGENTS.md",
+            "README.md",
+            ".gitignore",
+        ]
+        .map(String::from)
+        .to_vec(),
+        warnings: vec![
+            "cut ratio not given: recorded the default 0.6; QUOTE.md marks it (to fill) until JC states it".into(),
+        ],
+    };
+    created.result = Some(new.result_line());
+    created.show_created(new);
+    out.push(("detail", "created", created));
+    // Money with a month picked: its orders under the chart, the
+    // selection on one of them.
+    let mut month = UiState {
+        view: View::Money,
+        money_month: Some("2026-06".into()),
+        ..base.clone()
+    };
+    month.selected = month
+        .data
+        .orders
+        .iter()
+        .find(|r| r.order.slug == "invoice-ocr-batch")
+        .map(|r| r.order.id);
+    out.push(("money", "month", month));
+    let mut history = UiState {
+        view: View::History,
+        ..base.clone()
+    };
+    history.filters[View::History.index()] = "pa".into();
+    out.push(("history", "filter", history));
     let mut settings = base.clone();
     let file = Config::default();
     settings.settings = Some(gig_tui::settings::Settings::new(
@@ -786,6 +869,8 @@ fn to_svg(buf: &Buffer, theme: &Theme) -> String {
             if !sym.trim().is_empty() {
                 let fg = hex(c.fg, theme.text);
                 let box_glyph = matches!(sym.chars().next(), Some('\u{2500}'..='\u{259f}'));
+                // Text runs leave gaps between glyphs; blocks are cell
+                // fills.
                 if box_glyph {
                     // Lines stretched to the cell, so frames join.
                     texts.push_str(&draw_box(sym, px, py, &fg));
@@ -847,6 +932,17 @@ fn draw_box(sym: &str, x: f32, y: f32, col: &str) -> String {
             "M {mx} {y} L {mx} {} A {r} {r} 0 0 1 {x} {my}",
             my - r
         )),
+        // Lower eighths `▁`..`█` (the chart): a fill from the bottom.
+        s if ('\u{2581}'..='\u{2588}').contains(&s.chars().next().unwrap_or(' ')) => {
+            let k = s.chars().next().map_or(0, |c| c as u32 - 0x2580) as f32;
+            let h = ch * k / 8.0;
+            format!(
+                "<rect x='{x}' y='{}' width='{}' height='{}' fill='{col}'/>\n",
+                y + ch - h,
+                cw + 0.5,
+                h + 0.5
+            )
+        }
         "\u{258c}" => format!(
             "<rect x='{x}' y='{y}' width='{}' height='{}' fill='{col}'/>\n",
             cw * 0.5,
@@ -906,6 +1002,38 @@ fn shots_of_every_view_and_dock_state() {
         }
     }
     assert_eq!(written, count * 2 * SIZES.len());
+    // The theme picker docked, previewing the theme it is drawn in: in
+    // auto mode it writes that appearance's slot; from Settings' theme row
+    // it writes `tui.theme` and starts with `auto`.
+    let catalog = gig_tui::themes::Catalog::load(dir.path());
+    for theme in [Theme::GIG_DARK, Theme::GIG_LIGHT] {
+        let slot = if theme.name == "gig-dark" {
+            "tui.theme_dark"
+        } else {
+            "tui.theme_light"
+        };
+        let mode = gig_tui::theme::ColorMode::TrueColor;
+        let picker = gig_tui::picker::Picker::new(&catalog, &theme.name, slot, mode, None);
+        let mut orders = base.clone();
+        orders.picker = Some(picker);
+        let mut settings = base.clone();
+        let file = Config::default();
+        settings.settings = Some(gig_tui::settings::Settings::new(
+            Ok(file.clone()),
+            &file,
+            Path::new("/home/jc/.config/gig/config.toml"),
+        ));
+        let mut p = gig_tui::picker::Picker::new(&catalog, "auto", "tui.theme", mode, Some(&theme));
+        p.cursor = 0;
+        settings.picker = Some(p);
+        for (view, state) in [("orders", orders), ("settings", settings)] {
+            for (w, h) in SIZES {
+                let buf = render(&state, &theme, w, h, now);
+                let path = out.join(format!("{view}-picker-{}-{w}x{h}.svg", theme.name));
+                std::fs::write(&path, to_svg(&buf, &theme)).unwrap();
+            }
+        }
+    }
     // Orders where the tiles fold into the header: Compact, and under 24
     // rows.
     let orders = UiState {

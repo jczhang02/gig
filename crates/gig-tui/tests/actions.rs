@@ -16,7 +16,6 @@ use gig_tui::data::Snapshot;
 use gig_tui::dialog::Dialog;
 use gig_tui::dock::{Focus, InputMode, ResultKind};
 use gig_tui::form::Form;
-use gig_tui::popup::Popup;
 use std::path::Path;
 use tempfile::TempDir;
 
@@ -168,7 +167,6 @@ impl Harness {
         let r = self.ui.result.clone().expect("a result line");
         assert_eq!(r.kind, ResultKind::Done, "{}", r.text);
         assert!(r.text.contains(says), "{says:?} in {:?}", r.text);
-        assert_eq!(self.ui.popup, None);
         assert_eq!(self.ui.dialog, None);
         assert_eq!(self.ui.form, None);
         self.ui.result = None;
@@ -178,15 +176,14 @@ impl Harness {
     fn closed_quietly(&self) {
         assert_eq!(self.ui.dialog, None);
         assert_eq!(self.ui.form, None);
-        assert_eq!(self.ui.popup, None);
         assert_eq!(self.ui.result, None);
     }
 
     fn dialog(&self) -> &Dialog {
         self.ui.dialog.as_ref().unwrap_or_else(|| {
             panic!(
-                "a dialog, got form {:?} popup {:?}",
-                self.ui.form, self.ui.popup
+                "a dialog, got form {:?} result {:?}",
+                self.ui.form, self.ui.result
             )
         })
     }
@@ -214,8 +211,8 @@ impl Harness {
     fn form(&self) -> &Form {
         self.ui.form.as_ref().unwrap_or_else(|| {
             panic!(
-                "a form, got popup {:?} and dialog {:?}",
-                self.ui.popup, self.ui.dialog
+                "a form, got result {:?} and dialog {:?}",
+                self.ui.result, self.ui.dialog
             )
         })
     }
@@ -232,11 +229,25 @@ impl Harness {
         r.full_text()
     }
 
-    fn popup_text(&self) -> String {
-        match &self.ui.popup {
-            Some(Popup::Message { title, lines, .. }) => format!("{title}\n{}", lines.join("\n")),
-            other => panic!("expected a message popup, got {other:?}"),
-        }
+    // After `/new`: the result line, then the new order's Detail with the
+    // files it got.
+    fn created(&mut self, slug: &str) -> (String, Vec<String>) {
+        let r = self.ui.result.take().expect("a result line");
+        // gig-core's warnings (a defaulted cut ratio) turn it amber; they
+        // are also listed in the Detail.
+        let c = self.ui.created.clone().expect("the files it got");
+        let kind = if c.warnings.is_empty() {
+            ResultKind::Done
+        } else {
+            ResultKind::Warning
+        };
+        assert_eq!(r.kind, kind, "{}", r.text);
+        assert!(self.ui.detail_open, "the new order's Detail");
+        assert_eq!(self.ui.view, View::Orders);
+        let shown = self.ui.subject().order().map(|r| r.order.slug.clone());
+        assert_eq!(shown.as_deref(), Some(slug));
+        assert_eq!(c.slug, slug);
+        (r.text, c.files)
     }
 }
 
@@ -342,14 +353,14 @@ fn refusals_are_shown_verbatim_and_change_nothing() {
         text,
         "invalid_state: invalid state: order is already paid; pass --received or --warranty-start"
     );
-    assert_eq!((&h.ui.dialog, &h.ui.popup), (&None, &None));
+    assert_eq!(h.ui.dialog, None);
     // A command that does not apply says why in amber and opens nothing.
     h.key(KeyCode::Char('p'));
     assert_eq!(
         h.result(ResultKind::Warning),
         "/paid needs a delivered order"
     );
-    assert_eq!((&h.ui.dialog, &h.ui.popup), (&None, &None));
+    assert_eq!(h.ui.dialog, None);
 }
 
 // ---- /start: 1 Start, 2 No ----
@@ -610,7 +621,7 @@ fn new_order_scaffolds_like_the_cli() {
     // Enter on the last field submits.
     h.key(KeyCode::Enter);
 
-    let text = h.popup_text();
+    let (text, files) = h.created("tk-new");
     let o = h.order("tk-new");
     assert_eq!(o.status, OrderStatus::Queued);
     assert_eq!(o.title, "图像去噪工具");
@@ -628,11 +639,19 @@ fn new_order_scaffolds_like_the_cli() {
         ".gitignore",
     ] {
         assert!(dev.join(f).is_file(), "{f}");
-        assert!(text.contains(&dev.join(f).display().to_string()), "{text}");
+        assert!(files.iter().any(|x| x == f), "{f} in {files:?}");
     }
     let job = std::fs::read_to_string(dev.join(".gig/JOB.md")).unwrap();
     assert!(job.contains("please\ndenoise"), "{job}");
-    assert!(text.contains("Next step: grill"), "{text}");
+    assert!(
+        text.starts_with("registered tk-new \u{b7} next step: grill \u{b7} created "),
+        "{text}"
+    );
+    assert!(text.contains(".gig/JOB.md"), "{text}");
+    // Esc goes back to the list with the new order selected.
+    h.key(KeyCode::Esc);
+    assert!(!h.ui.detail_open && h.ui.created.is_none());
+    assert_eq!(h.ui.selected, Some(o.id));
 }
 
 #[test]
@@ -665,21 +684,18 @@ fn drafts_new_and_promote() {
         Some("line 50")
     );
 
-    // Down onto the draft; Enter shows the tail of NOTES.md, read only.
+    // Down onto the draft; Enter opens its Detail, which shows NOTES.md,
+    // read only.
     h.key(KeyCode::Down);
     assert_eq!(h.ui.selected_draft().map(|x| x.id), Some(d.id));
     let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(h.ui.handle_key(enter), Outcome::None);
-    let text = h.popup_text();
-    assert!(text.starts_with("notes tk-draft"), "{text}");
-    // 50 lines and 2 blank ones: the last 30 of them.
-    assert!(
-        text.contains("(22 earlier lines)") && text.contains("line 50"),
-        "{text}"
-    );
-    assert!(!text.contains("line 22\n"));
-    assert!(!h.ui.detail_open);
+    assert!(h.ui.detail_open);
+    assert_eq!(h.ui.subject().draft().map(|x| x.id), Some(d.id));
+    let text = h.ui.data.draft_notes.get(&d.id).cloned().unwrap();
+    assert!(text.starts_with(&body), "the whole file");
     h.key(KeyCode::Esc);
+    assert!(!h.ui.detail_open);
     assert!(std::fs::read_to_string(&notes).unwrap().starts_with(&body));
 
     // Order keys do not apply to a draft and say so.
@@ -696,7 +712,8 @@ fn drafts_new_and_promote() {
     // The locked slug cannot be typed into: focus starts on the title.
     h.chars("!");
     h.ctrl('s');
-    assert!(h.popup_text().contains("Next step: grill"));
+    let (text, _) = h.created("tk-draft");
+    assert!(text.contains("next step: grill"), "{text}");
     let o = h.order("tk-draft");
     assert_eq!(o.title, "Draft title!");
     assert_eq!(o.material_path.as_deref(), Some("/mnt/m"));
@@ -794,7 +811,7 @@ fn other_forms_reach_gig_core() {
     // `e` needs a JOB.md, so the editor never creates one ...
     h.key(KeyCode::Char('e'));
     assert!(h.effects.is_empty());
-    assert_eq!(h.ui.popup, None);
+    assert_eq!(h.ui.dialog, None);
     assert_eq!(h.result(ResultKind::Warning), "/edit needs .gig/JOB.md");
     // ... and opens `<dev_path>/.gig/JOB.md` when it is there.
     let dev = h.order("tk-misc").dev_path.unwrap();
@@ -1213,7 +1230,7 @@ fn upload_refusals_are_shown_before_the_uploader_dialog() {
     let text = h.result(ResultKind::Refused);
     assert!(text.starts_with("needs_check: "), "{text}");
     assert!(text.contains("changed since it was checked"), "{text}");
-    assert_eq!((&h.ui.dialog, &h.ui.popup), (&None, &None));
+    assert_eq!(h.ui.dialog, None);
     assert_eq!(h.order("tk-stale").status, OrderStatus::InProgress);
 }
 
@@ -1412,7 +1429,7 @@ fn pastes_type_text_and_never_run_keys() {
     h.register("tk-paste", Some(1000));
     // In the list a paste does nothing: no `s`, `x` or `A` runs.
     h.ui.handle_paste("start x Archive\ny");
-    assert_eq!((&h.ui.dialog, &h.ui.popup), (&None, &None));
+    assert_eq!(h.ui.dialog, None);
     assert_eq!(h.order("tk-paste").status, OrderStatus::Queued);
     // Into the cancel form: the newline does not submit, `y` is text.
     h.key(KeyCode::Char('x'));
