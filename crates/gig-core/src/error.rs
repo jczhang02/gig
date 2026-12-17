@@ -69,13 +69,21 @@ pub(crate) fn toml_place(e: &toml::de::Error) -> Option<String> {
 
 fn toml_summary(e: &toml::de::Error) -> String {
     let message = e.message().split_whitespace().collect::<Vec<_>>().join(" ");
-    match toml_place(e) {
+    let summary = match toml_place(e) {
         Some(place) => format!("{place}: {message}"),
         None => e
             .to_string()
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" "),
+    };
+    // `tui.light` still loads for old files but is not a key to suggest.
+    match summary.split_once("expected") {
+        Some((head, list)) => format!(
+            "{head}expected{}",
+            list.replace(", `light`", "").replace("`light`, ", "")
+        ),
+        None => summary,
     }
 }
 

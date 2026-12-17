@@ -650,6 +650,15 @@ endpoint = "https://x"
     }
 
     #[test]
+    fn a_bad_tui_key_does_not_offer_the_removed_light() {
+        let err = Config::parse("[tui]\nbogus = 1\n").unwrap_err().to_string();
+        assert!(err.contains("unknown field `bogus`"), "{err}");
+        assert!(err.contains("`theme_light`"), "{err}");
+        assert!(!err.contains("`light`"), "{err}");
+        assert!(Config::parse("[tui]\nlight = true\n").is_ok());
+    }
+
+    #[test]
     fn a_config_with_the_removed_bdpan_table_is_refused_naming_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
