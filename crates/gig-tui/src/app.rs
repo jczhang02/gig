@@ -1,6 +1,7 @@
 //! Application state, global key routing (spec section 2), and the event loop.
 
 use crate::actions::{self, Action, Effect};
+use crate::clipboard::Clipboard;
 use crate::commands::{self, Subject};
 use crate::data::{Entry, EntryKey, JobCache, OrderRow, Snapshot};
 use crate::dialog::{Dialog, Then};
@@ -22,7 +23,7 @@ use crossterm::event::{
 };
 use gig_core::config::schema::{self, Kind, SelectSource};
 use gig_core::config::{Config, Tui, THEME_AUTO};
-use gig_core::delivery::uploader_by_name;
+use gig_core::delivery::{uploader_by_name, Uploader};
 use gig_core::models::Draft;
 use gig_core::services::Ctx;
 use gig_core::Result;
@@ -110,6 +111,9 @@ pub struct UiState {
     pub error: Option<String>,
     pub result: Option<ResultLine>,
     pub busy: Option<Busy>,
+    // The upload on the worker thread, as the spinner row and the quit
+    // dialog show it; `App` holds the thread itself.
+    pub upload: Option<upload::Running>,
     pub refreshed_at: Option<Instant>,
     pub theme_auto: bool,
     pub mouse_on: bool,
@@ -163,6 +167,7 @@ impl Default for UiState {
             error: None,
             result: None,
             busy: None,
+            upload: None,
             refreshed_at: None,
             theme_auto: false,
             mouse_on: true,
@@ -189,6 +194,8 @@ impl Default for UiState {
 pub enum Outcome {
     None,
     Quit,
+    // Option 2 of the quit dialog: quit although an upload runs.
+    QuitAnyway,
     /// Reload the snapshot. Returned by `r`, and by every action handler once
     /// its gig-core call has returned (success or refusal), so the lists
     /// show the new state (spec section 4).
@@ -352,6 +359,43 @@ impl UiState {
                 Outcome::None
             }
             Then::Upload(job) => Outcome::Act(Effect::Upload(job)),
+            Then::Quit => Outcome::QuitAnyway,
+        }
+    }
+
+    // Quitting ends the process, and an upload on the worker thread with
+    // it, so a quit asks first while one runs (TUI-SPEC section 6). The
+    // open form goes into the dialog and comes back with Wait.
+    fn hold_quit(&mut self, out: Outcome) -> Outcome {
+        if out != Outcome::Quit {
+            return out;
+        }
+        let Some(running) = &self.upload else {
+            return out;
+        };
+        if self.dialog.as_ref().is_some_and(Dialog::quits) {
+            return Outcome::None;
+        }
+        let title = self
+            .data
+            .orders
+            .iter()
+            .find(|r| r.order.slug == running.job.slug())
+            .map(|r| r.order.title.clone());
+        let d = actions::quit_dialog(running, title.as_deref(), self.form.take());
+        // The picker floats over the dock and would hide the dialog;
+        // closing it keeps the theme in use, as its Esc does.
+        self.picker = None;
+        self.open_dialog(d);
+        Outcome::None
+    }
+
+    // A quit dialog asking about the upload answers itself with Wait:
+    // there is nothing left to wait for.
+    pub fn end_upload(&mut self) {
+        self.upload = None;
+        if self.dialog.as_ref().is_some_and(Dialog::quits) {
+            self.choose(0);
         }
     }
 
@@ -510,8 +554,13 @@ impl UiState {
 
     /// Route one key press. Precedence: dialog, docked form, action popup,
     /// theme picker, docked panel, input box, Settings, then the list's
-    /// keys.
+    /// keys. A quit during an upload asks first.
     pub fn handle_key(&mut self, key: KeyEvent) -> Outcome {
+        let out = self.route_key(key);
+        self.hold_quit(out)
+    }
+
+    fn route_key(&mut self, key: KeyEvent) -> Outcome {
         if key.kind != KeyEventKind::Press {
             return Outcome::None;
         }
@@ -776,8 +825,13 @@ impl UiState {
     /// Route one mouse event (TUI-SPEC 8.2) against what the last frame
     /// recorded in `hits`. `now` is the event time, passed in so that
     /// double-clicks can be tested. Moves, drags, releases and the other
-    /// buttons do nothing.
+    /// buttons do nothing. A quit during an upload asks first.
     pub fn handle_mouse(&mut self, ev: MouseEvent, now: Instant) -> Outcome {
+        let out = self.route_mouse(ev, now);
+        self.hold_quit(out)
+    }
+
+    fn route_mouse(&mut self, ev: MouseEvent, now: Instant) -> Outcome {
         let map = self.hits.map();
         let (x, y) = (ev.column, ev.row);
         match ev.kind {
@@ -1003,9 +1057,10 @@ pub struct App {
     pub next_tick: Option<Instant>,
     /// Theme file modification times at the last check (hot reload).
     stamps: Stamps,
-    /// Created on first copy and kept: on X11 the clipboard text lives only
-    /// as long as this handle. `Err` remembers that there is no clipboard.
-    clipboard: Option<std::result::Result<arboard::Clipboard, String>>,
+    clipboard: Clipboard,
+    // The running upload's thread and channel; `ui.upload` is what it
+    // shows.
+    worker: Option<upload::Worker>,
     /// JOB.md parses kept between refreshes.
     jobs: JobCache,
 }
@@ -1022,9 +1077,6 @@ enum Handled {
     Redraw,
     Nothing,
 }
-
-/// Redraw interval of the upload progress popup.
-const UPLOAD_TICK: Duration = Duration::from_millis(80);
 
 impl App {
     /// `theme` is the one picked from `catalog` for `settings` and
@@ -1055,7 +1107,8 @@ impl App {
             refresh_every: None,
             next_tick: None,
             stamps,
-            clipboard: None,
+            clipboard: Clipboard::default(),
+            worker: None,
             jobs: JobCache::default(),
         };
         app.set_refresh(settings.refresh_seconds);
@@ -1350,7 +1403,15 @@ impl App {
                 .ui
                 .refreshed_at
                 .map(|r| crate::dock::next_status_change(r, Instant::now()));
-            let wake = [self.next_tick, result_until, status]
+            // crossterm's poll has no waker for another thread, so while an
+            // upload runs the loop wakes at each spinner frame and takes
+            // the worker's messages then.
+            let spinner = self
+                .ui
+                .upload
+                .as_ref()
+                .map(|u| crate::dock::next_spinner_frame(u.since, Instant::now()));
+            let wake = [self.next_tick, result_until, status, spinner]
                 .into_iter()
                 .flatten()
                 .min();
@@ -1382,10 +1443,14 @@ impl App {
                         break;
                     }
                 }
-                redraw = any;
+                // The spinner turns whatever the events were.
+                redraw = any || self.ui.upload.is_some();
                 // Bytes crossterm left unread in the tty would wait for the
                 // next key; make it read them now.
                 terminal::nudge();
+            }
+            if self.poll_upload() {
+                redraw = true;
             }
             if self
                 .ui
@@ -1479,7 +1544,7 @@ impl App {
             return Ok(false);
         };
         match outcome {
-            Outcome::Quit => return Ok(true),
+            Outcome::Quit | Outcome::QuitAnyway => return Ok(true),
             Outcome::Redraw => terminal::full_clear(term)?,
             Outcome::Act(effect) => self.apply(effect, term)?,
             Outcome::CopyTheme(name) => {
@@ -1524,94 +1589,82 @@ impl App {
                 self.refresh();
             }
             Effect::Copy(link) => {
-                self.ui.result = Some(match self.copy(link.clone()) {
-                    Ok(()) => ResultLine::done("copied").with_link(link),
-                    Err(e) => {
-                        ResultLine::refused(format!("clipboard unavailable ({e}):")).with_link(link)
-                    }
+                self.ui.result = Some(match self.copy(&link) {
+                    Ok(how) => ResultLine::done(how.words()).with_link(link),
+                    Err(_) => ResultLine::refused("not copied").with_link(link),
                 });
             }
-            Effect::Upload(job) => self.upload(&job, term)?,
+            Effect::Upload(job) => self.upload(job),
         }
         Ok(())
     }
 
-    /// Confirmed `u` or `U`: build the uploader the confirmation chose (a
-    /// secrets or config error is shown verbatim), run the upload on a worker thread
-    /// while this thread draws the progress popup, then show the link and
-    /// copy it. Keys pressed meanwhile are dropped: one upload at a time,
-    /// and there is no cancel.
-    fn upload(&mut self, job: &UploadJob, term: &mut Term) -> Result<()> {
-        let uploader = match uploader_by_name(&self.ctx.config, &self.ctx.paths, &job.uploader) {
-            Ok(u) => u,
-            Err(e) => {
-                self.ui.result = Some(ResultLine::refusal(&e));
-                return Ok(());
-            }
-        };
-        let Self {
-            ctx,
-            ui,
-            theme,
-            icons,
-            ..
-        } = self;
-        let title = job.title();
-        let mut frame_no = 0;
-        let mut draw_error = None;
-        let result = upload::run_on_worker(ctx, job, uploader.as_ref(), |sent, total| {
-            ui.popup = Some(Popup::Progress {
-                title: title.clone(),
-                sent,
-                total,
-                frame: frame_no,
-            });
-            frame_no += 1;
-            let drawn = term.draw(|frame| {
-                let cx = ui::RenderCx {
-                    state: ui,
-                    theme,
-                    icons,
-                    now: Instant::now(),
-                };
-                ui::draw(frame, &cx);
-            });
-            if let Err(e) = drawn {
-                draw_error.get_or_insert(e);
-            }
-            // Paces the loop and swallows keys typed during the upload.
-            match event::poll(UPLOAD_TICK) {
-                Ok(true) => {
-                    let _ = event::read();
-                }
-                Ok(false) => {}
-                // A broken input stream returns at once; keep the pace.
-                Err(_) => std::thread::sleep(UPLOAD_TICK),
-            }
-        });
-        self.ui.popup = None;
-        match result {
-            Ok(done) => {
-                let mut lines = done.lines();
-                lines.extend(done.link_lines());
-                if let Some(link) = done.link() {
-                    lines.push(match self.copy(link.to_string()) {
-                        Ok(()) => "copied to clipboard".into(),
-                        Err(_) => "clipboard unavailable, link shown above".into(),
-                    });
-                }
-                self.ui.popup = Some(Popup::message(format!("uploaded {}", done.what), lines));
+    /// Confirmed `u` or `U`: build the uploader the dialog chose (a
+    /// secrets or config error is shown verbatim at once) and start the
+    /// upload on the worker thread.
+    fn upload(&mut self, job: UploadJob) {
+        match uploader_by_name(&self.ctx.config, &self.ctx.paths, &job.uploader) {
+            Ok(uploader) => self.start_upload(job, uploader),
+            Err(e) => self.ui.result = Some(ResultLine::refusal(&e)),
+        }
+    }
+
+    // Public so tests can hand in an uploader they hold back.
+    pub fn start_upload(&mut self, job: UploadJob, uploader: Box<dyn Uploader>) {
+        if let Some(running) = &self.ui.upload {
+            self.ui.result = Some(upload::refuse_second(running));
+            return;
+        }
+        let worker = upload::spawn(
+            self.ctx.paths.clone(),
+            self.ctx.config.clone(),
+            job.clone(),
+            uploader,
+        );
+        match worker {
+            Ok(w) => {
+                self.worker = Some(w);
+                self.ui.upload = Some(upload::Running::new(job, Instant::now()));
             }
             Err(e) => self.ui.result = Some(ResultLine::refusal(&e)),
         }
-        self.refresh();
-        // The upload and its database update succeeded or failed on their
-        // own; a draw error must not hide the result popup. The next draw
-        // fails too if the terminal is really gone.
-        if let Some(e) = draw_error {
-            self.ui.error = Some(format!("draw: {e}"));
+    }
+
+    // True when something changed, so the loop redraws.
+    pub fn poll_upload(&mut self) -> bool {
+        let Some(worker) = &self.worker else {
+            return false;
+        };
+        let job = worker.job.clone();
+        let msgs = worker.drain();
+        if msgs.is_empty() {
+            return false;
         }
-        Ok(())
+        for msg in msgs {
+            match msg {
+                upload::Msg::Progress { sent, total } => {
+                    if let Some(r) = &mut self.ui.upload {
+                        r.sent = sent;
+                        r.total = total;
+                    }
+                }
+                upload::Msg::Done(result) => self.finish_upload(&job, result),
+            }
+        }
+        true
+    }
+
+    fn finish_upload(&mut self, job: &UploadJob, result: Result<upload::Uploaded>) {
+        self.worker = None;
+        self.ui.end_upload();
+        self.ui.result = Some(match result {
+            Ok(done) => {
+                let copied = done.link.clone().map(|link| self.copy(&link));
+                upload::result_line(job, &done, copied)
+            }
+            Err(e) => ResultLine::refusal(&e),
+        });
+        self.refresh();
     }
 
     /// Run a gig-core call, then refresh. Slow calls first draw a spinner
@@ -1698,16 +1751,10 @@ impl App {
         }
     }
 
-    /// `y` and finished uploads: the link to the clipboard. On X11 the
-    /// copied text lives in this process, which is why the handle is kept.
-    fn copy(&mut self, link: String) -> std::result::Result<(), String> {
-        let clip = self
-            .clipboard
-            .get_or_insert_with(|| arboard::Clipboard::new().map_err(|e| e.to_string()));
-        match clip {
-            Ok(c) => c.set_text(link).map_err(|e| e.to_string()),
-            Err(e) => Err(e.clone()),
-        }
+    /// `y` and finished uploads: the link to the clipboard, else to the
+    /// terminal's through OSC 52 on the screen's own output.
+    fn copy(&mut self, link: &str) -> std::io::Result<crate::clipboard::Copied> {
+        self.clipboard.copy(link, &mut std::io::stdout())
     }
 }
 
@@ -2185,6 +2232,106 @@ mod tests {
         press(&mut s, KeyCode::Char('p'));
         let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert_eq!(s.handle_key(ctrl_c), Outcome::Quit);
+    }
+
+    fn uploading(s: &mut UiState) {
+        let job = UploadJob::new(
+            upload::UploadKind::Package {
+                slug: "o7".into(),
+                package_id: "o7-v1".into(),
+            },
+            "s3:r2",
+        );
+        s.upload = Some(upload::Running::new(job, Instant::now()));
+    }
+
+    fn options(s: &UiState) -> Vec<String> {
+        let d = s.dialog.as_ref().expect("a dialog");
+        d.choices.iter().map(|c| c.label.clone()).collect()
+    }
+
+    #[test]
+    fn quitting_during_an_upload_asks_first() {
+        let mut s = with_orders();
+        assert_eq!(press(&mut s, KeyCode::Char('q')), Outcome::Quit);
+        uploading(&mut s);
+        assert_eq!(press(&mut s, KeyCode::Char('q')), Outcome::None);
+        let d = s.dialog.clone().expect("the quit dialog");
+        assert_eq!(d.title, "Quit during an upload");
+        assert_eq!(d.target, Some(("o7".into(), "Order 7".into())));
+        assert_eq!(
+            options(&s),
+            ["Wait for the upload", "Quit anyway (the upload stops)"]
+        );
+        assert_eq!(d.chosen, 0, "starts on Wait");
+        // Esc waits: the dashboard runs on with the upload.
+        assert_eq!(press(&mut s, KeyCode::Esc), Outcome::None);
+        assert_eq!(s.dialog, None);
+        assert!(s.upload.is_some());
+        // Ctrl+C asks too; again, it keeps the dialog it opened.
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(s.handle_key(ctrl_c), Outcome::None);
+        assert!(s.dialog.as_ref().is_some_and(Dialog::quits));
+        assert_eq!(s.handle_key(ctrl_c), Outcome::None);
+        assert_eq!(press(&mut s, KeyCode::Char('1')), Outcome::None);
+        assert_eq!(s.dialog, None);
+        // So does /quit from the menu; 2 quits anyway.
+        press(&mut s, KeyCode::Char('/'));
+        typed(&mut s, "quit");
+        assert_eq!(press(&mut s, KeyCode::Enter), Outcome::None);
+        assert!(s.dialog.as_ref().is_some_and(Dialog::quits));
+        assert_eq!(press(&mut s, KeyCode::Char('2')), Outcome::QuitAnyway);
+    }
+
+    #[test]
+    fn a_form_open_at_the_quit_comes_back_with_wait_or_when_the_upload_ends() {
+        let mut s = with_orders();
+        s.selected = Some(7);
+        uploading(&mut s);
+        press(&mut s, KeyCode::Char('n'));
+        typed(&mut s, "half a note");
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(s.handle_key(ctrl_c), Outcome::None);
+        assert_eq!(s.form, None, "the dialog holds it");
+        press(&mut s, KeyCode::Char('1'));
+        assert_eq!(
+            s.form.as_ref().map(|f| f.get("text")),
+            Some("half a note".into())
+        );
+        // The upload ends while the dialog asks: it answers Wait itself.
+        s.handle_key(ctrl_c);
+        assert!(s.dialog.is_some());
+        s.end_upload();
+        assert_eq!((&s.dialog, &s.upload), (&None, &None));
+        assert_eq!(
+            s.form.as_ref().map(|f| f.get("text")),
+            Some("half a note".into())
+        );
+        // Another dialog stays open when an upload ends.
+        uploading(&mut s);
+        s.form = None;
+        press(&mut s, KeyCode::Char('p'));
+        s.end_upload();
+        assert_eq!(
+            s.dialog.as_ref().map(|d| d.title.as_str()),
+            Some("Record payment")
+        );
+    }
+
+    #[test]
+    fn a_second_upload_is_refused_before_its_form() {
+        let mut s = with_orders();
+        s.selected = Some(5);
+        uploading(&mut s);
+        assert_eq!(press(&mut s, KeyCode::Char('U')), Outcome::None);
+        assert_eq!(s.form, None);
+        let r = s.result.take().expect("a refusal");
+        assert_eq!(r.kind, crate::dock::ResultKind::Refused);
+        assert_eq!(r.text, "one upload at a time: o7-v1 has not finished");
+        // Without one running, the path form opens.
+        s.upload = None;
+        press(&mut s, KeyCode::Char('U'));
+        assert!(s.form.is_some());
     }
 
     #[test]

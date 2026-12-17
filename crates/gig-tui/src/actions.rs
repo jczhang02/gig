@@ -168,8 +168,8 @@ pub enum Effect {
     EditFile(PathBuf),
     /// Put a link on the clipboard, or show it when there is none.
     Copy(String),
-    /// Build the job's uploader and run the upload with a progress popup,
-    /// then show and copy the link (`App::upload`).
+    /// Build the job's uploader and start the upload on the worker thread;
+    /// its result line comes when it ends (`App::upload`).
     Upload(UploadJob),
 }
 
@@ -308,6 +308,21 @@ pub fn cancel_dialog(slug: &str, title: &str, reason: &str) -> Dialog {
         )
         .choice("Keep it", Then::Nothing)
         .danger()
+}
+
+// Quitting ends the process and the upload with it, so the safe option
+// comes first and takes Esc; a form that was open comes back with Wait.
+// The spinner row above the dialog says what is going out.
+pub fn quit_dialog(running: &upload::Running, title: Option<&str>, form: Option<Form>) -> Dialog {
+    let wait = form.map_or(Then::Nothing, Then::Form);
+    Dialog::new(
+        "Quit during an upload",
+        "The upload stops if gig quits now.",
+    )
+    .target(running.job.slug(), title.unwrap_or(""))
+    .choice("Wait for the upload", wait)
+    .choice("Quit anyway (the upload stops)", Then::Quit)
+    .esc_chooses(0)
 }
 
 pub fn discard_dialog(form: Form) -> Dialog {

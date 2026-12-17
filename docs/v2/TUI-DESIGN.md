@@ -230,10 +230,18 @@ Cases decided in issue 05:
 
 Above the input box, 0 to 2 rows:
 
-- spinner row while an upload runs: spinner, `Uploading lake-sediment-paper-opt-v1.0.0.zip…` in `accent`, then `(12s · 34.2 / 80.0 MB)` in `dim`; the same row (spinner, text in `accent`) while a slow call blocks the UI thread (a package dry run, an archive preview, a scaffold);
+- spinner row while an upload runs: spinner, `Uploading lake-sediment-paper-opt-v1.0.0…` in `accent`, then `(12s · 34.2 / 80.0 MB)` in `dim`; the same row (spinner, text in `accent`) while a slow call blocks the UI thread (a package dry run, an archive preview, a scaffold);
 - result row: `●` in `active` (done), `unpaid` (refused) or `warranty` (warning), then the message in `text` (a link after it underlined `accent`; a click copies it); refusals quote the gig-core code and message verbatim, `invalid_state: invalid state: paid needs delivered, order is queued`. A refresh error shows here in `unpaid` until the next refresh succeeds, under any newer result.
 
 The bullet sits at column 3, under the input box's `❯`; the message starts at column 5. Messages are cut with `…`, never wrapped.
+
+Cases decided in issue 06:
+
+- The upload's words name the package id (the source can be the zip or, for a Folder Copy of a one-PDF preview, the PDF) or the artifact's file name; a Folder Copy reads `Copying <id> into folder:vm…`, as its dialog option does. Before the uploader's first report the figures are the time alone, `(12s)`. Time reads `12s`, `3m 07s`, `1h 02m`; bytes are both in the total's unit with one decimal (`34.2 / 80.0 MB`, `300 / 900 B`).
+- A short row cuts the words with `…` before the figures, which are what changes; the figures go only when they would leave the words fewer than 12 cells.
+- A slow call on the UI thread takes the spinner row while it runs, over an upload: the UI thread is blocked, so the upload's row could not turn anyway. The activity line stays at 2 rows at most.
+- A result line's link keeps at least 22 cells (a Short Link, `go.jczhang.cc/0a1b2c3d`, whole): the words are cut first. A link longer than its room is cut in the middle keeping its last 10 cells, as section 9 cuts links, so a Pan Share keeps `?pwd=` and its code.
+- The quit dialog during an upload (TUI-SPEC section 6) has the order as its target line and no facts, since the spinner row above it says what is going out; its frame is `accent`, as it starts on and `Esc` chooses the safe option.
 
 ### 13.7 Status line
 

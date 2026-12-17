@@ -31,6 +31,15 @@ pub const MENU_ROWS: usize = 8;
 
 const MENU_NAME: usize = 14;
 
+// A result line's link keeps at least this many cells, as many as JC's
+// Short Links take (`go.jczhang.cc/0a1b2c3d`), and its last LINK_TAIL
+// whole, as the expansion cuts links (TUI-DESIGN section 9).
+const LINK_MIN: usize = 22;
+const LINK_TAIL: usize = 10;
+
+// The upload's figures stay only while its words keep this many cells.
+const MIN_WORDS: usize = 12;
+
 const SPINNER: [&str; 10] = [
     "\u{280b}", "\u{2819}", "\u{2839}", "\u{2838}", "\u{283c}", "\u{2834}", "\u{2826}", "\u{2827}",
     "\u{2807}", "\u{280f}",
@@ -128,10 +137,28 @@ pub struct Dock {
 }
 
 // One row even when empty: a result that comes and goes 8 s later would
-// otherwise move the whole body up and down.
+// otherwise move the whole body up and down. A blocking call and an upload
+// share the spinner row.
 pub fn activity_rows(state: &UiState) -> u16 {
     let result = state.result.is_some() || state.error.is_some();
-    (u16::from(state.busy.is_some()) + u16::from(result)).max(1)
+    let spinner = state.busy.is_some() || state.upload.is_some();
+    (u16::from(spinner) + u16::from(result)).max(1)
+}
+
+// The frame of a spinner started at `since`: 10 a second.
+fn spinner_at(since: Instant, now: Instant) -> &'static str {
+    let n = now.saturating_duration_since(since).as_millis() / 100;
+    SPINNER[usize::try_from(n % 10).unwrap_or(0)]
+}
+
+// When the spinner started at `since` turns next, so the loop can wake
+// for it.
+pub fn next_spinner_frame(since: Instant, now: Instant) -> Instant {
+    let n = now.saturating_duration_since(since).as_millis() / 100;
+    let next = u64::try_from(n + 1).unwrap_or(u64::MAX).saturating_mul(100);
+    since
+        .checked_add(Duration::from_millis(next))
+        .unwrap_or(now)
 }
 
 pub fn layout(area: Rect, state: &UiState) -> Dock {
@@ -303,14 +330,20 @@ pub fn render_activity(frame: &mut Frame, area: Rect, cx: &RenderCx) {
     let t = cx.theme;
     let width = inner_width(area);
     let mut y = area.y;
-    if let Some(b) = &cx.state.busy {
-        let n = cx.now.saturating_duration_since(b.since).as_millis() / 100;
-        let glyph = SPINNER[usize::try_from(n % 10).unwrap_or(0)];
-        let line = Line::from(vec![
-            Span::styled(glyph, t.accent()),
-            Span::raw(" "),
-            Span::styled(text::truncate(&b.text, width.saturating_sub(2)), t.accent()),
-        ]);
+    // A blocking call holds the UI thread, so while it runs the upload's
+    // row could not turn anyway: the call has the row.
+    let spinner = match (&cx.state.busy, &cx.state.upload) {
+        (Some(b), _) => Some(spinner_line(cx, b.since, &b.text, None, width)),
+        (None, Some(u)) => Some(spinner_line(
+            cx,
+            u.since,
+            &format!("{}\u{2026}", u.job.label()),
+            Some(format!("({})", u.stats(cx.now))),
+            width,
+        )),
+        (None, None) => None,
+    };
+    if let Some(line) = spinner {
         frame.render_widget(
             Paragraph::new(line),
             Rect::new(area.x + TEXT_X, y, width as u16, 1),
@@ -337,12 +370,19 @@ pub fn render_activity(frame: &mut Frame, area: Rect, cx: &RenderCx) {
         Span::styled("\u{25cf}", Style::new().fg(bullet)),
         Span::raw(" "),
     ];
-    let msg = text::truncate(&r.text, room);
+    // The link is what the line is for when it has one: the words give
+    // way to it down to LINK_MIN cells, and it keeps its end, where a Pan
+    // Share has its code.
+    let link_min = r
+        .link
+        .as_ref()
+        .map_or(0, |l| text::width(text::strip_scheme(l)).min(LINK_MIN) + 1);
+    let msg = text::truncate(&r.text, room.saturating_sub(link_min));
     let left = room.saturating_sub(text::width(&msg));
     spans.push(Span::styled(msg, t.text()));
     let row = Rect::new(area.x + TEXT_X, y, width as u16, 1);
     if let Some(link) = r.link.as_ref().filter(|_| left > 2) {
-        let shown = text::truncate(text::strip_scheme(link), left - 1);
+        let shown = text::truncate_middle(text::strip_scheme(link), left - 1, LINK_TAIL);
         let at = Line::from(spans.clone()).width() as u16 + 1;
         let w = text::width(&shown) as u16;
         spans.push(Span::raw(" "));
@@ -353,6 +393,30 @@ pub fn render_activity(frame: &mut Frame, area: Rect, cx: &RenderCx) {
             .add(Rect::new(row.x + at, y, w, 1), Target::Link(link.clone()));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), row);
+}
+
+// Spinner, the words in `accent`, then the live figures in `dim`; the
+// words are cut before the figures, which are what changes.
+fn spinner_line(
+    cx: &RenderCx,
+    since: Instant,
+    words: &str,
+    stats: Option<String>,
+    width: usize,
+) -> Line<'static> {
+    let t = cx.theme;
+    let room = width.saturating_sub(2);
+    let stats = stats.filter(|s| text::width(s) + 1 + MIN_WORDS <= room);
+    let stats_w = stats.as_ref().map_or(0, |s| text::width(s) + 1);
+    let mut spans = vec![
+        Span::styled(spinner_at(since, cx.now), t.accent()),
+        Span::raw(" "),
+        Span::styled(text::truncate(words, room - stats_w), t.accent()),
+    ];
+    if let Some(s) = stats {
+        spans.push(Span::styled(format!(" {s}"), t.dim()));
+    }
+    Line::from(spans)
 }
 
 pub fn link_style(cx: &RenderCx) -> Style {
@@ -593,4 +657,21 @@ pub fn render_status(frame: &mut Frame, area: Rect, cx: &RenderCx) {
     }
     frame.render_widget(Paragraph::new(left), row);
     frame.render_widget(Paragraph::new(right.right_aligned()), row);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_spinner_wakes_the_loop_at_its_next_frame() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        assert_eq!(next_spinner_frame(t0, t0), t0 + ms(100));
+        assert_eq!(next_spinner_frame(t0, t0 + ms(99)), t0 + ms(100));
+        assert_eq!(next_spinner_frame(t0, t0 + ms(100)), t0 + ms(200));
+        assert_eq!(next_spinner_frame(t0, t0 + ms(1234)), t0 + ms(1300));
+        assert_eq!(spinner_at(t0, t0 + ms(250)), "\u{2839}");
+        assert_eq!(spinner_at(t0, t0 + ms(1000)), SPINNER[0]);
+    }
 }

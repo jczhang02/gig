@@ -1319,6 +1319,7 @@ name = "gig-tui"
 version = "2.0.0"
 dependencies = [
  "arboard",
+ "base64",
  "crossterm",
  "gig-core",
  "libc",

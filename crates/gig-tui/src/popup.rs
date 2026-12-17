@@ -1,7 +1,7 @@
-//! Action popups: messages (an upload's link, a new order's files, a
-//! NOTES.md tail) and upload progress. Confirmations are numbered dialogs
-//! and forms are docked in the dock (`dialog`, `form`). Pure state plus
-//! drawing; the gig-core calls live in `actions` and `app`.
+//! Action popups: messages (a new order's files, a NOTES.md tail).
+//! Confirmations are numbered dialogs, forms are docked in the dock
+//! (`dialog`, `form`), and uploads report in the activity line. Pure state
+//! plus drawing; the gig-core calls live in `actions` and `app`.
 
 use crate::mouse::{Hits, Pane};
 use crate::text;
@@ -54,22 +54,9 @@ impl Scroll {
 /// What a popup shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Popup {
-    /// A running upload. Drawn by the blocking upload loop, which reads no
-    /// keys, so it never closes by key.
-    Progress {
-        title: String,
-        /// Bytes sent and total, as the uploader reports them (S3 per part,
-        /// baidupcs per baidupcs-go progress line); total 0 means it has
-        /// not reported yet (a single PUT reports only at the end): show a
-        /// spinner.
-        sent: u64,
-        total: u64,
-        /// Spinner frame counter.
-        frame: usize,
-    },
-    /// Information to read (an archive preview, a new order's files, a
-    /// NOTES.md tail, an upload's link); Enter/Esc/q/Space closes, scroll
-    /// keys scroll. Results and refusals go to the activity line instead.
+    /// Information to read (a new order's files, a NOTES.md tail);
+    /// Enter/Esc/q/Space closes, scroll keys scroll. Results and refusals
+    /// go to the activity line instead.
     Message {
         title: String,
         lines: Vec<String>,
@@ -95,22 +82,21 @@ impl Popup {
 
     /// A message opened scrolled to its end (the newest lines of a tail).
     pub fn message_at_end(title: impl Into<String>, lines: Vec<String>) -> Self {
-        let mut p = Self::message(title, lines);
-        if let Popup::Message { scroll, .. } = &mut p {
-            scroll.offset = u16::MAX;
+        Popup::Message {
+            title: title.into(),
+            lines,
+            scroll: Scroll {
+                offset: u16::MAX,
+                ..Scroll::default()
+            },
         }
-        p
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> PopupKey {
-        if matches!(self, Popup::Progress { .. }) {
-            return PopupKey::None;
-        }
         if key.code == KeyCode::Esc {
             return PopupKey::Close;
         }
         match self {
-            Popup::Progress { .. } => PopupKey::None,
             Popup::Message { scroll, .. } => match key.code {
                 KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char(' ') => PopupKey::Close,
                 code => {
@@ -127,15 +113,12 @@ impl Popup {
 pub enum Tone {
     /// Information, the theme picker: `border`.
     Plain,
-    /// A running upload: `warranty`.
-    External,
 }
 
 impl Tone {
     fn color(self, t: &Theme) -> ratatui::style::Color {
         match self {
             Tone::Plain => t.border,
-            Tone::External => t.warranty,
         }
     }
 }
@@ -209,10 +192,7 @@ pub fn open(
         }
     }
     let color = tone.color(theme);
-    let title_style = match tone {
-        Tone::Plain => theme.title(),
-        _ => theme.title().fg(color),
-    };
+    let title_style = theme.title();
     let fill = if theme.no_color() {
         Style::new()
     } else {
@@ -260,25 +240,11 @@ pub(crate) fn hint_line(t: &Theme, pairs: &[(&str, &str)]) -> Line<'static> {
 
 pub fn render(frame: &mut Frame, area: Rect, popup: &Popup, theme: &Theme, hits: &Hits) {
     let t = theme;
-    let (width, tone) = match popup {
-        Popup::Progress { .. } => (NOTE_WIDTH, Tone::External),
-        Popup::Message { .. } => (NOTE_WIDTH, Tone::Plain),
-    };
+    let (width, tone) = (NOTE_WIDTH, Tone::Plain);
     let width = width.min(area.width.saturating_sub(4)).max(12);
     // Content width inside the frame and the padding.
     let inner_w = usize::from(width.saturating_sub(2 + 4)).max(1);
     let (title, body, footer, scroll): (String, Vec<Line>, Line, Option<&Scroll>) = match popup {
-        Popup::Progress {
-            title,
-            sent,
-            total,
-            frame: n,
-        } => (
-            title.clone(),
-            progress_lines(*sent, *total, *n, t, inner_w),
-            Line::from(Span::styled("one upload at a time, keys wait", t.muted())),
-            None,
-        ),
         Popup::Message {
             title,
             lines,
@@ -399,61 +365,6 @@ fn message_lines(lines: &[String], t: &Theme, width: usize) -> Vec<Line<'static>
     out
 }
 
-const SPINNER: [&str; 10] = [
-    "\u{280b}", "\u{2819}", "\u{2839}", "\u{2838}", "\u{283c}", "\u{2834}", "\u{2826}", "\u{2827}",
-    "\u{2807}", "\u{280f}",
-];
-
-/// Partial cells of the progress fill: `▏▎▍▌▋▊▉`.
-const PARTS: [&str; 7] = [
-    "\u{258f}", "\u{258e}", "\u{258d}", "\u{258c}", "\u{258b}", "\u{258a}", "\u{2589}",
-];
-
-/// The fill on its track, the percentage and the sizes; or the spinner
-/// while the uploader has not reported yet.
-fn progress_lines(
-    sent: u64,
-    total: u64,
-    frame: usize,
-    t: &Theme,
-    width: usize,
-) -> Vec<Line<'static>> {
-    let line = if total == 0 {
-        Line::from(vec![
-            gap(PAD_X),
-            Span::styled(SPINNER[frame % SPINNER.len()], t.accent()),
-            Span::styled(" uploading", t.muted()),
-        ])
-    } else {
-        let ratio = (sent as f64 / total as f64).clamp(0.0, 1.0);
-        let pct = format!("  {:>3}%", (ratio * 100.0).round() as u64);
-        let sizes = format!(
-            "  {} / {}",
-            crate::upload::human_size(sent.min(total)),
-            crate::upload::human_size(total)
-        );
-        let bar = width
-            .saturating_sub(text::width(&pct) + text::width(&sizes))
-            .clamp(1, 40);
-        let eighths = (bar as f64 * 8.0 * ratio).round() as usize;
-        let (full, part) = (eighths / 8, eighths % 8);
-        let mut fill = "\u{2588}".repeat(full);
-        let mut used = full;
-        if part > 0 && used < bar {
-            fill.push_str(PARTS[part - 1]);
-            used += 1;
-        }
-        Line::from(vec![
-            gap(PAD_X),
-            Span::styled(fill, t.accent()),
-            Span::styled("\u{2500}".repeat(bar - used), t.border()),
-            Span::styled(pct, t.text()),
-            Span::styled(sizes, t.muted()),
-        ])
-    };
-    vec![line]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,18 +380,7 @@ mod tests {
         use ratatui::Terminal;
         let popups = [
             Popup::message("m", vec!["x".repeat(300)]),
-            Popup::Progress {
-                title: "uploading a-v1".into(),
-                sent: 5,
-                total: 10,
-                frame: 0,
-            },
-            Popup::Progress {
-                title: "uploading a-v1".into(),
-                sent: 0,
-                total: 0,
-                frame: 3,
-            },
+            Popup::message("notes a", vec!["short".into()]),
         ];
         for (w, h) in [(80, 24), (30, 8), (200, 50)] {
             for p in &popups {
@@ -553,43 +453,6 @@ mod tests {
     }
 
     #[test]
-    fn progress_ignores_keys_and_draws_a_bar_or_spinner() {
-        use ratatui::backend::TestBackend;
-        use ratatui::Terminal;
-        let mut p = Popup::Progress {
-            title: "uploading a-v1".into(),
-            sent: 3 * 1024 * 1024,
-            total: 12 * 1024 * 1024,
-            frame: 0,
-        };
-        for code in [KeyCode::Esc, KeyCode::Enter, KeyCode::Char('q')] {
-            assert_eq!(p.handle_key(key(code)), PopupKey::None);
-        }
-        let draw = |p: &Popup| {
-            let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-            term.draw(|f| render(f, f.area(), p, &Theme::DARK, &Hits::default()))
-                .unwrap();
-            term.backend()
-                .buffer()
-                .content()
-                .iter()
-                .map(|c| c.symbol())
-                .collect::<String>()
-        };
-        let text = draw(&p);
-        assert!(text.contains("  25%  3.0 MB / 12.0 MB"), "{text}");
-        assert!(text.contains('\u{2588}') && text.contains('\u{2500}'));
-        let spin = draw(&Popup::Progress {
-            title: "uploading a-v1".into(),
-            sent: 0,
-            total: 0,
-            frame: 1,
-        });
-        assert!(spin.contains("\u{2819} uploading"), "{spin}");
-        assert!(!spin.contains('%'));
-    }
-
-    #[test]
     fn message_tones_and_a_tail_that_opens_at_its_end() {
         use ratatui::backend::TestBackend;
         use ratatui::Terminal;
@@ -612,13 +475,6 @@ mod tests {
             buf[(x, y)].fg
         };
         assert_eq!(title_fg(&Popup::message("Title", vec![])), Theme::DARK.text);
-        let progress = Popup::Progress {
-            title: "Title".into(),
-            sent: 0,
-            total: 0,
-            frame: 0,
-        };
-        assert_eq!(title_fg(&progress), Theme::DARK.warranty);
         // A tail opens at its end; Up then moves back one line.
         let mut tail =
             Popup::message_at_end("notes", (1..=40).map(|i| format!("line {i:02}")).collect());

@@ -1,6 +1,7 @@
 // Numbered dialogs (TUI-SPEC section 5, TUI-DESIGN section 13.3): docked
 // in place of the input box. A digit chooses and confirms at once, `↑` `↓`
-// and `Enter` also work, `Esc` is the last option. Each option carries what
+// and `Enter` also work, `Esc` is the last option unless the dialog names
+// another (the quit dialog during an upload). Each option carries what
 // it does, so the builders in `actions` decide the flow and this module
 // only shows and picks.
 
@@ -70,6 +71,8 @@ pub enum Then {
     Call(Action),
     Form(Form),
     Upload(UploadJob),
+    // Quit while an upload runs, which stops it.
+    Quit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +99,8 @@ pub struct Dialog {
     pub choices: Vec<Choice>,
     pub chosen: usize,
     pub danger: bool,
+    // The option `Esc` picks when it is not the last one.
+    pub esc: Option<usize>,
 }
 
 // Digits reach the first nine options; more are chosen with the arrows.
@@ -111,6 +116,7 @@ impl Dialog {
             choices: Vec::new(),
             chosen: 0,
             danger: false,
+            esc: None,
         }
     }
 
@@ -137,8 +143,18 @@ impl Dialog {
         self
     }
 
+    // For a dialog whose last option is the one to keep away from Esc.
+    pub fn esc_chooses(mut self, i: usize) -> Self {
+        self.esc = Some(i);
+        self
+    }
+
     pub fn last(&self) -> usize {
         self.choices.len().saturating_sub(1)
+    }
+
+    pub fn quits(&self) -> bool {
+        self.choices.iter().any(|c| c.then == Then::Quit)
     }
 
     pub fn key(&mut self, key: KeyEvent) -> Option<usize> {
@@ -150,7 +166,7 @@ impl Dialog {
         }
         let last = self.last();
         match key.code {
-            KeyCode::Esc => Some(last),
+            KeyCode::Esc => Some(self.esc.unwrap_or(last).min(last)),
             KeyCode::Enter => Some(self.chosen.min(last)),
             KeyCode::Up => {
                 self.chosen = self.chosen.saturating_sub(1);
@@ -400,6 +416,20 @@ mod tests {
         let mut d = three();
         d.key(key(KeyCode::Down));
         assert_eq!(d.key(key(KeyCode::Esc)), Some(2));
+    }
+
+    #[test]
+    fn a_dialog_can_send_esc_to_another_option() {
+        let mut d = Dialog::new("Quit during an upload", "q")
+            .choice("Wait for the upload", Then::Nothing)
+            .choice("Quit anyway (the upload stops)", Then::Quit)
+            .esc_chooses(0);
+        assert!(d.quits());
+        assert_eq!(d.key(key(KeyCode::Esc)), Some(0));
+        d.key(key(KeyCode::Down));
+        assert_eq!(d.key(key(KeyCode::Esc)), Some(0), "wherever the arrow is");
+        assert_eq!(d.key(key(KeyCode::Char('2'))), Some(1));
+        assert!(!three().quits());
     }
 
     #[test]
