@@ -144,10 +144,7 @@ pub fn window(kinds: &[Kind], sel: Range<usize>, rows: usize) -> Window {
                 end -= 1;
             }
         }
-        if start >= sel.start && end <= sel.start {
-            return tight(kinds, sel, rows);
-        }
-        if sel.end <= end || start >= sel.start {
+        if sel.end <= end {
             return Window {
                 start,
                 end,
@@ -156,31 +153,21 @@ pub fn window(kinds: &[Kind], sel: Range<usize>, rows: usize) -> Window {
                 below: count(&kinds[end..]),
             };
         }
+        if start >= sel.start {
+            return tight(kinds, sel, rows);
+        }
         start += 1;
     }
 }
 
-// A tall dialog can leave the list a row or two. The selected row is what
-// the dialog acts on, so it stays; the lines that count hidden rows and
-// the repeated heading go first.
+// A tall dialog or the menu can leave the list a few rows. The selected
+// row and its tree are what they act on, so they stay; the repeated
+// heading goes first, then the `↑` line, then the `↓` line.
 fn tight(kinds: &[Kind], sel: Range<usize>, rows: usize) -> Window {
     let count = |r: &[Kind]| r.iter().filter(|k| **k == Kind::Row).count();
     let start = sel.start;
-    if rows == 0 {
-        return Window {
-            start,
-            end: start,
-            above: 0,
-            sticky: false,
-            below: 0,
-        };
-    }
-    let below_all = count(&kinds[start + 1..]);
-    let tree = sel.len().saturating_sub(1);
-    let markers = usize::from(below_all > 0);
-    let shown_tree = tree.min(rows.saturating_sub(1 + markers));
-    let end = start + 1 + shown_tree;
-    let mut left = rows - (1 + shown_tree);
+    let end = sel.end.min(start + rows);
+    let mut left = rows - (end - start);
     let below = count(&kinds[end..]);
     let below = if below > 0 && left > 0 {
         left -= 1;
@@ -976,6 +963,34 @@ mod tests {
         let w = window(&kinds, 11..12, 3);
         assert_eq!((w.above, w.below, w.sticky), (4, 1, false));
         assert_eq!(window(&kinds, 11..12, 0).height(), 0);
+    }
+
+    // The menu or a dialog acts on the selected row, so its tree is the
+    // last thing to give way (TUI-SPEC 3.1 expands that row).
+    #[test]
+    fn a_few_rows_keep_the_tree_before_the_markers() {
+        let kinds = [H, R, R, T, T, B, H, R];
+        let w = window(&kinds, 2..5, 4);
+        assert_eq!(
+            (w.start, w.end, w.above, w.sticky, w.below),
+            (2, 5, 0, false, 1)
+        );
+        let w = window(&kinds, 2..5, 5);
+        assert_eq!(
+            (w.start, w.end, w.above, w.sticky, w.below),
+            (2, 5, 1, false, 1)
+        );
+        let w = window(&kinds, 2..5, 2);
+        assert_eq!((w.start, w.end, w.above, w.below), (2, 4, 0, 0));
+        let kinds = [H, R, T, T, R, B, H, R, R, B, H, R, R, T, T, T, B, H, R];
+        for rows in 0..kinds.len() {
+            for sel in [1..4, 4..5, 7..8, 8..9, 11..12, 12..16, 18..19] {
+                let w = window(&kinds, sel.clone(), rows);
+                assert!(w.height() <= rows, "{rows} {sel:?}: {w:?}");
+                let shown = w.end.min(sel.end).saturating_sub(sel.start);
+                assert_eq!(shown, sel.len().min(rows), "{rows} {sel:?}: {w:?}");
+            }
+        }
     }
 
     #[test]
