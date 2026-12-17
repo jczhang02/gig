@@ -1,6 +1,6 @@
 //! Application state, global key routing (spec section 2), and the event loop.
 
-use crate::actions::{self, Action, Effect};
+use crate::actions::{self, Action, Created, Effect};
 use crate::clipboard::Clipboard;
 use crate::commands::{self, Subject};
 use crate::data::{Entry, EntryKey, JobCache, OrderRow, Snapshot};
@@ -10,13 +10,13 @@ use crate::form::Form;
 use crate::icons::Icons;
 use crate::mouse::{self, Click, Hits, Pane, Target};
 use crate::picker::{PickCmd, Picker};
-use crate::popup::{Popup, Scroll};
 use crate::settings::{self, Cmd, Settings};
 use crate::terminal::{self, Term};
 use crate::theme::{Appearance, ColorMode, Theme};
 use crate::themes::{Catalog, Stamps};
 use crate::ui;
 use crate::upload::{self, UploadJob};
+use crate::views::detail::{self, Page};
 use crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
@@ -46,14 +46,6 @@ impl View {
             View::Orders => 0,
             View::Money => 1,
             View::History => 2,
-        }
-    }
-
-    pub fn title(self) -> &'static str {
-        match self {
-            View::Orders => "Orders",
-            View::Money => "Money",
-            View::History => "History",
         }
     }
 
@@ -105,8 +97,14 @@ pub struct UiState {
     // Per view, so each list keeps its own filter (TUI-SPEC section 4).
     pub filters: [String; 3],
     pub command: String,
-    /// Full-screen Detail (`Enter` on an order).
+    /// Full-screen Detail (`Enter` on an order or a quote draft).
     pub detail_open: bool,
+    // Detail's scroll and the item `↑` `↓` focus; back to the top whenever
+    // Detail opens on another row.
+    pub detail: Page,
+    // The files `/new` scaffolded, shown in that order's Detail until it
+    // is left.
+    pub created: Option<Created>,
     /// Last refresh error, shown in the activity line until the next success.
     pub error: Option<String>,
     pub result: Option<ResultLine>,
@@ -118,11 +116,8 @@ pub struct UiState {
     pub theme_auto: bool,
     pub mouse_on: bool,
     pub data: Snapshot,
-    /// Open action popup (message, upload progress). Takes every key
-    /// while open.
-    pub popup: Option<Popup>,
     // A numbered dialog docked in place of the input box; it takes every
-    // key while open, and never shares the screen with a popup.
+    // key while open.
     pub dialog: Option<Dialog>,
     // A form docked in place of the input box (TUI-DESIGN 13.4); it takes
     // every key while open. A dialog that asks about it (discard) holds it
@@ -136,19 +131,17 @@ pub struct UiState {
     /// The quote draft selected in Orders. While it is in the list it is
     /// the selection there, over `selected`; selecting an order clears it.
     pub selected_draft: Option<i64>,
-    /// Scroll of the full-screen Detail: PgUp/PgDn/Home/End.
-    /// Back to the top whenever the selection or the view changes.
-    pub detail_scroll: Scroll,
     /// The last submitted form while its call is pending or was refused:
     /// closing the refusal brings it back with everything typed.
     pub last_form: Option<Form>,
     /// `,`: the full-screen Settings overlay (TUI-SPEC 8.1).
     pub settings: Option<Settings>,
-    /// `T` or the theme row: the theme picker, previewing as it moves.
+    /// `T` or the theme row: the theme picker, docked, previewing as it
+    /// moves.
     pub picker: Option<Picker>,
     /// Money: the chart month (`YYYY-MM`) whose paid orders are listed
-    /// under the chart (a bar click). A label, not a slot, so it stays put
-    /// when the 12-month window moves on.
+    /// under the chart (a bar click, `←` `→`). A label, not a slot, so it
+    /// stays put when the 12-month window moves on.
     pub money_month: Option<String>,
     /// What the last frame drew where, for mouse events (TUI-SPEC 8.2).
     pub hits: Hits,
@@ -164,6 +157,8 @@ impl Default for UiState {
             filters: Default::default(),
             command: String::new(),
             detail_open: false,
+            detail: Page::default(),
+            created: None,
             error: None,
             result: None,
             busy: None,
@@ -172,13 +167,11 @@ impl Default for UiState {
             theme_auto: false,
             mouse_on: true,
             data: Snapshot::default(),
-            popup: None,
             dialog: None,
             form: None,
             menu_row: 0,
             selected: None,
             selected_draft: None,
-            detail_scroll: Scroll::default(),
             last_form: None,
             settings: None,
             picker: None,
@@ -200,7 +193,7 @@ pub enum Outcome {
     /// its gig-core call has returned (success or refusal), so the lists
     /// show the new state (spec section 4).
     Refresh,
-    /// An action key or popup key: carry out the effect (`App::apply`).
+    /// An action key: carry out the effect (`App::apply`).
     Act(Effect),
     /// Ctrl+L: clear the terminal and draw everything again.
     Redraw,
@@ -231,15 +224,36 @@ impl UiState {
         &mut self.filters[self.view.index()]
     }
 
-    fn switch(&mut self, view: View) {
+    pub(crate) fn switch(&mut self, view: View) {
         if self.view != view {
             if self.focus == Focus::Input(InputMode::Filter) {
                 self.focus = Focus::List;
             }
             self.view = view;
-            self.detail_open = false;
-            self.detail_scroll.offset = 0;
+            self.close_detail();
         }
+    }
+
+    pub fn open_detail(&mut self) {
+        // A double-click can open Detail while the filter box has the
+        // focus; Detail's keys are order keys, so leave the box and keep
+        // the filter, as Enter does.
+        if self.focus == Focus::Input(InputMode::Filter) {
+            self.focus = Focus::List;
+        }
+        self.detail_open = true;
+        self.detail.reset();
+    }
+
+    pub fn close_detail(&mut self) {
+        self.detail_open = false;
+        self.detail.reset();
+        self.created = None;
+    }
+
+    // The view whose rows can be typed into the input box to filter them.
+    pub fn has_list(&self) -> bool {
+        self.view != View::Money && !self.detail_open && self.settings.is_none()
     }
 
     /// The orders of the current view's list: History in History, else
@@ -282,20 +296,23 @@ impl UiState {
         list.first().copied()
     }
 
-    /// The order actions apply to: the selected one, else the first row.
-    /// `None` in Orders while a quote draft is selected.
+    /// The order actions apply to: the selected row of the view, else its
+    /// first row. `None` in Orders while a quote draft is selected.
     pub fn selected_order(&self) -> Option<&OrderRow> {
-        if self.view == View::Orders {
-            return match self.selected_entry()? {
+        match self.view {
+            View::Orders => match self.selected_entry()? {
                 Entry::Order(r) => Some(r),
                 Entry::Draft(_) => None,
-            };
+            },
+            View::History => {
+                let list = self.order_list();
+                self.selected
+                    .and_then(|id| list.iter().find(|r| r.order.id == id))
+                    .or(list.first())
+                    .copied()
+            }
+            View::Money => self.selected_money().and_then(|id| self.data.order(id)),
         }
-        let list = self.order_list();
-        self.selected
-            .and_then(|id| list.iter().find(|r| r.order.id == id))
-            .or(list.first())
-            .copied()
     }
 
     /// The quote draft `P` promotes and `Enter` shows: the selected row of
@@ -310,31 +327,72 @@ impl UiState {
         }
     }
 
-    // Money's list is its outstanding table, so its commands act on the
-    // owed order there rather than on a row of Orders.
+    // Money's lists are the month drill-down and the outstanding table, so
+    // its commands act on the order selected there; Detail acts on the row
+    // it was opened on.
     pub fn subject(&self) -> Subject<'_> {
         if self.settings.is_some() {
             return Subject::None;
         }
-        if self.detail_open {
-            return self.selected_order().map_or(Subject::None, Subject::Order);
-        }
-        match self.view {
-            View::Orders => match self.selected_entry() {
+        if self.view == View::Orders {
+            return match self.selected_entry() {
                 Some(Entry::Order(r)) => Subject::Order(r),
                 Some(Entry::Draft(d)) => Subject::Draft(d),
                 None => Subject::None,
-            },
-            View::History => self.selected_order().map_or(Subject::None, Subject::Order),
-            View::Money => self
-                .selected_owed()
-                .and_then(|id| self.data.order(id))
-                .map_or(Subject::None, Subject::Order),
+            };
         }
+        self.selected_order().map_or(Subject::None, Subject::Order)
+    }
+
+    pub fn detail_items(&self) -> Vec<detail::Item> {
+        if !self.detail_open {
+            return Vec::new();
+        }
+        self.subject()
+            .order()
+            .map(detail::items)
+            .unwrap_or_default()
+    }
+
+    // `Enter` on Detail's focused item: a package or an artifact opens its
+    // dialog, a link is copied.
+    fn detail_enter(&mut self) -> Outcome {
+        let items = self.detail_items();
+        let Some(item) = items.get(self.detail.focus.min(items.len().saturating_sub(1))) else {
+            return Outcome::None;
+        };
+        let Some(r) = self.subject().order() else {
+            return Outcome::None;
+        };
+        let d = match item {
+            detail::Item::Link(url) => return Outcome::Act(Effect::Copy(url.clone())),
+            detail::Item::Package(id) => r
+                .packages
+                .iter()
+                .find(|p| &p.package_id == id)
+                .map(|p| actions::detail_package_dialog(r, p, self.upload.as_ref())),
+            detail::Item::Artifact(id) => r
+                .artifacts
+                .iter()
+                .find(|a| a.id == *id)
+                .map(|a| actions::detail_artifact_dialog(r, a)),
+        };
+        if let Some(d) = d {
+            self.open_dialog(d);
+        }
+        Outcome::None
+    }
+
+    // After `/new`: the new order's Detail, with the files it got.
+    pub fn show_created(&mut self, c: Created) {
+        self.switch(View::Orders);
+        self.filters[View::Orders.index()].clear();
+        self.select(EntryKey::Order(c.order_id));
+        self.open_detail();
+        self.created = Some(c);
     }
 
     pub fn open_dialog(&mut self, d: Dialog) {
-        self.popup = None;
         self.form = None;
         self.focus = Focus::List;
         self.command.clear();
@@ -353,7 +411,18 @@ impl UiState {
                 self.last_form = None;
                 Outcome::None
             }
+            // One upload at a time (TUI-SPEC section 6), whichever dialog
+            // leads to it.
+            Then::Call(Action::UploadPreview { .. } | Action::ArtifactPreview { .. })
+                if self.upload.is_some() =>
+            {
+                if let Some(running) = &self.upload {
+                    self.result = Some(upload::refuse_second(running));
+                }
+                Outcome::None
+            }
             Then::Call(action) => Outcome::Act(Effect::Call(action)),
+            Then::Copy(link) => Outcome::Act(Effect::Copy(link)),
             Then::Form(form) => {
                 actions::open(self, form);
                 Outcome::None
@@ -421,21 +490,21 @@ impl UiState {
             };
             self.switch(view);
             self.select(EntryKey::Order(id));
-            self.detail_scroll.offset = 0;
+            self.detail.reset();
         }
     }
 
-    // What the selection moves through in the current view; Money moves
-    // through its outstanding rows but keeps the order list here, as the
-    // neighbour rule of `replace_data` has always used it.
+    // What the selection moves through in the current view.
     fn list_keys(&self) -> Vec<EntryKey> {
-        if self.view == View::Orders {
-            return self.entries().iter().map(Entry::key).collect();
+        match self.view {
+            View::Orders => self.entries().iter().map(Entry::key).collect(),
+            View::History => self
+                .order_list()
+                .iter()
+                .map(|r| EntryKey::Order(r.order.id))
+                .collect(),
+            View::Money => self.money_ids().into_iter().map(EntryKey::Order).collect(),
         }
-        self.order_list()
-            .iter()
-            .map(|r| EntryKey::Order(r.order.id))
-            .collect()
     }
 
     fn selected_key(&self) -> Option<EntryKey> {
@@ -459,6 +528,11 @@ impl UiState {
         if now.contains(&before[at]) {
             return;
         }
+        // Detail would go on with the neighbour under the gone order's
+        // title bar; the list shows where the selection went.
+        if self.detail_open {
+            self.close_detail();
+        }
         let next = before[at + 1..]
             .iter()
             .chain(before[..at].iter().rev())
@@ -468,22 +542,59 @@ impl UiState {
         }
     }
 
+    pub fn month_ids(&self) -> Vec<i64> {
+        let Some(label) = &self.money_month else {
+            return Vec::new();
+        };
+        let months = &self.data.money.by_month;
+        months
+            .iter()
+            .find(|m| &m.label == label)
+            .map(|m| m.order_ids.clone())
+            .unwrap_or_default()
+    }
+
     /// Delivered, unpaid orders of the Money view, longest waiting first.
     pub fn owed_ids(&self) -> Vec<i64> {
         self.data.money.owed.iter().map(|o| o.order_id).collect()
     }
 
-    /// The selected row of the Money outstanding table.
-    pub fn selected_owed(&self) -> Option<i64> {
-        let ids = self.owed_ids();
+    // The month drill-down's rows, then the outstanding table's: one list
+    // for `↑` `↓`, as the two never share an order (paid or owed).
+    pub fn money_ids(&self) -> Vec<i64> {
+        let mut ids = self.month_ids();
+        ids.extend(self.owed_ids());
+        ids
+    }
+
+    /// The selected row of Money, drill-down or outstanding table.
+    pub fn selected_money(&self) -> Option<i64> {
+        let ids = self.money_ids();
         self.selected
             .filter(|id| ids.contains(id))
             .or(ids.first().copied())
     }
 
+    // `←` `→` pick the month before or after the picked one; with none
+    // picked, both start at the current month, the last bar.
+    fn step_month(&mut self, delta: isize) {
+        let months = &self.data.money.by_month;
+        let Some(last) = months.len().checked_sub(1) else {
+            return;
+        };
+        let at = self
+            .money_month
+            .as_ref()
+            .and_then(|l| months.iter().position(|m| &m.label == l));
+        let next = match at {
+            Some(i) => (i as isize + delta).clamp(0, last as isize) as usize,
+            None => last,
+        };
+        self.money_month = Some(months[next].label.clone());
+    }
+
     /// Up/Down in the current list, clamped at both ends.
     fn move_selection(&mut self, delta: isize) {
-        self.detail_scroll.offset = 0;
         fn step<K: Copy + PartialEq>(ids: &[K], current: Option<K>, delta: isize) -> Option<K> {
             let at = current
                 .and_then(|id| ids.iter().position(|&x| x == id))
@@ -507,8 +618,8 @@ impl UiState {
                 }
             }
             View::Money => {
-                let ids = self.owed_ids();
-                let cur = self.selected_owed();
+                let ids = self.money_ids();
+                let cur = self.selected_money();
                 if let Some(id) = step(&ids, cur, delta) {
                     self.select(EntryKey::Order(id));
                 }
@@ -533,28 +644,27 @@ impl UiState {
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect();
-        match &mut self.popup {
-            Some(_) => {}
-            None if self.picker.is_some() => {}
-            None => match self.focus {
-                Focus::Input(InputMode::Filter) => self.filter_mut().push_str(&clean),
-                Focus::Input(InputMode::Command) => {
-                    self.command.push_str(&clean);
-                    self.menu_row = 0;
+        if self.picker.is_some() {
+            return;
+        }
+        match self.focus {
+            Focus::Input(InputMode::Filter) => self.filter_mut().push_str(&clean),
+            Focus::Input(InputMode::Command) => {
+                self.command.push_str(&clean);
+                self.menu_row = 0;
+            }
+            Focus::Panel(_) => {}
+            Focus::List => {
+                if let Some(s) = &mut self.settings {
+                    s.paste(&clean);
                 }
-                Focus::Panel(_) => {}
-                Focus::List => {
-                    if let Some(s) = &mut self.settings {
-                        s.paste(&clean);
-                    }
-                }
-            },
+            }
         }
     }
 
-    /// Route one key press. Precedence: dialog, docked form, action popup,
-    /// theme picker, docked panel, input box, Settings, then the list's
-    /// keys. A quit during an upload asks first.
+    /// Route one key press. Precedence: dialog, docked form, theme picker,
+    /// docked panel, input box, Settings, Detail, then the list's keys. A
+    /// quit during an upload asks first.
     pub fn handle_key(&mut self, key: KeyEvent) -> Outcome {
         let out = self.route_key(key);
         self.hold_quit(out)
@@ -579,9 +689,6 @@ impl UiState {
         }
         if self.form.is_some() {
             return Outcome::Act(actions::form_key(self, key));
-        }
-        if self.popup.is_some() {
-            return Outcome::Act(actions::popup_key(self, key));
         }
         if let Some(p) = &mut self.picker {
             return match p.key(key) {
@@ -656,8 +763,8 @@ impl UiState {
                 self.switch(self.view.prev());
                 Outcome::None
             }
-            // Money has no list to filter.
-            KeyCode::Char('f') if self.view != View::Money => {
+            // Money, Detail and Settings have no list to filter.
+            KeyCode::Char('f') if self.has_list() => {
                 self.focus = Focus::Input(InputMode::Filter);
                 Outcome::None
             }
@@ -669,8 +776,7 @@ impl UiState {
             }
             KeyCode::Esc => {
                 if self.detail_open {
-                    self.detail_open = false;
-                    self.detail_scroll.offset = 0;
+                    self.close_detail();
                 } else if self.view == View::Money && self.money_month.is_some() {
                     self.money_month = None;
                 } else {
@@ -678,37 +784,45 @@ impl UiState {
                 }
                 Outcome::None
             }
-            // A quote draft shows its NOTES.md (until issue 07 gives it a
-            // Detail), an order its Detail.
-            KeyCode::Enter if self.view == View::Orders && !self.detail_open => {
-                match self.selected_entry() {
-                    Some(Entry::Draft(_)) => actions::draft_notes(self),
-                    Some(Entry::Order(_)) => {
-                        self.detail_open = true;
-                        self.detail_scroll.offset = 0;
-                    }
-                    None => {}
-                }
+            KeyCode::Enter if self.detail_open => self.detail_enter(),
+            KeyCode::Up if self.detail_open => {
+                let n = self.detail_items().len();
+                self.detail.move_focus(-1, n);
                 Outcome::None
             }
-            KeyCode::Enter if self.view == View::History => {
-                self.detail_open = true;
-                self.detail_scroll.offset = 0;
-                Outcome::None
-            }
-            // Money: the selected outstanding order, full screen.
-            KeyCode::Enter if self.view == View::Money => {
-                if let Some(id) = self.selected_owed() {
-                    self.select(EntryKey::Order(id));
-                    self.detail_open = true;
-                    self.detail_scroll.offset = 0;
-                }
+            KeyCode::Down if self.detail_open => {
+                let n = self.detail_items().len();
+                self.detail.move_focus(1, n);
                 Outcome::None
             }
             KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End
                 if self.detail_open =>
             {
-                self.detail_scroll.key(key.code);
+                self.detail.key(key.code);
+                Outcome::None
+            }
+            // An order or a quote draft opens its Detail.
+            KeyCode::Enter if self.view != View::Money => {
+                if self.subject().order().is_some() || self.subject().draft().is_some() {
+                    self.open_detail();
+                }
+                Outcome::None
+            }
+            // Money: the selected row's order, where it lives.
+            KeyCode::Enter => {
+                if let Some(id) = self.selected_money() {
+                    self.jump(id);
+                }
+                Outcome::None
+            }
+            // Not in Detail: another month would move Detail to another
+            // order (TUI-SPEC 3.2).
+            KeyCode::Left if self.view == View::Money && !self.detail_open => {
+                self.step_month(-1);
+                Outcome::None
+            }
+            KeyCode::Right if self.view == View::Money && !self.detail_open => {
+                self.step_month(1);
                 Outcome::None
             }
             KeyCode::Up => {
@@ -839,7 +953,8 @@ impl UiState {
             MouseEventKind::ScrollDown => self.wheel(map.pane_at(x, y), 1),
             MouseEventKind::Down(MouseButton::Left) => {
                 if map.outside_modal(x, y) {
-                    // Outside a popup: exactly what Esc does there.
+                    // Outside the dock's open panel: exactly what Esc does
+                    // there.
                     self.last_click = None;
                     return self.press(KeyCode::Esc);
                 }
@@ -875,12 +990,9 @@ impl UiState {
                 // The input box would type the key as text; the status line
                 // buttons act as their keys (TUI-SPEC 9), so leave the box
                 // as Enter does without running a half-typed command. A
-                // dialog, a popup or the picker takes the key first and
-                // keeps the box.
-                let to_input = self.dialog.is_none()
-                    && self.form.is_none()
-                    && self.popup.is_none()
-                    && self.picker.is_none();
+                // dialog, a form or the picker takes the key first.
+                let to_input =
+                    self.dialog.is_none() && self.form.is_none() && self.picker.is_none();
                 if to_input && matches!(self.focus, Focus::Input(_)) {
                     if self.focus == Focus::Input(InputMode::Command) {
                         self.command.clear();
@@ -889,33 +1001,40 @@ impl UiState {
                 }
                 return self.handle_key(key);
             }
+            // To filter where the view has a list, to type a command
+            // elsewhere (TUI-SPEC 9).
             Target::Input => {
-                self.focus = if self.view == View::Money {
+                self.focus = if self.has_list() {
+                    Focus::Input(InputMode::Filter)
+                } else {
                     self.command = "/".into();
                     self.menu_row = 0;
                     Focus::Input(InputMode::Command)
-                } else {
-                    Focus::Input(InputMode::Filter)
                 };
             }
             Target::Order(id) => {
                 if self.selected != Some(id) || self.selected_draft.is_some() {
                     self.select(EntryKey::Order(id));
-                    self.detail_scroll.offset = 0;
                 }
                 if double {
-                    self.detail_open = true;
-                    self.detail_scroll.offset = 0;
+                    self.open_detail();
                 }
             }
             Target::Draft(id) => {
                 self.select(EntryKey::Draft(id));
                 if double {
-                    actions::draft_notes(self);
+                    self.open_detail();
+                }
+            }
+            // A click focuses the item; a double-click acts as Enter on it.
+            Target::DetailItem(i) => {
+                self.detail.focus = i;
+                self.detail.follow = true;
+                if double {
+                    return self.detail_enter();
                 }
             }
             Target::View(view) => self.switch(view),
-            Target::Owed(id) | Target::Paid(id) => self.jump(id),
             // A double-click would pick the month and drop it again.
             Target::Month(_) if double => {}
             Target::Month(i) => {
@@ -995,11 +1114,11 @@ impl UiState {
         } else {
             KeyCode::Down
         };
-        let rows = delta as i32 * i32::from(mouse::WHEEL_ROWS);
+        let rows = delta * mouse::WHEEL_ROWS as isize;
         let key = KeyEvent::new(code, KeyModifiers::NONE);
         match pane {
             Some(Pane::List) => self.move_selection(delta),
-            Some(Pane::Detail) => self.detail_scroll.by(rows),
+            Some(Pane::Detail) => self.detail.scroll(rows),
             Some(Pane::Settings) => {
                 if let Some(s) = self.settings.as_mut().filter(|s| s.edit.is_none()) {
                     s.key(key);
@@ -1010,19 +1129,13 @@ impl UiState {
                     p.key(key);
                 }
             }
-            Some(Pane::Popup) => {
-                if let Some(Popup::Message { scroll, .. }) = &mut self.popup {
-                    scroll.by(rows)
-                }
-            }
             None => {}
         }
         Outcome::None
     }
 
     /// Show order `id` where it lives: Orders, or History once it is closed
-    /// (an outstanding row or a drill-down row was clicked). A filter that
-    /// would hide it is cleared.
+    /// (`Enter` on a Money row). A filter that would hide it is cleared.
     fn jump(&mut self, id: i64) {
         let open = self.data.active_orders().iter().any(|r| r.order.id == id);
         self.switch(if open { View::Orders } else { View::History });
@@ -1030,7 +1143,6 @@ impl UiState {
             self.filter_mut().clear();
         }
         self.select(EntryKey::Order(id));
-        self.detail_scroll.offset = 0;
     }
 }
 
@@ -1938,7 +2050,7 @@ mod tests {
         assert_eq!(press(&mut s, KeyCode::Enter), Outcome::None);
         match &s.form {
             Some(f) => assert_eq!(f.title, "Change the price \u{b7} o7"),
-            None => panic!("the price form, got {:?}", s.popup),
+            None => panic!("the price form, got {:?}", s.dialog),
         }
     }
 
@@ -1957,28 +2069,117 @@ mod tests {
     }
 
     #[test]
-    fn enter_opens_detail_at_every_width_and_a_draft_its_notes() {
+    fn enter_opens_detail_of_an_order_and_of_a_quote_draft() {
         let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
         let mut s = UiState::default();
         assert_eq!(s.handle_key(enter), Outcome::None);
         assert!(!s.detail_open, "nothing to open");
         let mut s = with_orders();
-        for w in [60, 80, 120, 200] {
-            s.handle_key(enter);
-            assert!(s.detail_open, "{w}");
-            press(&mut s, KeyCode::Esc);
-            assert!(!s.detail_open);
-        }
+        s.selected = Some(6);
+        s.handle_key(enter);
+        assert!(s.detail_open);
+        assert_eq!(s.subject().order().map(|r| r.order.id), Some(6));
+        // Esc goes back to the list with the same row selected.
+        press(&mut s, KeyCode::Esc);
+        assert!(!s.detail_open);
+        assert_eq!(s.selected_order().map(|r| r.order.id), Some(6));
         press(&mut s, KeyCode::Char('3'));
         s.handle_key(enter);
         assert!(s.detail_open);
-        // A quote draft has no Detail yet: Enter shows its NOTES.md.
+        // A quote draft's Detail shows its NOTES.md; `P` still promotes.
         let mut s = with_drafts();
         s.selected_draft = Some(21);
         s.handle_key(enter);
+        assert!(s.detail_open);
+        assert_eq!(s.subject().draft().map(|d| d.id), Some(21));
+        assert_eq!(s.result, None);
+        press(&mut s, KeyCode::Char('P'));
+        assert_eq!(s.form.as_ref().map(|f| f.get("slug")), Some("dr-a".into()));
+    }
+
+    // Detail's packages, artifacts and links take the focus; Enter opens
+    // the item's dialog or copies the link.
+    #[test]
+    fn detail_arrows_move_over_items_and_enter_acts_on_them() {
+        use crate::data::tests::package;
+        use gig_core::models::{Channel, PackageKind};
+        let mut s = with_orders();
+        let r = s.data.orders.iter_mut().find(|r| r.order.id == 5).unwrap();
+        let mut sent = package(
+            PackageKind::Preview,
+            "o5-preview",
+            Some("2026-09-12T00:00:00Z"),
+        );
+        sent.channel = Some(Channel::Oss);
+        sent.short_url = Some("https://go.test/abc".into());
+        let mut checked = package(PackageKind::Full, "o5-v1", None);
+        checked.created_at = "2026-09-20T00:00:00Z".into();
+        r.packages = vec![sent, checked];
+        s.selected = Some(5);
+        press(&mut s, KeyCode::Enter);
+        let items = s.detail_items();
+        assert_eq!(
+            items,
+            [
+                detail::Item::Package("o5-v1".into()),
+                detail::Item::Package("o5-preview".into()),
+                detail::Item::Link("https://go.test/abc".into()),
+            ],
+            "newest package first, its link after it"
+        );
+        // The checked package offers Upload and Mark sent.
+        press(&mut s, KeyCode::Enter);
+        let d = s.dialog.take().expect("the package dialog");
+        assert_eq!(d.title, "Client package");
+        let labels: Vec<&str> = d.choices.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["Upload", "Mark sent by hand", "No"]);
+        // While an upload runs, Upload is left out and the dialog says why.
+        uploading(&mut s);
+        press(&mut s, KeyCode::Enter);
+        let d = s.dialog.take().unwrap();
+        let labels: Vec<&str> = d.choices.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["Mark sent by hand", "No"]);
+        assert!(d
+            .facts
+            .iter()
+            .any(|f| f.text().contains("one upload at a time")));
+        s.upload = None;
+        // A sent package offers its link; the link itself copies at once.
+        press(&mut s, KeyCode::Down);
+        assert_eq!(s.detail.focus, 1);
+        press(&mut s, KeyCode::Enter);
+        let d = s.dialog.as_ref().unwrap();
+        assert_eq!(d.choices[0].label, "Copy link");
+        assert_eq!(
+            press(&mut s, KeyCode::Char('1')),
+            Outcome::Act(Effect::Copy("https://go.test/abc".into()))
+        );
+        press(&mut s, KeyCode::Down);
+        press(&mut s, KeyCode::Down);
+        assert_eq!(s.detail.focus, 2, "clamped at the last item");
+        assert_eq!(
+            press(&mut s, KeyCode::Enter),
+            Outcome::Act(Effect::Copy("https://go.test/abc".into()))
+        );
+        assert_eq!(s.dialog, None);
+        // The order's single keys still work in Detail.
+        press(&mut s, KeyCode::Char('n'));
+        assert_eq!(
+            s.form.as_ref().map(|f| f.title.as_str()),
+            Some("Add a note \u{b7} o5")
+        );
+        // A package chosen for an upload is refused while one runs.
+        s.form = None;
+        s.detail.focus = 0;
+        press(&mut s, KeyCode::Enter);
+        uploading(&mut s);
+        assert_eq!(press(&mut s, KeyCode::Char('1')), Outcome::None);
+        let r = s.result.take().unwrap();
+        assert_eq!(r.text, "one upload at a time: o7-v1 has not finished");
+        // Esc leaves Detail, the order still selected.
+        press(&mut s, KeyCode::Esc);
         assert!(!s.detail_open);
-        let r = s.result.clone().expect("no NOTES.md here");
-        assert!(r.text.starts_with("notes dr-a: no NOTES.md"), "{}", r.text);
+        assert_eq!(s.selected, Some(5));
     }
 
     // Draft 21 is older than 22, so it sorts first.
@@ -2008,7 +2209,7 @@ mod tests {
         assert_eq!(press(&mut s, KeyCode::Char('P')), Outcome::None);
         match &s.form {
             Some(f) => assert_eq!(f.get("slug"), "dr-a"),
-            None => panic!("new order form expected, got {:?}", s.popup),
+            None => panic!("new order form expected, got {:?}", s.dialog),
         }
         s.form = None;
         press(&mut s, KeyCode::Down);
@@ -2033,7 +2234,7 @@ mod tests {
         assert_eq!(press(&mut s, KeyCode::Char('D')), Outcome::None);
         match &s.form {
             Some(f) => assert_eq!(f.title, "New quote draft"),
-            None => panic!("new draft form expected, got {:?}", s.popup),
+            None => panic!("new draft form expected, got {:?}", s.dialog),
         }
         // The filter narrows drafts by slug and title too.
         s.form = None;
@@ -2130,6 +2331,15 @@ mod tests {
         assert_eq!(s.selected, Some(before[before.len() - 2]));
         let ctrl_l = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL);
         assert_eq!(s.handle_key(ctrl_l), Outcome::Redraw);
+        // An order that leaves the list while its Detail is open (cancelled
+        // from Detail) closes it on the neighbour.
+        s.selected = Some(ids[0]);
+        s.open_detail();
+        let mut data = s.data.clone();
+        data.orders.retain(|r| r.order.id != ids[0]);
+        s.replace_data(data);
+        assert!(!s.detail_open);
+        assert_eq!(s.selected, Some(ids[2]));
         // A promoted draft leaves the list: its neighbour takes over.
         let mut s = with_drafts();
         s.selected_draft = Some(21);
@@ -2140,7 +2350,7 @@ mod tests {
     }
 
     #[test]
-    fn t_opens_the_picker_and_money_enter_opens_the_order() {
+    fn t_opens_the_picker_and_money_enter_goes_to_the_order() {
         let mut s = with_orders();
         assert_eq!(press(&mut s, KeyCode::Char('T')), Outcome::OpenPicker(None));
         assert_eq!(press(&mut s, KeyCode::Char(',')), Outcome::OpenSettings);
@@ -2148,22 +2358,72 @@ mod tests {
         s.selected_draft = Some(21);
         press(&mut s, KeyCode::Char('2'));
         // Owed: o7 (59 days), o6 (1 day), o10 (unknown).
-        assert_eq!(s.selected_owed(), Some(7));
+        assert_eq!(s.selected_money(), Some(7));
         press(&mut s, KeyCode::Down);
-        assert_eq!(s.selected_owed(), Some(6));
+        assert_eq!(s.selected_money(), Some(6));
+        // Enter goes to the order where it lives, selected there.
         press(&mut s, KeyCode::Enter);
-        assert!(s.detail_open);
-        assert_eq!(s.selected_order().unwrap().order.id, 6);
-        press(&mut s, KeyCode::Esc);
         assert!(!s.detail_open);
-        assert_eq!(s.view, View::Money);
-        // Back in Orders the order opened from Money is the selection, not
-        // the draft selected before.
-        press(&mut s, KeyCode::Char('1'));
+        assert_eq!(s.view, View::Orders);
         assert_eq!(
             s.selected_entry().map(|e| e.key()),
             Some(EntryKey::Order(6))
         );
+    }
+
+    #[test]
+    fn arrows_pick_a_month_and_its_rows_come_before_the_owed_ones() {
+        let mut s = with_orders();
+        // o3 paid in September (the current month), o4 in August.
+        let orders: Vec<_> = s.data.orders.iter().map(|r| r.order.clone()).collect();
+        s.data.money = crate::data::money::Money::compute(&orders, "2026-09-29");
+        press(&mut s, KeyCode::Char('2'));
+        assert_eq!(s.money_month, None);
+        press(&mut s, KeyCode::Right);
+        assert_eq!(
+            s.money_month.as_deref(),
+            Some("2026-09"),
+            "the current month"
+        );
+        press(&mut s, KeyCode::Left);
+        assert_eq!(s.money_month.as_deref(), Some("2026-08"));
+        assert_eq!(s.month_ids(), [4]);
+        assert_eq!(s.money_ids(), [4, 7, 6, 10]);
+        press(&mut s, KeyCode::Up);
+        assert_eq!(s.selected_money(), Some(4));
+        assert_eq!(s.subject().order().map(|r| r.order.id), Some(4));
+        // Enter on a paid row goes to Orders, where o4 waits for its
+        // archive; an archived one would go to History.
+        press(&mut s, KeyCode::Enter);
+        assert_eq!((s.view, s.selected), (View::Orders, Some(4)));
+        press(&mut s, KeyCode::Char('2'));
+        for _ in 0..20 {
+            press(&mut s, KeyCode::Left);
+        }
+        assert_eq!(s.money_month.as_deref(), Some("2025-10"), "the oldest bar");
+        press(&mut s, KeyCode::Esc);
+        assert_eq!(s.money_month, None);
+    }
+
+    // Another month would take the Detail order out of money_ids and
+    // Detail would go on showing another order.
+    #[test]
+    fn left_and_right_in_a_detail_opened_from_money_keep_its_order() {
+        let mut s = with_orders();
+        let orders: Vec<_> = s.data.orders.iter().map(|r| r.order.clone()).collect();
+        s.data.money = crate::data::money::Money::compute(&orders, "2026-09-29");
+        press(&mut s, KeyCode::Char('2'));
+        press(&mut s, KeyCode::Right);
+        press(&mut s, KeyCode::Left);
+        press(&mut s, KeyCode::Up);
+        assert_eq!(s.selected_money(), Some(4));
+        s.open_detail();
+        for code in [KeyCode::Left, KeyCode::Right, KeyCode::Right, KeyCode::Left] {
+            press(&mut s, code);
+            assert!(s.detail_open);
+            assert_eq!(s.money_month.as_deref(), Some("2026-08"), "{code:?}");
+            assert_eq!(s.subject().order().map(|r| r.order.id), Some(4), "{code:?}");
+        }
     }
 
     #[test]
@@ -2196,8 +2456,7 @@ mod tests {
         press(&mut s, KeyCode::Char('2'));
         assert_eq!(s.subject().order().map(|r| r.order.id), Some(7));
         // Detail: the order it shows; Settings: nothing.
-        press(&mut s, KeyCode::Enter);
-        assert!(s.detail_open);
+        s.open_detail();
         assert_eq!(s.subject().order().map(|r| r.order.id), Some(7));
         s.settings = Some(crate::settings::Settings::new(
             Ok(Config::default()),

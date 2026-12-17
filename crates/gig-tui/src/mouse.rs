@@ -1,12 +1,14 @@
-//! Mouse support (TUI-SPEC 8.2): a hit-test layer filled by every frame.
+//! Mouse support (TUI-SPEC section 9): a hit-test layer filled by every
+//! frame.
 //!
 //! While drawing, each view records what can be clicked (`Target`) and
 //! which pane the wheel scrolls (`Pane`) with the screen rectangle it took.
 //! Recording never changes what is drawn. A mouse event is then resolved
-//! against the last frame: the region recorded last wins, so a popup drawn
-//! over a list takes the click. Popups, the shortcuts panel and the theme
-//! picker open a modal layer (`Hits::modal`): only what is recorded after
-//! it counts, and a click outside its rectangle closes it as Esc would.
+//! against the last frame: the region recorded last wins, so a link drawn
+//! on a row takes the click from the row. A panel docked in place of the
+//! input box (dialog, form, shortcuts, theme picker) opens a modal layer
+//! (`Hits::modal`) over the dock: only what is recorded after it counts,
+//! and a click above the dock closes the panel as Esc would.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
@@ -17,29 +19,29 @@ use std::time::{Duration, Instant};
 /// Two clicks on the same target within this time are a double-click.
 pub const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
-/// Rows moved or scrolled per wheel notch in a detail or popup body.
+/// Rows scrolled per wheel notch in Detail.
 pub const WHEEL_ROWS: u16 = 3;
 
 /// Something a click acts on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
-    /// A key hint (status line, popup buttons): the click presses the key,
-    /// so it goes through the same confirmations.
+    /// A key hint (status line, a row's `Next` line, a form footer): the
+    /// click presses the key, so it goes through the same confirmations.
     Key(KeyEvent),
     // The unfocused input box: a click focuses it.
     Input,
-    /// A row of the Orders or History list, its expansion included.
+    /// A row of an order: Orders (its expansion included), History, a
+    /// Money row, a Recent item.
     Order(i64),
     /// A quote-draft row of the Orders list.
     Draft(i64),
     // The Received tiles open Money.
     View(crate::app::View),
-    /// A row of the Money outstanding table.
-    Owed(i64),
     /// A month slot of the Money chart, by its index (0 is the oldest).
     Month(usize),
-    /// A row of the month drill-down under the chart.
-    Paid(i64),
+    // A package, artifact or link of Detail, by its index there: the
+    // click focuses it.
+    DetailItem(usize),
     /// A short link; the full URL is copied.
     Link(String),
     /// A Settings row, by schema index.
@@ -59,14 +61,12 @@ pub enum Target {
 pub enum Pane {
     /// The list of the current view (moves its selection).
     List,
-    /// The order detail, pane or full screen.
+    /// Detail.
     Detail,
     /// The Settings overlay (moves its cursor).
     Settings,
     /// The theme picker (moves its cursor, previewing).
     Picker,
-    /// An action popup: its body scrolls.
-    Popup,
 }
 
 /// Regions recorded by one frame.
@@ -74,7 +74,7 @@ pub enum Pane {
 pub struct Map {
     pub targets: Vec<(Rect, Target)>,
     pub panes: Vec<(Rect, Pane)>,
-    /// The topmost popup, when one is open.
+    /// The dock, while a panel is open in it.
     pub modal: Option<Rect>,
 }
 
@@ -103,7 +103,8 @@ impl Hits {
         }
     }
 
-    /// A popup was drawn at `rect`: everything below it stops counting.
+    /// A panel opened over `rect`: everything recorded before stops
+    /// counting.
     pub fn modal(&self, rect: Rect) {
         *self.0.borrow_mut() = Map {
             modal: Some(rect),
@@ -151,7 +152,7 @@ impl Map {
             .map(|(_, t)| *t)
     }
 
-    /// True when a popup is open and `(x, y)` is outside it.
+    /// True when a panel is open and `(x, y)` is outside the dock.
     pub fn outside_modal(&self, x: u16, y: u16) -> bool {
         self.modal.is_some_and(|m| !m.contains(Position::new(x, y)))
     }
@@ -423,7 +424,6 @@ mod events {
     use crate::data::tests::sample_snapshot;
     use crate::dock::{Focus, InputMode, Panel};
     use crate::icons::Icons;
-    use crate::popup::Popup;
     use crate::theme::Theme;
     use crate::ui::{self, RenderCx};
     use crossterm::event::MouseEventKind;
@@ -624,7 +624,7 @@ mod events {
     }
 
     #[test]
-    fn dialog_options_and_popup_buttons_act_on_click() {
+    fn dialog_options_act_on_click() {
         use crate::actions::Action;
         use crate::dialog::{Dialog, Then};
         let t0 = Instant::now();
@@ -659,11 +659,6 @@ mod events {
             Outcome::None
         );
         assert!(s.dialog.is_some());
-        // A message popup's `Enter close` closes it.
-        s.dialog = None;
-        s.popup = Some(Popup::message("uploaded a-v1", vec!["go.test/abc".into()]));
-        click_on(&mut s, 120, 36, "Enter close", 2, t0 + MS(1000));
-        assert_eq!(s.popup, None);
     }
 
     #[test]
@@ -752,21 +747,24 @@ mod events {
         for r in &mut s.data.orders {
             r.notes = crate::data::parse_notes(&notes);
         }
-        s.detail_open = true;
+        s.open_detail();
         draw(&s, 120, 16);
-        let max = s.detail_scroll.max.get();
+        let max = s.detail.max.get();
         assert!(max > 0, "the detail must overflow at 120x16");
         let body = ui::shell(ratatui::layout::Rect::new(0, 0, 120, 16), &s).body;
         wheel_at(&mut s, 120, 16, body.x + 2, body.y + 2, true);
-        assert_eq!(s.detail_scroll.offset, super::WHEEL_ROWS.min(max));
+        assert_eq!(
+            s.detail.offset.get(),
+            usize::from(super::WHEEL_ROWS).min(max)
+        );
         assert_eq!(s.selected, Some(3), "the selection stays put");
         wheel_at(&mut s, 120, 16, body.x + 2, body.y + 2, false);
-        assert_eq!(s.detail_scroll.offset, 0);
+        assert_eq!(s.detail.offset.get(), 0);
         // Over the header or the dock: nothing.
         wheel_at(&mut s, 120, 16, 5, 0, true);
         wheel_at(&mut s, 120, 16, 5, 15, true);
         wheel_at(&mut s, 120, 16, 5, 13, true);
-        assert_eq!((s.selected, s.detail_scroll.offset), (Some(3), 0));
+        assert_eq!((s.selected, s.detail.offset.get()), (Some(3), 0));
         // The shortcuts panel is modal: the list under it does not move.
         s.detail_open = false;
         s.focus = Focus::Panel(Panel::Shortcuts);
@@ -790,7 +788,7 @@ mod events {
     }
 
     #[test]
-    fn a_bar_click_lists_the_month_and_its_rows_jump() {
+    fn a_bar_click_lists_the_month_and_its_rows_select() {
         let t0 = Instant::now();
         let mut s = money();
         let before = draw(&s, 120, 36);
@@ -803,13 +801,14 @@ mod events {
         let (_, y8) = find_from(&buf, " o8  ", head).unwrap();
         let (_, y4) = find_from(&buf, " o4  ", head).unwrap();
         assert!(head < y8 && y8 < y4);
-        assert!(find_from(&buf, "08-15", head).is_some());
-        // The picked month label is underlined in the accent.
+        // The picked month: its slot on the band, `❯` before its name,
+        // and no underline, which means a link.
         let (x, y) = find(&buf, "Aug");
-        assert!(buf[(x, y)]
+        assert_eq!(buf[(x - 1, y)].symbol(), "\u{276f}");
+        assert_eq!(buf[(x, y)].bg, Theme::DARK.sel);
+        assert!(!buf[(x, y)]
             .modifier
             .contains(ratatui::style::Modifier::UNDERLINED));
-        assert_eq!(buf[(x, y)].underline_color, Theme::DARK.accent);
         // The outstanding table is still there, below.
         assert!(find_from(&buf, "Outstanding", y4).is_some());
         // Esc closes the month.
@@ -823,20 +822,25 @@ mod events {
         assert_eq!(s.money_month.as_deref(), Some("2026-09"));
         click_xy(&mut s, 120, 36, x, y - 3, t0 + MS(2000));
         assert_eq!(s.money_month, None);
-        // A drill-down row jumps: archived orders to History ...
+        // A row click selects it; Enter goes to the order: archived ones
+        // to History ...
         click_on(&mut s, 120, 36, "Aug", 2, t0);
         let head = find(&draw(&s, 120, 36), "Received in").1;
         click_on(&mut s, 120, 36, " o8  ", head, t0);
+        assert_eq!((s.view, s.selected_money()), (View::Money, Some(8)));
+        s.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert_eq!(s.view, View::History);
         assert_eq!(s.selected_order().unwrap().order.id, 8);
-        // ... open ones to Orders.
+        // ... open ones to Orders; a double-click opens Detail instead.
         s.view = View::Money;
         click_on(&mut s, 120, 36, " o4  ", head, t0);
-        assert_eq!(s.view, View::Orders);
-        assert_eq!(s.selected_order().unwrap().order.id, 4);
+        click_on(&mut s, 120, 36, " o4  ", head, t0 + MS(100));
+        assert!(s.detail_open);
+        assert_eq!(s.subject().order().map(|r| r.order.id), Some(4));
+        s.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(s.view, View::Money, "Esc goes back to Money");
         // A month without payments says so.
-        s.view = View::Money;
-        click_on(&mut s, 120, 36, "Jan", 2, t0);
+        click_on(&mut s, 120, 36, "Jan", 2, t0 + MS(3000));
         let buf = draw(&s, 120, 36);
         assert!(find_from(&buf, "no payments in January 2026", 2).is_some());
         // Small terminals: the drill-down and the table share the rest.
@@ -845,15 +849,13 @@ mod events {
             s.money_month = Some("2026-08".into());
             draw(&s, w, h);
         }
-        // 80x24: the block keeps its heading, header and one order, with
-        // `↓ 1 more` on that order's row (11.4).
+        // 80x24: the block keeps its heading and the selected order.
         let mut s = money();
         s.money_month = Some("2026-08".into());
         let buf = draw(&s, 80, 24);
         let (_, head) = find(&buf, "Received in August 2026  2");
         let (_, y8) = find_from(&buf, " o8  ", head).expect("one order shown");
-        assert_eq!(y8, head + 2);
-        assert!(find_from(&buf, "\u{2193} 1 more", y8).is_some_and(|(_, y)| y == y8));
+        assert_eq!(y8, head + 1);
         // A month without payments: one blank row before Outstanding.
         for (w, h) in [(80u16, 30u16), (120, 36), (160, 45)] {
             let mut s = money();
@@ -909,20 +911,10 @@ mod events {
         assert_eq!(s.view, View::Money);
         assert_eq!(s.focus, Focus::List);
         assert_eq!(s.command, "");
-        // A popup that opened over the box (a finished upload) takes its
-        // button's key; the box and what was typed in it stay.
-        let mut s = state();
-        s.focus = Focus::Input(InputMode::Command);
-        s.command = "/pa".into();
-        s.popup = Some(Popup::message("uploaded a-v1", vec!["go.test/abc".into()]));
-        click_on(&mut s, 120, 36, "Enter close", 2, t0);
-        assert_eq!(s.popup, None);
-        assert_eq!(s.focus, Focus::Input(InputMode::Command));
-        assert_eq!(s.command, "/pa");
     }
 
     #[test]
-    fn quote_draft_rows_select_and_double_click_shows_notes() {
+    fn quote_draft_rows_select_and_double_click_opens_their_detail() {
         let t0 = Instant::now();
         let mut s = state();
         for (id, slug) in [(2, "dr-two"), (1, "dr-one")] {
@@ -933,10 +925,12 @@ mod events {
         click_on(&mut s, 120, 40, "dr-one", 2, t0);
         assert_eq!(s.selected_draft().map(|d| d.slug.as_str()), Some("dr-one"));
         assert_eq!(s.selected_order(), None, "no order under the selection");
-        // Double-click: the NOTES.md tail, here the reason there is none.
+        // Double-click: its Detail, here saying there is no NOTES.md.
         click_on(&mut s, 120, 40, "dr-one", 2, t0 + MS(100));
-        let r = s.result.clone().expect("a result line");
-        assert!(r.text.contains("no NOTES.md in /nonexistent"), "{}", r.text);
+        assert!(s.detail_open);
+        let buf = draw(&s, 120, 40);
+        assert!(find_from(&buf, "no NOTES.md in /nonexistent", 2).is_some());
+        s.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         // The wheel moves on through the drafts, an order click leaves them.
         let buf = draw(&s, 120, 40);
         let (x, y) = find(&buf, "dr-one");
@@ -947,12 +941,14 @@ mod events {
     }
 
     #[test]
-    fn an_outstanding_row_jumps_to_the_order_in_orders() {
+    fn an_outstanding_row_selects_and_enter_goes_to_it_in_orders() {
         let t0 = Instant::now();
         let mut s = money();
         s.filters[0] = "o3".into(); // would hide o6 in Orders
         let head = find(&draw(&s, 120, 36), "Outstanding").1;
         click_on(&mut s, 120, 36, " o6  ", head, t0);
+        assert_eq!((s.view, s.selected_money()), (View::Money, Some(6)));
+        s.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert_eq!(s.view, View::Orders);
         assert_eq!(s.selected_order().unwrap().order.id, 6);
         assert_eq!(s.filters[0], "", "the filter that hid it is cleared");
@@ -996,11 +992,31 @@ mod events {
         // Next to the link, the row just selects.
         assert_eq!(click_xy(&mut s, 120, 36, 12, y1, t0), Outcome::None);
         assert_eq!(s.selected, Some(6));
-        // In the full-screen detail.
-        s.detail_open = true;
+        // In Detail: the link copies; a click on its package row focuses
+        // that item, a double-click opens its dialog.
+        s.open_detail();
         let buf = draw(&s, 120, 36);
         let (x2, y2) = find(&buf, "go.jczhang.cc");
         assert_eq!(click_xy(&mut s, 120, 36, x2, y2, t0), copy);
+        let (_, py) = find(&buf, "o6-delivery-2026-09-28");
+        click_xy(&mut s, 120, 36, 3, py, t0 + MS(1000));
+        assert_eq!(s.detail.focus, 0);
+        let buf = draw(&s, 120, 36);
+        assert_eq!(buf[(0, py)].symbol(), "\u{258c}", "the focus bar");
+        assert_eq!(buf[(0, py)].fg, Theme::DARK.accent);
+        assert_eq!(buf[(10, py)].bg, Theme::DARK.sel);
+        click_xy(&mut s, 120, 36, 3, py, t0 + MS(1100));
+        assert_eq!(
+            s.dialog.as_ref().map(|d| d.title.as_str()),
+            Some("Client package")
+        );
+        // A click on the Next line's hint presses its key.
+        s.dialog = None;
+        click_on(&mut s, 120, 36, "n note", 2, t0 + MS(3000));
+        assert_eq!(
+            s.form.as_ref().map(|f| f.title.as_str()),
+            Some("Add a note \u{b7} o6")
+        );
     }
 
     fn settings() -> crate::settings::Settings {
@@ -1080,8 +1096,23 @@ mod events {
             None,
         ));
         click_on(&mut s, 120, 36, "dracula", 2, t0);
-        assert_eq!(click_xy(&mut s, 120, 36, 0, 35, t0), Outcome::None);
+        // The status line is still the dock: the picker stays.
+        click_xy(&mut s, 120, 36, 0, 35, t0);
+        assert!(s.picker.is_some());
+        assert_eq!(click_xy(&mut s, 120, 36, 10, 5, t0), Outcome::None);
         assert!(s.picker.is_none());
+        // The wheel over it moves its cursor, previewing.
+        s.picker = Some(crate::picker::Picker::new(
+            &catalog,
+            "gig-dark",
+            "tui.theme",
+            crate::theme::ColorMode::TrueColor,
+            None,
+        ));
+        let buf = draw(&s, 120, 36);
+        let (x, y) = find(&buf, "gig-light");
+        wheel_at(&mut s, 120, 36, x, y, true);
+        assert_eq!(s.picker.as_ref().unwrap().highlighted(), Some("gig-light"));
     }
 
     #[test]
@@ -1095,7 +1126,11 @@ mod events {
         s.focus = Focus::List;
         s.settings = Some(settings());
         assert_eq!(s.handle_key(m), Outcome::ToggleMouse);
-        s.popup = Some(Popup::message("done", vec![]));
+        s.settings = None;
+        s.filters[0].clear();
+        s.selected = Some(7);
+        s.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
+        assert!(s.dialog.is_some());
         assert_ne!(s.handle_key(m), Outcome::ToggleMouse);
     }
 

@@ -1,9 +1,10 @@
 // The bottom dock of TUI-SPEC section 2 and TUI-DESIGN section 13: the
 // activity line, then the input box (with the command menu under it) or
-// one docked panel (a dialog, a form, the shortcuts), then the status line.
+// one docked panel (a dialog, a form, the theme picker, the shortcuts),
+// then the status line.
 // Nothing here floats over the body; the body gets what the dock leaves.
 
-use crate::app::{UiState, View};
+use crate::app::UiState;
 use crate::mouse::Target;
 use crate::text;
 use crate::ui::RenderCx;
@@ -24,6 +25,9 @@ pub const INPUT_ROWS: u16 = 3;
 pub const TEXT_X: u16 = 3;
 
 pub const PLACEHOLDER: &str = "/ commands \u{b7} f filter \u{b7} ? shortcuts";
+
+// Money and Detail have no list for `f` to filter.
+pub const PLACEHOLDER_NO_LIST: &str = "/ commands \u{b7} ? shortcuts";
 
 // Command menu rows shown at once (TUI-DESIGN section 13.2); one more row
 // says how many are left out.
@@ -168,6 +172,11 @@ pub fn layout(area: Rect, state: &UiState) -> Dock {
     let middle = match (&state.dialog, &state.form, state.focus) {
         (Some(d), _, _) => crate::dialog::height(d).min(room),
         (None, Some(f), _) => crate::form::height(f, area.width).min(room),
+        (None, None, _) if state.picker.is_some() => state
+            .picker
+            .as_ref()
+            .map_or(0, crate::picker::height)
+            .min(room),
         (None, None, Focus::Panel(Panel::Shortcuts)) => crate::help::panel_height(state).min(room),
         (None, None, Focus::Input(InputMode::Command)) => {
             (INPUT_ROWS + menu_height(state)).min(room)
@@ -188,7 +197,8 @@ pub fn render(frame: &mut Frame, dock: &Dock, cx: &RenderCx) {
     // An open panel makes the whole dock modal: a click above it is Esc
     // (TUI-SPEC section 9), the status line buttons stay live.
     let panel = matches!(cx.state.focus, Focus::Panel(_));
-    if panel || cx.state.dialog.is_some() || cx.state.form.is_some() {
+    let open = cx.state.dialog.is_some() || cx.state.form.is_some() || cx.state.picker.is_some();
+    if panel || open {
         cx.state.hits.modal(dock.activity.union(dock.status));
     }
     render_activity(frame, dock.activity, cx);
@@ -196,6 +206,8 @@ pub fn render(frame: &mut Frame, dock: &Dock, cx: &RenderCx) {
         crate::dialog::render(frame, dock.middle, d, cx);
     } else if let Some(f) = &cx.state.form {
         crate::form::render(frame, dock.middle, f, cx);
+    } else if let Some(p) = &cx.state.picker {
+        crate::picker::render(frame, dock.middle, p, cx);
     } else {
         match cx.state.focus {
             Focus::Panel(Panel::Shortcuts) => crate::help::render_panel(frame, dock.middle, cx),
@@ -448,7 +460,7 @@ pub fn render_input(frame: &mut Frame, area: Rect, cx: &RenderCx) {
     let width = usize::from(row.width);
     let prompt = if focused { t.accent() } else { t.dim() };
     let filter = state.filter();
-    let filtering = state.view != View::Money && state.settings.is_none();
+    let filtering = state.has_list();
     let (typed, count) = match state.focus {
         Focus::Input(InputMode::Command) => (Some(state.command.as_str()), None),
         Focus::Input(InputMode::Filter) => (Some(filter), Some(crate::views::filter_count(state))),
@@ -472,7 +484,8 @@ pub fn render_input(frame: &mut Frame, area: Rect, cx: &RenderCx) {
         None => {
             let hint = match &state.settings {
                 Some(s) => settings_hint(s),
-                None => PLACEHOLDER.to_string(),
+                None if state.has_list() => PLACEHOLDER.to_string(),
+                None => PLACEHOLDER_NO_LIST.to_string(),
             };
             spans.push(Span::styled(text::truncate(&hint, room), t.dim()));
         }
@@ -508,9 +521,11 @@ pub fn view_name(state: &UiState) -> String {
         return "settings".into();
     }
     if state.detail_open {
-        return state
-            .selected_order()
-            .map_or_else(|| "detail".into(), |r| r.order.slug.clone());
+        return match state.subject() {
+            crate::commands::Subject::Order(r) => r.order.slug.clone(),
+            crate::commands::Subject::Draft(d) => d.slug.clone(),
+            crate::commands::Subject::None => "detail".into(),
+        };
     }
     state.view.name().into()
 }

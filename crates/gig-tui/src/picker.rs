@@ -1,21 +1,23 @@
-//! The theme picker (TUI-SPEC section 7), opened by `T` and by the theme
-//! rows of Settings: `auto` first when the key takes it, then built-ins,
-//! user files, and the files that failed to load. Moving the cursor
-//! previews the theme on the whole screen (`ui::draw` draws with
-//! `preview()`); Enter writes it to the picker's config key, Esc restores
-//! the one in use.
+//! The theme picker (TUI-SPEC section 7, TUI-DESIGN 13.5), opened by `T`
+//! and by the theme rows of Settings and docked in place of the input box:
+//! `auto` first when the key takes it, then built-ins, user files, and the
+//! files that failed to load. Moving the cursor previews the theme on the
+//! whole screen (`ui::draw` draws with `preview()`); Enter writes it to the
+//! picker's config key, Esc restores the one in use.
 
-use crate::mouse::{Hits, Pane, Target};
-use crate::popup::{self, Tone};
+use crate::dock::TEXT_X;
+use crate::mouse::{Pane, Target};
 use crate::text;
 use crate::theme::{ColorMode, Theme};
 use crate::themes::Catalog;
+use crate::ui::RenderCx;
+use crate::views::orders::clip;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use gig_core::config::THEME_AUTO;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Block, BorderType, Paragraph};
 use ratatui::Frame;
 use std::cell::Cell;
 
@@ -236,14 +238,14 @@ impl Picker {
     }
 }
 
-/// Outer width of the picker (a form, section 12.1).
-const WIDTH: u16 = 64;
-/// Cells of the tag column (`current`, `file`).
+// Rows of themes shown at once; more scroll, counted in the frame.
+pub const ROWS: usize = 12;
+// Cells of the tag column (`current`, `file`).
 const TAG_W: usize = 7;
 
-/// The five swatches: bg, text, accent, unpaid, warranty. The bg swatch is
-/// `Aa` in the theme's text on its bg: a block in the bg colour would vanish
-/// on a popup fill of the same lightness.
+/// The five swatches: bg, text, accent, unpaid, warranty, 2 cells each.
+/// The bg swatch is `Aa` in the theme's text on its bg: a block in the bg
+/// colour would vanish on a dock of the same lightness.
 fn swatches(t: &Theme) -> Vec<Span<'static>> {
     let paint = |c: Color| {
         if c == Color::Reset {
@@ -264,11 +266,77 @@ fn swatches(t: &Theme) -> Vec<Span<'static>> {
     out
 }
 
-pub fn render(frame: &mut Frame, area: Rect, p: &Picker, t: &Theme, hits: &Hits) {
-    let width = WIDTH.min(area.width.saturating_sub(4)).max(20);
-    // Content width inside the frame and padding; lines start in the
-    // padding so the marker sits in its first cell.
-    let inner_w = usize::from(width.saturating_sub(6));
+pub fn height(p: &Picker) -> u16 {
+    let rows = p.rows.len().clamp(1, ROWS);
+    u16::try_from(rows + 3).unwrap_or(u16::MAX)
+}
+
+fn footer(t: &Theme) -> Line<'static> {
+    let mut spans = Vec::new();
+    for (i, (k, word)) in [
+        ("\u{2191}\u{2193}", "preview"),
+        ("enter", "keep"),
+        ("c", "copy"),
+        ("esc", "restore"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if i > 0 {
+            spans.push(Span::styled(" \u{b7} ", t.dim()));
+        }
+        spans.push(Span::styled(k, t.key()));
+        spans.push(Span::styled(format!(" {word}"), t.dim()));
+    }
+    Line::from(spans)
+}
+
+fn more(n: usize, arrow: &str) -> Option<Line<'static>> {
+    (n > 0).then(|| Line::from(format!(" {arrow} {n} more ")).right_aligned())
+}
+
+// Docked in place of the input box (TUI-DESIGN 13.5); the screen around
+// it is drawn in the highlighted theme, so `t` is that theme.
+pub fn render(frame: &mut Frame, area: Rect, p: &Picker, cx: &RenderCx) {
+    if area.height < 3 || area.width < 12 {
+        return;
+    }
+    let t = cx.theme;
+    let hits = &cx.state.hits;
+    let boxed = Rect::new(area.x + 1, area.y, area.width - 2, area.height);
+    let inner = Rect::new(boxed.x + 1, boxed.y + 1, boxed.width - 2, boxed.height - 2);
+    let footer_row = inner.height >= 2;
+    let body_h = usize::from(inner.height) - usize::from(footer_row);
+    // Keep the cursor row in view.
+    let mut offset = p.offset.get().min(p.rows.len().saturating_sub(body_h));
+    if p.cursor < offset {
+        offset = p.cursor;
+    } else if body_h > 0 && p.cursor >= offset + body_h {
+        offset = p.cursor + 1 - body_h;
+    }
+    p.offset.set(offset);
+    let below = p.rows.len().saturating_sub(offset + body_h);
+    let frame_style = Style::new().fg(t.accent);
+    let mut block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(frame_style)
+        .title(Line::from(vec![
+            Span::styled("\u{2500}", frame_style),
+            Span::styled(" theme ", frame_style.add_modifier(Modifier::BOLD)),
+        ]));
+    if let Some(l) = more(offset, "\u{2191}") {
+        block = block.title(l.style(t.muted()));
+    }
+    if let Some(l) = more(below, "\u{2193}") {
+        block = block.title_bottom(l.style(t.muted()));
+    }
+    if !t.no_color() {
+        block = block.style(Style::new().bg(t.bg));
+    }
+    frame.render_widget(block, boxed);
+    hits.pane(inner, Pane::Picker);
+    let x = area.x + TEXT_X;
+    let width = usize::from(inner.right().saturating_sub(x + 1));
     let name_w = p
         .rows
         .iter()
@@ -276,21 +344,22 @@ pub fn render(frame: &mut Frame, area: Rect, p: &Picker, t: &Theme, hits: &Hits)
         .max()
         .unwrap_or(0)
         .clamp(8, 20)
-        .min(inner_w.saturating_sub(TAG_W + 2));
-    let sw_x = name_w + 2 + TAG_W + 2;
-    let show_swatches = inner_w >= sw_x + 14;
-
-    let mut body = Vec::new();
-    for (i, r) in p.rows.iter().enumerate() {
+        .min(width.saturating_sub(2 + TAG_W + 2));
+    let show_swatches = width >= 2 + name_w + 2 + TAG_W + 2 + 14;
+    for (k, i) in (offset..p.rows.len()).take(body_h).enumerate() {
+        let r = &p.rows[i];
+        let y = inner.y + k as u16;
         let selected = i == p.cursor;
-        let mut spans = vec![
-            if selected {
-                Span::styled(crate::views::SELECTED_MARK, t.accent())
-            } else {
-                Span::raw(" ")
-            },
-            Span::raw(" "),
-        ];
+        let band = Rect::new(inner.x, y, inner.width, 1);
+        if selected && !t.no_color() {
+            frame.buffer_mut().set_style(band, t.selected());
+        }
+        let mark = if selected {
+            Span::styled("\u{276f}", t.accent().add_modifier(Modifier::BOLD))
+        } else {
+            Span::raw(" ")
+        };
+        let mut spans = vec![mark, Span::raw(" ")];
         match &r.theme {
             Some(theme) => {
                 let style = if selected { t.title() } else { t.text() };
@@ -308,83 +377,33 @@ pub fn render(frame: &mut Frame, area: Rect, p: &Picker, t: &Theme, hits: &Hits)
                     spans.push(Span::raw("  "));
                     spans.extend(swatches(theme));
                 }
+                hits.add(band, Target::Theme(i));
             }
             None => {
-                // A broken file: `muted` ink instead of `text`, and the
-                // reason (the dim slot never carries a fact alone).
-                spans.push(Span::styled(text::fit(&r.name, name_w), t.muted()));
+                // The name dim, the reason muted: the dim slot never
+                // carries a fact alone.
+                spans.push(Span::styled(text::fit(&r.name, name_w), t.dim()));
                 spans.push(Span::raw("  "));
                 let err = format!("! {}", r.error.as_deref().unwrap_or(""));
                 spans.push(Span::styled(
-                    text::truncate(&err, inner_w.saturating_sub(name_w + 2)),
+                    text::truncate(&err, width.saturating_sub(2 + name_w + 2)),
                     t.muted(),
                 ));
             }
         }
-        body.push(Line::from(spans));
-    }
-    let footer = popup::hint_line(
-        t,
-        &[
-            ("\u{2191}\u{2193}", "preview"),
-            ("Enter", "keep"),
-            ("c", "copy"),
-            ("Esc", "restore"),
-        ],
-    );
-    let want = (body.len() as u16).saturating_add(2);
-    let inner = popup::open(frame, area, width, want, "theme", Tone::Plain, t, hits);
-    if let Some(m) = hits.map().modal {
-        hits.pane(m, Pane::Picker);
-    }
-    let body_h = usize::from(inner.height.saturating_sub(2));
-    // Keep the cursor row in view.
-    let mut offset = p.offset.get().min(body.len().saturating_sub(body_h));
-    if p.cursor < offset {
-        offset = p.cursor;
-    } else if body_h > 0 && p.cursor >= offset + body_h {
-        offset = p.cursor + 1 - body_h;
-    }
-    p.offset.set(offset);
-    let x0 = inner.x.saturating_sub(popup::PAD_X);
-    let full_w = inner.width + 2 * popup::PAD_X;
-    let cursor_y = p.cursor.checked_sub(offset).filter(|&k| k < body_h);
-    if let (Some(k), false) = (cursor_y, t.no_color()) {
-        let rect = Rect::new(x0, inner.y + k as u16, full_w, 1);
-        frame.buffer_mut().set_style(rect, t.selected());
-    }
-    frame.render_widget(
-        Paragraph::new(body.clone()).scroll((offset as u16, 0)),
-        Rect::new(x0, inner.y, inner.width + popup::PAD_X, body_h as u16),
-    );
-    // Mouse: every drawn row that holds a theme (broken files are listed,
-    // not chosen).
-    for (k, i) in (offset..p.rows.len()).take(body_h).enumerate() {
-        if p.rows[i].theme.is_some() {
-            hits.add(
-                Rect::new(x0, inner.y + k as u16, full_w, 1),
-                Target::Theme(i),
-            );
-        }
-    }
-    let mut footer = footer;
-    let hidden = body.len().saturating_sub(body_h);
-    if hidden > 0 {
-        footer.push_span(Span::styled(
-            format!("   {}/{}", (offset + body_h).min(body.len()), body.len()),
-            t.muted(),
-        ));
-    }
-    if inner.height >= 1 {
-        hits.hints(inner.x, inner.bottom() - 1, &footer, inner.right());
         frame.render_widget(
-            Paragraph::new(footer),
-            Rect {
-                y: inner.bottom() - 1,
-                height: 1,
-                ..inner
-            },
+            Paragraph::new(Line::from(clip(spans, width))),
+            Rect::new(x, y, width as u16, 1),
         );
+    }
+    if footer_row {
+        let line = footer(t);
+        let row = Rect::new(x, inner.bottom() - 1, width as u16, 1);
+        frame.render_widget(
+            Paragraph::new(Line::from(clip(line.spans.clone(), width))),
+            row,
+        );
+        hits.hints(row.x, row.y, &line, row.right());
     }
 }
 

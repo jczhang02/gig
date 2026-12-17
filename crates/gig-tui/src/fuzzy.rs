@@ -1,7 +1,8 @@
-// Subsequence matching for the command menu (TUI-SPEC section 4): every
-// query character in order, case-insensitive. The score prefers a match at
-// the start of the text, then matches at word starts and in runs, and costs
-// one point per skipped character, so `pa` ranks `paid` over `upload`.
+// Matching for the command menu (TUI-SPEC section 4), case-insensitive.
+// Names match as a subsequence: every query character in order, the score
+// preferring a match at the start, then at word starts and in runs, and
+// costing one point per skipped character, so `pa` ranks `paid` over
+// `upload`. Descriptions match only where a word starts with the query.
 
 const MATCH: i32 = 10;
 const START: i32 = 30;
@@ -74,6 +75,30 @@ pub fn score(query: &str, text: &str) -> Option<Match> {
     Some(Match { score, positions })
 }
 
+// Descriptions are sentences: a subsequence over them finds letters in
+// unrelated words (`/pa` in "Pick a theme"), so they match only where a
+// word starts with the query, read on as typed.
+pub fn word_prefix(query: &str, text: &str) -> Option<Match> {
+    let q: Vec<char> = query.chars().map(lower).collect();
+    let t: Vec<char> = text.chars().collect();
+    if q.is_empty() {
+        return Some(Match {
+            score: 0,
+            positions: Vec::new(),
+        });
+    }
+    let n = q.len();
+    let start = (0..t.len().saturating_sub(n - 1)).find(|&j| {
+        let word_start = j == 0 || !t[j - 1].is_alphanumeric();
+        word_start && t[j..j + n].iter().map(|c| lower(*c)).eq(q.iter().copied())
+    })?;
+    let run = RUN * (n as i32 - 1) + MATCH * n as i32;
+    Some(Match {
+        score: bonus(&t, start) + run - GAP * start as i32,
+        positions: (start..start + n).collect(),
+    })
+}
+
 fn lower(c: char) -> char {
     c.to_lowercase().next().unwrap_or(c)
 }
@@ -117,6 +142,21 @@ mod tests {
         // A run beats the same count of letters apart.
         assert!(s("pa", "paid").unwrap() > s("pi", "paid").unwrap());
         assert!(s("rec", "price").is_none());
+    }
+
+    #[test]
+    fn word_prefixes_start_at_a_word_and_run_on() {
+        let w = |q: &str, t: &str| word_prefix(q, t).map(|m| m.positions);
+        assert_eq!(w("pa", "Upload a checked package"), Some(vec![17, 18]));
+        assert_eq!(w("pa", "Pick a theme"), None, "scattered over words");
+        assert_eq!(w("LINK", "the latest link"), Some(vec![11, 12, 13, 14]));
+        assert_eq!(w("ink", "the latest link"), None, "inside a word");
+        assert_eq!(w("a pay", "Record a payment"), Some(vec![7, 8, 9, 10, 11]));
+        assert_eq!(w("", "x").map(|p| p.len()), Some(0));
+        // Earlier words score higher, as the menu's ties need.
+        let first = word_prefix("re", "Record a revision").unwrap().score;
+        let later = word_prefix("re", "a revision").unwrap().score;
+        assert!(first > later, "{first} {later}");
     }
 
     #[test]

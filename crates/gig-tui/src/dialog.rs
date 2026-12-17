@@ -71,6 +71,8 @@ pub enum Then {
     Call(Action),
     Form(Form),
     Upload(UploadJob),
+    // A link to the clipboard (Detail's package and artifact dialogs).
+    Copy(String),
     // Quit while an upload runs, which stops it.
     Quit,
 }
