@@ -1303,7 +1303,8 @@ impl App {
 
     /// Mouse capture on or off for the running dashboard. A terminal that
     /// refuses is reported on the message row.
-    pub fn set_mouse(&mut self, on: bool) {
+    // Whether the terminal took it; a failure is already on the result line.
+    pub fn set_mouse(&mut self, on: bool) -> bool {
         self.running.mouse = on;
         self.ui.last_click = None;
         // `M` writes nothing: the Settings row shows `this session no`.
@@ -1312,8 +1313,12 @@ impl App {
             s.update_session(&running);
         }
         self.ui.mouse_on = on;
-        if let Err(e) = terminal::set_mouse(on) {
-            self.ui.result = Some(ResultLine::refused(format!("mouse: {e}")));
+        match terminal::set_mouse(on) {
+            Ok(()) => true,
+            Err(e) => {
+                self.ui.result = Some(ResultLine::refused(format!("mouse: {e}")));
+                false
+            }
         }
     }
 
@@ -1413,7 +1418,9 @@ impl App {
                 self.running.refresh_seconds = file.tui.refresh_seconds;
                 self.set_refresh(file.tui.refresh_seconds);
             }
-            "tui.mouse" => self.set_mouse(file.tui.mouse),
+            "tui.mouse" => {
+                self.set_mouse(file.tui.mouse);
+            }
             _ => {
                 // `general.*`: the services read ctx.config, so new orders
                 // pick the value up at once.
@@ -1685,13 +1692,7 @@ impl App {
             Outcome::WriteSetting { key, raw } => self.write_setting(key, &raw),
             Outcome::ToggleMouse => {
                 let on = !self.running.mouse;
-                self.set_mouse(on);
-                let refused = self
-                    .ui
-                    .result
-                    .as_ref()
-                    .is_some_and(|r| r.kind == crate::dock::ResultKind::Refused);
-                if !refused {
+                if self.set_mouse(on) {
                     self.ui.result = Some(ResultLine::done(if on {
                         "mouse on"
                     } else {

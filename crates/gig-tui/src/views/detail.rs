@@ -578,7 +578,11 @@ fn order_rows(cx: &RenderCx, r: &OrderRow, width: usize) -> Vec<Row> {
 
     b.heading("Next", None);
     let closed = r.group == Group::Closed;
-    let next = if closed { "none" } else { r.next_action.as_str() };
+    let next = if closed {
+        "none"
+    } else {
+        r.next_action.as_str()
+    };
     let mut value = vec![Span::styled(
         orders::next_with_payout(next, r.order.awaiting_payout()),
         t.text(),

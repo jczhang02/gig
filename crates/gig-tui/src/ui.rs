@@ -2736,36 +2736,92 @@ mod tests {
         states
     }
 
-    #[test]
-    fn every_view_every_theme_every_size() {
+    // Every built-in theme, plus the degraded colour modes, at the sizes
+    // of TUI-SPEC 10 and between, with and without icons. One test per
+    // theme, so the test threads share the work.
+    fn every_view_every_size(theme: &Theme) {
         let states = every_state();
-        let mut themes: Vec<Theme> = Theme::BUILTIN.to_vec();
-        themes.push(Theme::DARK.for_mode(crate::theme::ColorMode::NoColor));
-        themes.push(Theme::DARK.for_mode(crate::theme::ColorMode::Indexed));
-        for theme in &themes {
-            for (w, h) in [
-                (80, 24),
-                (120, 36),
-                (200, 50),
-                (60, 16),
-                (110, 30),
-                (160, 40),
-            ] {
-                for icons in [true, false] {
-                    for st in &states {
-                        let buf = render_with(w, h, st, icons, theme.clone());
-                        assert_eq!(buf.area, Rect::new(0, 0, w, h));
-                        // Every row fits the frame exactly.
-                        for y in 0..h {
-                            assert!(crate::text::width(&row(&buf, y)) <= usize::from(w));
-                        }
-                        // The key texts: the header and the status line.
-                        assert!(row(&buf, 0).contains("gig"), "{w}x{h}");
-                        assert!(row(&buf, h - 1).contains("\u{25b8}\u{25b8}"), "{w}x{h}");
+        for (w, h) in [
+            (80, 24),
+            (120, 36),
+            (200, 50),
+            (60, 16),
+            (110, 30),
+            (160, 40),
+        ] {
+            for icons in [true, false] {
+                for st in &states {
+                    let buf = render_with(w, h, st, icons, theme.clone());
+                    assert_eq!(buf.area, Rect::new(0, 0, w, h));
+                    // Every row fits the frame exactly.
+                    for y in 0..h {
+                        assert!(crate::text::width(&row(&buf, y)) <= usize::from(w));
                     }
+                    // The key texts: the header and the status line.
+                    assert!(row(&buf, 0).contains("gig"), "{w}x{h}");
+                    assert!(row(&buf, h - 1).contains("\u{25b8}\u{25b8}"), "{w}x{h}");
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_builtin_theme_has_its_own_render_test() {
+        assert_eq!(
+            Theme::BUILTIN.len(),
+            8,
+            "add a test below for the new theme"
+        );
+    }
+
+    #[test]
+    fn every_view_every_size_theme_0() {
+        every_view_every_size(&Theme::BUILTIN[0]);
+    }
+
+    #[test]
+    fn every_view_every_size_theme_1() {
+        every_view_every_size(&Theme::BUILTIN[1]);
+    }
+
+    #[test]
+    fn every_view_every_size_theme_2() {
+        every_view_every_size(&Theme::BUILTIN[2]);
+    }
+
+    #[test]
+    fn every_view_every_size_theme_3() {
+        every_view_every_size(&Theme::BUILTIN[3]);
+    }
+
+    #[test]
+    fn every_view_every_size_theme_4() {
+        every_view_every_size(&Theme::BUILTIN[4]);
+    }
+
+    #[test]
+    fn every_view_every_size_theme_5() {
+        every_view_every_size(&Theme::BUILTIN[5]);
+    }
+
+    #[test]
+    fn every_view_every_size_theme_6() {
+        every_view_every_size(&Theme::BUILTIN[6]);
+    }
+
+    #[test]
+    fn every_view_every_size_theme_7() {
+        every_view_every_size(&Theme::BUILTIN[7]);
+    }
+
+    #[test]
+    fn every_view_every_size_without_colour() {
+        every_view_every_size(&Theme::DARK.for_mode(crate::theme::ColorMode::NoColor));
+    }
+
+    #[test]
+    fn every_view_every_size_in_256_colours() {
+        every_view_every_size(&Theme::DARK.for_mode(crate::theme::ColorMode::Indexed));
     }
 
     // TUI-DESIGN section 15: every glyph the renderer draws is in the

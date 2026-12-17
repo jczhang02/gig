@@ -237,35 +237,39 @@ pub fn state_after(status: OrderStatus, kind: PackageKind) -> OrderStatus {
 }
 
 /// `1.2 MB` style sizes for dialogs.
-pub fn human_size(bytes: u64) -> String {
+// The binary unit `bytes` reads in: its divisor and name; `None` under
+// 1 KB, which is printed in whole bytes.
+fn size_unit(bytes: u64) -> Option<(f64, &'static str)> {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
     if bytes < 1024 {
-        return format!("{bytes} B");
+        return None;
     }
-    let mut v = bytes as f64 / 1024.0;
+    let mut scale = 1024.0;
     let mut unit = 0;
-    while v >= 1024.0 && unit < UNITS.len() - 1 {
-        v /= 1024.0;
+    while bytes as f64 / scale >= 1024.0 && unit < UNITS.len() - 1 {
+        scale *= 1024.0;
         unit += 1;
     }
-    format!("{v:.1} {}", UNITS[unit])
+    Some((scale, UNITS[unit]))
+}
+
+pub fn human_size(bytes: u64) -> String {
+    match size_unit(bytes) {
+        None => format!("{bytes} B"),
+        Some((scale, unit)) => format!("{:.1} {unit}", bytes as f64 / scale),
+    }
 }
 
 // Both numbers in the total's unit, so they read as a fraction:
 // `34.2 / 80.0 MB`.
 pub fn bytes_of(sent: u64, total: u64) -> String {
-    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
-    if total < 1024 {
-        return format!("{} / {total} B", sent.min(total));
+    match size_unit(total) {
+        None => format!("{} / {total} B", sent.min(total)),
+        Some((scale, unit)) => {
+            let (s, t) = (sent.min(total) as f64 / scale, total as f64 / scale);
+            format!("{s:.1} / {t:.1} {unit}")
+        }
     }
-    let mut scale = 1024.0;
-    let mut unit = 0;
-    while total as f64 / scale >= 1024.0 && unit < UNITS.len() - 1 {
-        scale *= 1024.0;
-        unit += 1;
-    }
-    let (s, t) = (sent.min(total) as f64 / scale, total as f64 / scale);
-    format!("{s:.1} / {t:.1} {}", UNITS[unit])
 }
 
 pub fn elapsed(d: Duration) -> String {

@@ -75,14 +75,23 @@ impl Harness {
         h
     }
 
+    // As App::refresh: a row that left the list moves the selection to
+    // its neighbour and closes its Detail.
     fn refresh(&mut self) {
-        self.ui.data = Snapshot::load(&self.ctx).unwrap();
+        self.ui.replace_data(Snapshot::load(&self.ctx).unwrap());
     }
 
     /// One key through the app's routing; calls run as `App::apply` runs
     /// them (perform, then refresh).
     fn key(&mut self, code: KeyCode) {
-        let key = KeyEvent::new(code, KeyModifiers::NONE);
+        self.route(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn ctrl(&mut self, c: char) {
+        self.route(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    }
+
+    fn route(&mut self, key: KeyEvent) {
         match self.ui.handle_key(key) {
             Outcome::Act(Effect::Call(action)) => {
                 actions::perform(&self.ctx, &mut self.ui, &action);
@@ -91,19 +100,6 @@ impl Harness {
             Outcome::Act(Effect::None) => {}
             Outcome::Act(e) => self.effects.push(e),
             Outcome::Refresh => self.refresh(),
-            _ => {}
-        }
-    }
-
-    fn ctrl(&mut self, c: char) {
-        let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
-        match self.ui.handle_key(key) {
-            Outcome::Act(Effect::Call(action)) => {
-                actions::perform(&self.ctx, &mut self.ui, &action);
-                self.refresh();
-            }
-            Outcome::Act(Effect::None) => {}
-            Outcome::Act(e) => self.effects.push(e),
             _ => {}
         }
     }

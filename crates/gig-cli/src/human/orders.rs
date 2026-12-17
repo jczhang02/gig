@@ -413,7 +413,10 @@ mod tests {
         o["next_action"] = json!("none");
         o["awaiting_payout"] = json!(true);
         let out = plain(orders(&json!({ "orders": [o] }), &Look::plain(150)));
-        assert!(out.lines().nth(1).unwrap().ends_with("awaiting payout"), "{out}");
+        assert!(
+            out.lines().nth(1).unwrap().ends_with("awaiting payout"),
+            "{out}"
+        );
     }
 
     #[test]

@@ -556,24 +556,27 @@ fn status_view(state: &UiState) -> (&'static str, &'static str) {
     (state.view.name(), "tab to switch")
 }
 
+// The unit an age is told in, by its seconds: what `ago` prints and when
+// `next_status_change` wakes come from this one table.
+fn age_unit(secs: u64) -> (u64, &'static str) {
+    match secs {
+        0..60 => (1, "s"),
+        60..3600 => (60, "m"),
+        _ => (3600, "h"),
+    }
+}
+
 pub fn ago(age: Duration) -> String {
     let s = age.as_secs();
-    match s {
-        0..60 => format!("{s}s ago"),
-        60..3600 => format!("{}m ago", s / 60),
-        _ => format!("{}h ago", s / 3600),
-    }
+    let (unit, suffix) = age_unit(s);
+    format!("{}{suffix} ago", s / unit)
 }
 
 // The instant the `refreshed ... ago` text changes next, so the loop can
 // wake for it and no sooner.
 pub fn next_status_change(refreshed: Instant, now: Instant) -> Instant {
     let age = now.saturating_duration_since(refreshed).as_secs();
-    let unit = match age {
-        0..60 => 1,
-        60..3600 => 60,
-        _ => 3600,
-    };
+    let (unit, _) = age_unit(age);
     let next = (age / unit + 1) * unit;
     refreshed
         .checked_add(Duration::from_secs(next))
