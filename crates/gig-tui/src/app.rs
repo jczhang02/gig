@@ -124,6 +124,9 @@ pub struct UiState {
     // until answered, so the two never show at once.
     pub form: Option<Form>,
     pub menu_row: usize,
+    // Rows of the shortcuts panel scrolled off by the wheel when the dock
+    // is too short for it; any key closes the panel, so keys never scroll.
+    pub shortcuts_offset: usize,
     /// Selected order id in the Orders and History lists. An id rather than a
     /// row index so the selection survives re-sorting on refresh; `None` or a
     /// vanished id means the first row.
@@ -177,6 +180,7 @@ impl Default for UiState {
             dialog: None,
             form: None,
             menu_row: 0,
+            shortcuts_offset: 0,
             selected: None,
             selected_draft: None,
             kept: [None; 3],
@@ -1174,6 +1178,10 @@ impl UiState {
             Some(Pane::Menu) => {
                 let last = self.menu_items().len().saturating_sub(1);
                 self.menu_row = self.menu_row.saturating_add_signed(delta).min(last);
+            }
+            // The panel clamps the offset to what is hidden as it draws.
+            Some(Pane::Shortcuts) => {
+                self.shortcuts_offset = self.shortcuts_offset.saturating_add_signed(delta);
             }
             None => {}
         }

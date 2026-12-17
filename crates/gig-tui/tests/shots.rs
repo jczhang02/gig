@@ -208,6 +208,24 @@ const ORDERS: &[Spec] = &[
             ("archived_at", "2026-06-25T09:00:00Z"),
         ],
     },
+    // Confirmed and archived, the platform payout not in yet: Money's
+    // awaiting-payout line.
+    Spec {
+        slug: "survey-chart-batch",
+        title: "Survey results chart batch",
+        kind: ProjectType::DataProcessing,
+        price: 250_000,
+        platform: "xianyu",
+        status: OrderStatus::Archived,
+        dates: &[
+            ("created_at", "2026-10-20T09:00:00Z"),
+            ("started_at", "2026-10-21T09:00:00Z"),
+            ("delivered_at", "2026-11-05T09:00:00Z"),
+            ("paid_at", "2026-11-08"),
+            ("warranty_until", "2026-11-23"),
+            ("archived_at", "2026-12-10T09:00:00Z"),
+        ],
+    },
     Spec {
         slug: "stock-crawler",
         title: "股票数据爬虫",

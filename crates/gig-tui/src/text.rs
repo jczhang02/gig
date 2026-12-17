@@ -231,6 +231,20 @@ pub fn strip_scheme(link: &str) -> &str {
         .unwrap_or(link)
 }
 
+/// Totals per currency, by currency code: a group may mix them, and a sum
+/// across currencies is no amount at all. The order does not follow the
+/// rows, so a re-sort never swaps them. The dashboard's headings and
+/// `gig ls` both use it.
+pub fn totals_by_currency<'a>(
+    prices: impl IntoIterator<Item = (&'a str, i64)>,
+) -> Vec<(String, i64)> {
+    let mut out = std::collections::BTreeMap::<String, i64>::new();
+    for (currency, minor) in prices {
+        *out.entry(currency.to_string()).or_default() += minor;
+    }
+    out.into_iter().collect()
+}
+
 /// Control characters shown as spaces.
 pub fn flatten(s: &str) -> String {
     s.chars()

@@ -371,18 +371,16 @@ fn heading(cx: &RenderCx, g: Group, entries: &[Entry]) -> Line<'static> {
     let members: Vec<&Entry> = entries.iter().filter(|e| e.group() == g).collect();
     let mut summary = members.len().to_string();
     if g != Group::Drafts {
-        let total: i64 = members
-            .iter()
-            .filter_map(|e| match e {
-                Entry::Order(r) => r.order.price_minor,
-                Entry::Draft(_) => None,
-            })
-            .sum();
-        summary.push_str(&format!(
-            " {DOT} {} {}",
-            text::money(total),
-            cx.state.data.currency()
-        ));
+        let mut totals = text::totals_by_currency(members.iter().filter_map(|e| match e {
+            Entry::Order(r) => Some((r.order.currency.as_str(), r.order.price_minor?)),
+            Entry::Draft(_) => None,
+        }));
+        if totals.is_empty() {
+            totals.push((cx.state.data.currency().to_string(), 0));
+        }
+        for (currency, total) in totals {
+            summary.push_str(&format!(" {DOT} {} {currency}", text::money(total)));
+        }
     }
     Line::from(vec![
         Span::styled("\u{25cf}", Style::new().fg(group_hue(t, g))),

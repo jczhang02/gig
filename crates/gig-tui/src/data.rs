@@ -602,6 +602,17 @@ pub(crate) mod tests {
         }
     }
 
+    pub(crate) fn snapshot_of(orders: &[Order], today: &str) -> Snapshot {
+        Snapshot {
+            today: today.into(),
+            zone: Zone::utc(),
+            money: Money::compute(orders, today, &Zone::utc()),
+            orders: orders.iter().cloned().map(|o| row(o, today)).collect(),
+            currency: "CNY".into(),
+            ..Snapshot::default()
+        }
+    }
+
     /// The sort-test snapshot, for view and key tests elsewhere in the crate.
     pub(crate) fn sample_snapshot(today: &str) -> Snapshot {
         snapshot(today)

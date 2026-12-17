@@ -94,17 +94,10 @@ fn summary(g: Group, rows: &[&Value]) -> String {
     if g == Group::Closed {
         return rows.len().to_string();
     }
-    let mut totals: Vec<(String, i64)> = Vec::new();
-    for o in rows {
-        let Some(p) = o.get("price_minor").and_then(Value::as_i64) else {
-            continue;
-        };
-        let currency = str_of(o, "currency").unwrap_or("CNY").to_string();
-        match totals.iter_mut().find(|(c, _)| *c == currency) {
-            Some((_, sum)) => *sum += p,
-            None => totals.push((currency, p)),
-        }
-    }
+    let totals = text::totals_by_currency(rows.iter().filter_map(|o| {
+        let p = o.get("price_minor").and_then(Value::as_i64)?;
+        Some((str_of(o, "currency").unwrap_or("CNY"), p))
+    }));
     let mut parts = vec![rows.len().to_string()];
     parts.extend(totals.iter().map(|(c, sum)| format!("{} {c}", money(*sum))));
     parts.join(&format!(" {DOT} "))

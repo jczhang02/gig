@@ -331,6 +331,25 @@ mod tests {
         term.backend().buffer().clone()
     }
 
+    // The dashboard and `gig ls` total the same group the same way.
+    #[test]
+    fn a_group_heading_totals_each_currency_apart() {
+        use crate::data::tests::order;
+        use gig_core::models::OrderStatus;
+        let mut s = UiState::default();
+        let mut usd = order(3, OrderStatus::Delivered, 5_000);
+        usd.currency = "USD".into();
+        let rows = [
+            order(1, OrderStatus::Delivered, 100_000),
+            order(2, OrderStatus::Delivered, 100_000),
+            usd,
+        ];
+        s.data = crate::data::tests::snapshot_of(&rows, "2026-09-29");
+        let text = all(&render(120, 36, &s, false));
+        let (_, l) = line_of(&text, "Owed  3").expect("the Owed heading");
+        assert!(l.contains("3 \u{b7} 2,000 CNY \u{b7} 50 USD"), "{l}");
+    }
+
     #[test]
     fn a_filter_over_no_orders_says_there_are_none() {
         for view in [View::Orders, View::History] {
@@ -801,12 +820,19 @@ mod tests {
     #[test]
     fn shortcuts_panel_replaces_the_input_box() {
         for (w, h) in [(60, 16), (80, 24), (120, 36), (200, 50)] {
-            let state = UiState {
+            let mut state = UiState {
                 focus: Focus::Panel(Panel::Shortcuts),
                 ..UiState::default()
             };
             let buf = render(w, h, &state, true);
-            let text = all(&buf);
+            let mut text = all(&buf);
+            // A dock too short for the panel counts the rest; the wheel
+            // brings it in.
+            if text.contains("more") {
+                state.shortcuts_offset = 99;
+                text.push_str(&all(&render(w, h, &state, true)));
+                state.shortcuts_offset = 0;
+            }
             for s in [
                 "global",
                 "order",
@@ -819,7 +845,9 @@ mod tests {
                 assert!(text.contains(s), "{w}x{h}: {s}\n{text}");
             }
             let s = shell(buf.area, &state);
-            assert_eq!(s.dock.middle.height, crate::help::panel_height(&state));
+            let room = h - 2 - 1 - 1 - 1;
+            let want = crate::help::panel_height(&state, w, room);
+            assert_eq!(s.dock.middle.height, want.min(room), "{w}x{h}");
             assert!(!text.contains("/ commands \u{b7} f filter"), "no input box");
             assert!(!text.contains('\u{256d}'), "the panel has no frame");
             // Keys bold `key`, descriptions `muted`, headings bold.
@@ -919,6 +947,35 @@ mod tests {
         }
     }
 
+    // TUI-DESIGN 9: for a tall dialog at 60x16 the selected row stays and
+    // the rest gives way.
+    #[test]
+    fn the_selected_row_stays_on_screen_under_a_tall_dock() {
+        use crate::dialog::{Dialog, Fact, Then, Tone};
+        let tall = (0..12)
+            .fold(Dialog::new("Archive", "Archive it?"), |d, i| {
+                d.fact(Fact::labelled(
+                    "blocked",
+                    format!("reason {i}"),
+                    Tone::Warning,
+                ))
+            })
+            .choice("OK", Then::Nothing);
+        let mut with_dialog = sample();
+        with_dialog.dialog = Some(tall);
+        for (what, state) in [("menu", menu_state("/")), ("dialog", with_dialog)] {
+            let slug = state.selected_order().unwrap().order.slug.clone();
+            let buf = render(60, 16, &state, false);
+            let body = shell(buf.area, &state).body;
+            assert!(body.height >= 1, "{what}: no body row");
+            let shown: Vec<String> = (body.y..body.bottom()).map(|y| row(&buf, y)).collect();
+            assert!(
+                shown.iter().any(|r| r.contains(&slug)),
+                "{what}: {slug} not in {shown:?}"
+            );
+        }
+    }
+
     #[test]
     fn the_menu_lists_eight_commands_under_the_input_box() {
         let state = menu_state("/");
@@ -990,7 +1047,11 @@ mod tests {
         let state = menu_state("/ud");
         let buf = render(80, 24, &state, false);
         let y = shell(buf.area, &state).dock.middle.y + 3;
-        assert!(row(&buf, y).starts_with(" \u{276f} /upload "), "{}", row(&buf, y));
+        assert!(
+            row(&buf, y).starts_with(" \u{276f} /upload "),
+            "{}",
+            row(&buf, y)
+        );
         let t = Theme::DARK;
         // `u` and `d` of the highlighted /upload are bold; so is the
         // rest, being highlighted. A row below shows the difference.
@@ -1095,8 +1156,8 @@ mod tests {
             let text = all(&buf);
             assert!(text.contains("1. OK"), "{w}x{h}: {text}");
             assert!(text.contains("Have the agent archive"), "{w}x{h}");
-            let room = h - 4;
-            if crate::dialog::height(&d) > room {
+            let room = h - 5;
+            if crate::dialog::height(&d, w) > room {
                 assert!(text.contains("more"), "{w}x{h}: the cut facts are counted");
                 assert!(text.contains("file 0"), "{w}x{h}: the first facts stay");
             } else {
@@ -3082,13 +3143,14 @@ mod tests {
             assert!(broken > user && l.contains("! missing key \"bar\""), "{l}");
             let (y, l) = line_of(&text, "gig-dark ").unwrap();
             assert!(l.contains("current"), "{l}");
-            // Five swatches: bg (`Aa` in the theme's text on its bg, so
-            // it shows on any popup fill), text, accent, unpaid, warranty.
+            // Five swatches: bg and text (`Aa` in the theme's text on its
+            // bg, so both show on any dock fill), accent, unpaid,
+            // warranty, active.
             let x = l.find("Aa ").map(|b| l[..b].chars().count()).unwrap() as u16;
             let t = Theme::DARK;
             let aa = &buf[(x, y as u16)];
             assert_eq!((aa.fg, aa.bg), (t.text, t.bg), "bg swatch");
-            for (k, c) in [t.bg, t.text, t.accent, t.unpaid, t.warranty]
+            for (k, c) in [t.bg, t.accent, t.unpaid, t.warranty, t.active]
                 .iter()
                 .enumerate()
                 .skip(1)

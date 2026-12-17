@@ -522,7 +522,7 @@ pub fn detail_package_dialog(
         .fact(Fact::new(p.package_id.clone(), Tone::Text))
         .fact(Fact::new(facts.join(" \u{b7} "), Tone::Muted));
     match (link, &p.remote_url) {
-        (Some(l), _) => d = d.fact(Fact::new(l, Tone::Text)),
+        (Some(l), _) => d = d.fact(Fact::new(l, Tone::Link)),
         (None, Some(path)) if folder_package(p) => d = d.fact(Fact::new(path.clone(), Tone::Muted)),
         _ => {}
     }
@@ -592,7 +592,7 @@ pub fn detail_artifact_dialog(r: &OrderRow, a: &gig_core::models::Artifact, zone
         d = d.fact(Fact::new(facts.join(" \u{b7} "), Tone::Muted));
     }
     match (link, &a.remote_url) {
-        (Some(l), _) => d = d.fact(Fact::new(l, Tone::Text)),
+        (Some(l), _) => d = d.fact(Fact::new(l, Tone::Link)),
         (None, Some(path)) => d = d.fact(Fact::new(path.clone(), Tone::Muted)),
         _ => {}
     }

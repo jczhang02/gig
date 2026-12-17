@@ -167,17 +167,21 @@ pub fn next_spinner_frame(since: Instant, now: Instant) -> Instant {
 
 pub fn layout(area: Rect, state: &UiState) -> Dock {
     let activity = activity_rows(state);
-    // The header row and the blank row under it are never given up.
-    let room = area.height.saturating_sub(2 + activity + 1);
+    // The header row and the blank row under it are never given up, nor is
+    // one body row: the selected order a dialog or the menu is about stays
+    // on screen, and the dock gives way (TUI-DESIGN 9).
+    let room = area.height.saturating_sub(2 + activity + 1 + 1);
     let middle = match (&state.dialog, &state.form, state.focus) {
-        (Some(d), _, _) => crate::dialog::height(d).min(room),
+        (Some(d), _, _) => crate::dialog::height(d, area.width).min(room),
         (None, Some(f), _) => crate::form::height(f, area.width).min(room),
         (None, None, _) if state.picker.is_some() => state
             .picker
             .as_ref()
             .map_or(0, crate::picker::height)
             .min(room),
-        (None, None, Focus::Panel(Panel::Shortcuts)) => crate::help::panel_height(state).min(room),
+        (None, None, Focus::Panel(Panel::Shortcuts)) => {
+            crate::help::panel_height(state, area.width, room).min(room)
+        }
         (None, None, Focus::Input(InputMode::Command)) => {
             (INPUT_ROWS + menu_height(state)).min(room)
         }

@@ -243,9 +243,10 @@ pub const ROWS: usize = 12;
 // Cells of the tag column (`current`, `file`).
 const TAG_W: usize = 7;
 
-/// The five swatches: bg, text, accent, unpaid, warranty, 2 cells each.
-/// The bg swatch is `Aa` in the theme's text on its bg: a block in the bg
-/// colour would vanish on a dock of the same lightness.
+/// The five swatches, 2 cells each: `Aa` in the theme's text on its bg,
+/// then accent, unpaid, warranty, active. A block in the bg or the text
+/// colour would vanish on a dock of the same lightness, so both are
+/// shown by the `Aa` alone.
 fn swatches(t: &Theme) -> Vec<Span<'static>> {
     let paint = |c: Color| {
         if c == Color::Reset {
@@ -259,7 +260,7 @@ fn swatches(t: &Theme) -> Vec<Span<'static>> {
         bg = bg.bg(t.bg);
     }
     let mut out = vec![Span::styled("Aa", bg)];
-    for c in [t.text, t.accent, t.unpaid, t.warranty] {
+    for c in [t.accent, t.unpaid, t.warranty, t.active] {
         out.push(Span::raw(" "));
         out.push(Span::styled("\u{2588}\u{2588}", paint(c)));
     }

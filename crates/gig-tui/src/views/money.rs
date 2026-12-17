@@ -424,6 +424,39 @@ fn month_orders(frame: &mut Frame, area: Rect, cx: &RenderCx, m: &Month) {
     frame.render_widget(Paragraph::new(lines), area);
 }
 
+// `Confirmed, awaiting platform payout  2  2,500 CNY  take-home 1,500`:
+// heading bold, count `muted`, amounts `text`. A narrow row drops the
+// take-home whole, then the total, as a tile's note does; only a lone
+// part is cut, with `…`, so no figure is ever shown cut short.
+pub(crate) fn awaiting_line(cx: &RenderCx, width: usize) -> Line<'static> {
+    let t = cx.theme;
+    let m = &cx.state.data.money;
+    let currency = cx.state.data.currency();
+    let heading = "Confirmed, awaiting platform payout";
+    let count = m.awaiting_orders.to_string();
+    let total = format!("{} {currency}", text::money(m.awaiting.gross));
+    let take_home = format!("take-home {}", text::money(m.awaiting.take_home));
+    let parts = [(count, t.muted()), (total, t.text()), (take_home, t.text())];
+    let mut keep = parts.len();
+    while keep > 0 {
+        let w = text::width(heading)
+            + parts[..keep]
+                .iter()
+                .map(|(p, _)| 2 + text::width(p))
+                .sum::<usize>();
+        if w <= width {
+            break;
+        }
+        keep -= 1;
+    }
+    let mut spans = vec![Span::styled(text::truncate(heading, width), t.title())];
+    for (p, style) in &parts[..keep] {
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(p.clone(), *style));
+    }
+    Line::from(spans)
+}
+
 /// The outstanding table: delivered, unpaid orders, longest waiting
 /// first; confirmed orders awaiting the platform payout get a line of their
 /// own under it, apart from received money.
@@ -431,18 +464,7 @@ fn outstanding(frame: &mut Frame, area: Rect, cx: &RenderCx) {
     let t = cx.theme;
     let m = &cx.state.data.money;
     let area = if m.awaiting_orders > 0 && area.height >= 5 {
-        let line = Line::from(vec![
-            Span::styled("Confirmed, awaiting platform payout", t.title()),
-            Span::styled(
-                format!(
-                    "  {}  {}  take-home {}",
-                    m.awaiting_orders,
-                    text::money(m.awaiting.gross),
-                    text::money(m.awaiting.take_home)
-                ),
-                t.text().fg(t.warranty),
-            ),
-        ]);
+        let line = awaiting_line(cx, usize::from(area.width));
         let foot = Rect::new(area.x, area.bottom() - 1, area.width, 1);
         frame.render_widget(Paragraph::new(line), foot);
         Rect {
@@ -590,5 +612,46 @@ mod tests {
         assert_eq!(plot_height(36), 10);
         assert_eq!(plot_height(24), 6);
         assert_eq!(plot_height(20), 4);
+    }
+
+    // No figure is shown cut short: the take-home goes whole, then the
+    // total; the count and the amount read `muted` and `text`.
+    #[test]
+    fn the_awaiting_payout_line_drops_whole_figures() {
+        use crate::data::tests::{order, snapshot_of};
+        use gig_core::models::OrderStatus;
+        let mut o = order(1, OrderStatus::Archived, 250_000);
+        o.paid_at = Some("2026-09-01".into());
+        o.received_at = None;
+        let mut state = crate::app::UiState::default();
+        state.data = snapshot_of(&[o], "2026-09-29");
+        let theme = crate::theme::Theme::DARK;
+        let icons = crate::icons::Icons::new(false);
+        let cx = RenderCx {
+            state: &state,
+            theme: &theme,
+            icons: &icons,
+            now: std::time::Instant::now(),
+        };
+        let text = |w: usize| -> String {
+            awaiting_line(&cx, w)
+                .spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect()
+        };
+        assert_eq!(
+            text(118),
+            "Confirmed, awaiting platform payout  1  2,500 CNY  take-home 1,500"
+        );
+        assert_eq!(
+            text(58),
+            "Confirmed, awaiting platform payout  1  2,500 CNY"
+        );
+        assert_eq!(text(45), "Confirmed, awaiting platform payout  1");
+        assert!(text(30).ends_with('\u{2026}'));
+        let line = awaiting_line(&cx, 118);
+        assert_eq!(line.spans[2].style.fg, Some(theme.muted));
+        assert_eq!(line.spans[4].style.fg, Some(theme.text));
     }
 }

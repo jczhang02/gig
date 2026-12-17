@@ -69,6 +69,8 @@ pub enum Pane {
     Picker,
     /// The `/` menu (moves its highlight; the window follows).
     Menu,
+    /// The shortcuts panel when the dock is too short for it (scrolls).
+    Shortcuts,
 }
 
 /// Regions recorded by one frame.
