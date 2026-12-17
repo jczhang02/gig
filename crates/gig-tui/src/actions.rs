@@ -17,7 +17,7 @@ use crate::upload::{self, UploadJob, UploadKind};
 use crate::views::status_word;
 use gig_core::clock::{self, Zone};
 use gig_core::config::Delivery;
-use gig_core::delivery::{DryRunUploader, UploaderName};
+use gig_core::delivery::{is_folder_uploader, DryRunUploader, UploaderName};
 use gig_core::models::{Channel, Draft, OrderStatus, PackageKind, ProjectType};
 use gig_core::money::{format_minor, parse_amount};
 use gig_core::repo::orders as repo_orders;
@@ -365,10 +365,10 @@ impl Sending {
 }
 
 fn uploader_choice(name: &str) -> String {
-    match UploaderName::parse(name) {
-        Ok(UploaderName::Folder(_)) => format!("Copy into {name}"),
-        _ => format!("Upload with {name}"),
+    if is_folder_uploader(name) {
+        return format!("Copy into {name}");
     }
+    format!("Upload with {name}")
 }
 
 pub fn upload_dialog(s: &Sending, uploaders: &[String]) -> Dialog {
@@ -1327,16 +1327,12 @@ pub fn latest_link(row: &OrderRow) -> Option<String> {
 // A package sent by a Folder Copy: its channel says so, and its uploader
 // names the folder.
 pub fn folder_package(p: &gig_core::models::Package) -> bool {
-    p.channel == Some(Channel::Folder) || is_folder_uploader(p.uploader.as_deref())
+    p.channel == Some(Channel::Folder) || p.uploader.as_deref().is_some_and(is_folder_uploader)
 }
 
 // An artifact has no channel; only its uploader tells a Folder Copy.
 pub fn folder_artifact(a: &gig_core::models::Artifact) -> bool {
-    is_folder_uploader(a.uploader.as_deref())
-}
-
-fn is_folder_uploader(name: Option<&str>) -> bool {
-    name.is_some_and(|n| matches!(UploaderName::parse(n), Ok(UploaderName::Folder(_))))
+    a.uploader.as_deref().is_some_and(is_folder_uploader)
 }
 
 // The link a package or artifact gives the client: the Short Link, else
