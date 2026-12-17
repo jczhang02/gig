@@ -1,14 +1,15 @@
-//! Mouse support (TUI-SPEC 8.2): a hit-test layer filled by every frame.
+//! Mouse support (TUI-SPEC section 9): a hit-test layer filled by every
+//! frame.
 //!
 //! While drawing, each view records what can be clicked (`Target`) and
 //! which pane the wheel scrolls (`Pane`) with the screen rectangle it took.
 //! Recording never changes what is drawn. A mouse event is then resolved
-//! against the last frame: the region recorded last wins, so a popup drawn
-//! over a list takes the click. Popups, the help and the theme picker open
-//! a modal layer (`Hits::modal`): only what is recorded after it counts,
-//! and a click outside its rectangle closes it as Esc would.
+//! against the last frame: the region recorded last wins, so a link drawn
+//! on a row takes the click from the row. A panel docked in place of the
+//! input box (dialog, form, shortcuts, theme picker) opens a modal layer
+//! (`Hits::modal`) over the dock: only what is recorded after it counts,
+//! and a click above the dock closes the panel as Esc would.
 
-use crate::app::View;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
@@ -18,27 +19,29 @@ use std::time::{Duration, Instant};
 /// Two clicks on the same target within this time are a double-click.
 pub const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
-/// Rows moved or scrolled per wheel notch in a detail or popup body.
+/// Rows scrolled per wheel notch in Detail.
 pub const WHEEL_ROWS: u16 = 3;
 
 /// Something a click acts on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
-    /// A banner tab.
-    Tab(View),
-    /// A key hint (footer, popup buttons): the click presses the key, so it
-    /// goes through the same confirmations.
+    /// A key hint (status line, a row's `Next` line, a form footer): the
+    /// click presses the key, so it goes through the same confirmations.
     Key(KeyEvent),
-    /// A row of the Orders or History list.
+    // The unfocused input box: a click focuses it.
+    Input,
+    /// A row of an order: Orders (its expansion included), History, a
+    /// Money row, a Recent item.
     Order(i64),
-    /// A row of the Drafts list.
+    /// A quote-draft row of the Orders list.
     Draft(i64),
-    /// A row of the Money outstanding table.
-    Owed(i64),
+    // The Received tiles open Money.
+    View(crate::app::View),
     /// A month slot of the Money chart, by its index (0 is the oldest).
     Month(usize),
-    /// A row of the month drill-down under the chart.
-    Paid(i64),
+    // A package, artifact or link of Detail, by its index there: the
+    // click focuses it.
+    DetailItem(usize),
     /// A short link; the full URL is copied.
     Link(String),
     /// A Settings row, by schema index.
@@ -47,8 +50,10 @@ pub enum Target {
     Theme(usize),
     /// A form field, by index.
     Field(usize),
-    /// An item of a pick list.
-    Item(usize),
+    // A dialog option: the click chooses and confirms it, as its digit.
+    Choice(usize),
+    // A command menu row: the click runs it, as Enter on it.
+    Command(&'static str),
 }
 
 /// What the wheel scrolls under the pointer.
@@ -56,16 +61,16 @@ pub enum Target {
 pub enum Pane {
     /// The list of the current view (moves its selection).
     List,
-    /// The order detail, pane or full screen.
+    /// Detail.
     Detail,
     /// The Settings overlay (moves its cursor).
     Settings,
-    /// The help popup.
-    Help,
     /// The theme picker (moves its cursor, previewing).
     Picker,
-    /// An action popup: its body scrolls, a pick list moves.
-    Popup,
+    // The wheel moves its highlight; the window follows.
+    Menu,
+    // Keys close the panel, so the wheel is what scrolls it.
+    Shortcuts,
 }
 
 /// Regions recorded by one frame.
@@ -73,7 +78,7 @@ pub enum Pane {
 pub struct Map {
     pub targets: Vec<(Rect, Target)>,
     pub panes: Vec<(Rect, Pane)>,
-    /// The topmost popup, when one is open.
+    /// The dock, while a panel is open in it.
     pub modal: Option<Rect>,
 }
 
@@ -102,7 +107,8 @@ impl Hits {
         }
     }
 
-    /// A popup was drawn at `rect`: everything below it stops counting.
+    /// A panel opened over `rect`: everything recorded before stops
+    /// counting.
     pub fn modal(&self, rect: Rect) {
         *self.0.borrow_mut() = Map {
             modal: Some(rect),
@@ -150,20 +156,29 @@ impl Map {
             .map(|(_, t)| *t)
     }
 
-    /// True when a popup is open and `(x, y)` is outside it.
+    /// True when a panel is open and `(x, y)` is outside the dock.
     pub fn outside_modal(&self, x: u16, y: u16) -> bool {
         self.modal.is_some_and(|m| !m.contains(Position::new(x, y)))
     }
 }
 
-/// The key a hint names: `Enter`, `Esc`, `Tab`, `Space`, or one character.
-/// Compound hints (`1-4`, `+ -`, `↑↓`) are not buttons.
+/// The key a hint names: `Enter`, `Esc`, `Tab`, `Space` (any case), a
+/// `ctrl+` chord, or one character. Compound hints (`1-3`, `+ -`, `↑↓`)
+/// are not buttons.
 pub fn key_of(hint: &str) -> Option<KeyEvent> {
+    if let Some(c) = hint.strip_prefix("ctrl+") {
+        let mut chars = c.chars();
+        let c = chars.next()?;
+        if chars.next().is_some() {
+            return None;
+        }
+        return Some(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    }
     let code = match hint {
-        "Enter" => KeyCode::Enter,
-        "Esc" => KeyCode::Esc,
-        "Tab" => KeyCode::Tab,
-        "Space" => KeyCode::Char(' '),
+        "Enter" | "enter" => KeyCode::Enter,
+        "Esc" | "esc" => KeyCode::Esc,
+        "Tab" | "tab" => KeyCode::Tab,
+        "Space" | "space" => KeyCode::Char(' '),
         _ => {
             let mut chars = hint.chars();
             let c = chars.next()?;
@@ -302,7 +317,7 @@ mod tests {
             Span::raw("?"),
             Span::raw(" keys"),
             Span::raw("  "),
-            Span::raw("1-4"),
+            Span::raw("1-3"),
             Span::raw(" views"),
             Span::raw("  "),
             Span::raw("Esc"),
@@ -326,7 +341,7 @@ mod tests {
         assert_eq!(key(20), None);
         assert_eq!(key(26), None, "the group dot");
         assert_eq!(key(27), press('?'));
-        // `1-4` is not a button; `Esc` is.
+        // `1-3` is not a button; `Esc` is.
         let one_to_four = 27 + 6 + 2;
         assert_eq!(key(one_to_four), None);
         let esc = one_to_four + 9 + 2;
@@ -344,10 +359,15 @@ mod tests {
     #[test]
     fn keys_of_hints() {
         assert_eq!(key_of("Enter").unwrap().code, KeyCode::Enter);
+        assert_eq!(key_of("enter").unwrap().code, KeyCode::Enter);
         assert_eq!(key_of("Space").unwrap().code, KeyCode::Char(' '));
         assert_eq!(key_of("N").unwrap().modifiers, KeyModifiers::SHIFT);
         assert_eq!(key_of("$").unwrap().code, KeyCode::Char('$'));
-        for compound in ["1-4", "+ -", "\u{2191}\u{2193}", ""] {
+        assert_eq!(
+            key_of("ctrl+s"),
+            Some(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+        );
+        for compound in ["1-3", "+ -", "\u{2191}\u{2193}", "", "ctrl+", "ctrl+xy"] {
             assert_eq!(key_of(compound), None, "{compound}");
         }
     }
@@ -392,7 +412,7 @@ mod tests {
             Span::raw("  "),
             Span::raw("full \u{b7} sent"),
             Span::raw("  "),
-            Span::styled("go.jczhang.cc/a30bd870", link),
+            Span::styled("go.jczhang.cc/0a1b2c3d", link),
         ]);
         assert_eq!(span_x(&line, link), Some((2 + 11 + 2, 22)));
         assert_eq!(span_x(&Line::raw("no link"), link), None);
@@ -406,8 +426,8 @@ mod events {
     use crate::actions::Effect;
     use crate::app::{Outcome, UiState, View};
     use crate::data::tests::sample_snapshot;
+    use crate::dock::{Focus, InputMode, Panel};
     use crate::icons::Icons;
-    use crate::popup::Popup;
     use crate::theme::Theme;
     use crate::ui::{self, RenderCx};
     use crossterm::event::MouseEventKind;
@@ -427,6 +447,7 @@ mod events {
                     state,
                     theme: &Theme::DARK,
                     icons: &icons,
+                    now: Instant::now(),
                 },
             )
         })
@@ -470,7 +491,7 @@ mod events {
     /// Draw at `w`x`h`, then click at `(x, y)` at time `now`.
     fn click_xy(s: &mut UiState, w: u16, h: u16, x: u16, y: u16, now: Instant) -> Outcome {
         draw(s, w, h);
-        s.handle_mouse(event(LEFT, x, y), now, w)
+        s.handle_mouse(event(LEFT, x, y), now)
     }
 
     /// Draw, then click on the first cell of `needle` at or below `from_y`.
@@ -485,7 +506,7 @@ mod events {
         let buf = draw(s, w, h);
         let (x, y) =
             find_from(&buf, needle, from_y).unwrap_or_else(|| panic!("{needle:?} not on screen"));
-        s.handle_mouse(event(LEFT, x, y), now, w)
+        s.handle_mouse(event(LEFT, x, y), now)
     }
 
     fn wheel_at(s: &mut UiState, w: u16, h: u16, x: u16, y: u16, down: bool) -> Outcome {
@@ -495,7 +516,7 @@ mod events {
         } else {
             MouseEventKind::ScrollUp
         };
-        s.handle_mouse(event(kind, x, y), Instant::now(), w)
+        s.handle_mouse(event(kind, x, y), Instant::now())
     }
 
     fn state() -> UiState {
@@ -534,8 +555,30 @@ mod events {
         click_xy(&mut s, 80, 24, 40, y + 1, t0 + MS(900));
         assert_eq!(s.selected, Some(10));
         // Header and group headings select nothing.
-        click_on(&mut s, 80, 24, "owed", 2, t0 + MS(2000));
+        click_on(&mut s, 80, 24, "Owed  3", 5, t0 + MS(2000));
+        click_on(&mut s, 80, 24, "orders", 0, t0 + MS(3000));
         assert_eq!(s.selected, Some(10));
+    }
+
+    #[test]
+    fn hints_on_the_next_line_are_buttons_and_tiles_open_their_rows() {
+        let t0 = Instant::now();
+        let mut s = state();
+        // `p paid` on the selected row's Next line presses `p`.
+        let out = click_on(&mut s, 120, 36, "p paid", 2, t0);
+        assert_eq!(out, Outcome::None);
+        assert_eq!(
+            s.dialog.as_ref().map(|d| d.title.as_str()),
+            Some("Record payment")
+        );
+        s.dialog = None;
+        // The Owed tile selects the first owed row; the others open Money.
+        s.selected = Some(2);
+        click_on(&mut s, 120, 36, "Owed", 2, t0 + MS(1000));
+        assert_eq!(s.selected, Some(7));
+        assert_eq!(s.view, View::Orders);
+        click_on(&mut s, 120, 36, "Received in 2026", 2, t0 + MS(2000));
+        assert_eq!(s.view, View::Money);
     }
 
     #[test]
@@ -552,130 +595,141 @@ mod events {
     }
 
     #[test]
-    fn banner_tabs_switch_views() {
+    fn status_line_buttons_and_the_input_box() {
         let t0 = Instant::now();
         let mut s = state();
-        for (word, view) in [
-            ("Money", View::Money),
-            ("History", View::History),
-            ("Drafts", View::Drafts),
-            ("Orders", View::Orders),
-        ] {
-            click_on(&mut s, 120, 36, word, 0, t0);
-            assert_eq!(s.view, view, "{word}");
-        }
-        // The tab number works as well, and a tab closes Settings.
-        s.settings = Some(settings());
-        let buf = draw(&s, 120, 36);
-        let (x, _) = find(&buf, "3 Money");
-        click_xy(&mut s, 120, 36, x, 0, t0);
+        // The view indicator is Tab.
+        click_on(&mut s, 120, 36, "\u{25b8}\u{25b8} orders", 35, t0);
         assert_eq!(s.view, View::Money);
-        assert!(s.settings.is_none());
-        // Compact tabs (only the active word) still map to their views.
-        let buf = draw(&s, 60, 16);
-        let (x, _) = find(&buf, "4");
-        click_xy(&mut s, 60, 16, x, 0, t0);
+        click_on(&mut s, 120, 36, "tab to switch", 35, t0 + MS(1000));
         assert_eq!(s.view, View::History);
-        // `gig` and the money cluster are not tabs.
+        s.view = View::Money;
+        // `? for shortcuts` opens the panel; a click outside closes it.
+        click_on(&mut s, 120, 36, "? for", 35, t0);
+        assert_eq!(s.focus, Focus::Panel(Panel::Shortcuts));
+        let buf = draw(&s, 120, 36);
+        assert!(find_from(&buf, "global", 2).is_some());
+        click_xy(&mut s, 120, 36, 5, 5, t0);
+        assert_eq!(s.focus, Focus::List);
+        // A click on the input box focuses it: to filter where there is a
+        // list, to type a command in Money.
+        click_on(&mut s, 120, 36, "/ commands", 30, t0);
+        assert_eq!(s.focus, Focus::Input(InputMode::Command));
+        assert_eq!(s.command, "/");
+        s.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        s.view = View::Orders;
+        click_on(&mut s, 120, 36, "/ commands", 30, t0);
+        assert_eq!(s.focus, Focus::Input(InputMode::Filter));
+        // The header is not a button.
+        s.focus = Focus::List;
         click_on(&mut s, 120, 36, "gig", 0, t0);
-        click_on(&mut s, 120, 36, "owed", 0, t0);
-        assert_eq!(s.view, View::History);
+        click_on(&mut s, 120, 36, "orders", 0, t0);
+        assert_eq!((s.view, s.focus), (View::Orders, Focus::List));
     }
 
     #[test]
-    fn footer_hints_press_their_keys_with_the_same_confirmations() {
+    fn dialog_options_act_on_click() {
+        use crate::actions::Action;
+        use crate::dialog::{Dialog, Then};
         let t0 = Instant::now();
         let mut s = state();
-        s.selected = Some(1); // queued: s start  $ price  n note  x cancel
-                              // `x cancel` opens the cancel form, exactly as the key does.
-        let out = click_on(&mut s, 200, 50, "x cancel", 49, t0);
-        assert_eq!(out, Outcome::Act(Effect::None));
-        assert!(matches!(&s.popup, Some(Popup::Form(f)) if f.title.contains("cancel")));
-        // A click outside the popup discards the form, as Esc does.
-        click_xy(&mut s, 200, 50, 0, 40, t0);
-        assert_eq!(s.popup, None);
-        // `? keys` opens help; a click outside closes it.
-        click_on(&mut s, 200, 50, "? keys", 49, t0);
-        assert!(s.help_open);
-        click_xy(&mut s, 200, 50, 0, 40, t0);
-        assert!(!s.help_open);
-        // `a archived` toggles closed orders; `q quit` quits.
-        click_on(&mut s, 200, 50, "a archived", 49, t0);
-        assert!(s.show_closed);
-        assert_eq!(click_on(&mut s, 200, 50, "q quit", 49, t0), Outcome::Quit);
-        // Gaps and the group dot are not buttons.
-        let buf = draw(&s, 200, 50);
-        let (x, y) = find_from(&buf, "   \u{b7}   ", 49).unwrap();
-        assert_eq!(click_xy(&mut s, 200, 50, x + 3, y, t0), Outcome::None);
-    }
-
-    #[test]
-    fn popup_buttons_act_as_their_keys() {
-        let t0 = Instant::now();
-        let mut s = state();
-        let confirm = || {
-            Popup::confirm(
-                "upload",
-                vec!["kind: full".into(), "Upload it?".into()],
-                Effect::Refresh,
-            )
+        let start = || Action::Start { slug: "o1".into() };
+        let dialog = || {
+            Dialog::new("Start work", "Start this order?")
+                .choice("Start", Then::Call(start()))
+                .choice("No", Then::Nothing)
         };
-        s.popup = Some(confirm());
-        // `y yes` confirms and carries the effect.
+        s.open_dialog(dialog());
+        // An option chooses and confirms at once, as its digit.
         assert_eq!(
-            click_on(&mut s, 120, 36, "y yes", 2, t0),
-            Outcome::Act(Effect::Refresh)
+            click_on(&mut s, 120, 36, "1. Start", 2, t0),
+            Outcome::Act(Effect::Call(start()))
         );
-        assert_eq!(s.popup, None);
-        // `Esc no` cancels.
-        s.popup = Some(confirm());
-        click_on(&mut s, 120, 36, "Esc no", 2, t0);
-        assert_eq!(s.popup, None);
-        // Clicks inside the popup but on nothing keep it open.
-        s.popup = Some(confirm());
-        click_on(&mut s, 120, 36, "Upload it?", 2, t0);
-        assert!(s.popup.is_some());
-        // Outside: cancelled, the effect never runs.
+        assert_eq!(s.dialog, None);
+        // Inside the dialog but on no option: it stays.
+        s.open_dialog(dialog());
+        click_on(&mut s, 120, 36, "Start this order?", 2, t0);
+        assert!(s.dialog.is_some());
+        // Outside the dock: Esc, the last option; nothing runs.
+        assert_eq!(click_xy(&mut s, 120, 36, 1, 10, t0), Outcome::None);
+        assert_eq!(s.dialog, None);
+        // The second click of a double-click on an option does not choose
+        // in the dialog the first click opened.
+        s.open_dialog(dialog());
+        click_on(&mut s, 120, 36, "2. No", 2, t0);
+        s.open_dialog(dialog());
         assert_eq!(
-            click_xy(&mut s, 120, 36, 1, 30, t0),
-            Outcome::Act(Effect::None)
+            click_on(&mut s, 120, 36, "2. No", 2, t0 + MS(100)),
+            Outcome::None
         );
-        assert_eq!(s.popup, None);
+        assert!(s.dialog.is_some());
+    }
+
+    #[test]
+    fn a_menu_row_runs_its_command() {
+        let t0 = Instant::now();
+        let mut s = state();
+        s.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        for c in "pa".chars() {
+            s.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        // o7 is delivered: `/paid` opens its dialog and leaves the box.
+        click_on(&mut s, 120, 36, "/paid", 20, t0);
+        assert_eq!(s.focus, Focus::List);
+        assert_eq!(s.command, "");
+        assert_eq!(
+            s.dialog.as_ref().map(|d| d.title.as_str()),
+            Some("Record payment")
+        );
     }
 
     #[test]
     fn form_fields_focus_and_work_on_click() {
         let t0 = Instant::now();
         let mut s = state();
-        s.handle_key(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT), 120);
-        let focus = |s: &UiState| match &s.popup {
-            Some(Popup::Form(f)) => (f.focus, f.fields[f.focus].label.clone()),
-            _ => panic!("no form"),
+        s.handle_key(KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT));
+        let form = |s: &UiState| s.form.clone().expect("the docked form");
+        let focus = |s: &UiState| {
+            let f = form(s);
+            f.fields[f.focus].label.clone()
         };
-        assert_eq!(focus(&s).1, "slug");
-        // Labels inside the popup (the list header also says `title`).
-        let top = find(&draw(&s, 120, 36), "new order").1;
+        assert_eq!(focus(&s), "slug");
+        // Labels inside the dock (the list header also says `title`).
+        let top = find(&draw(&s, 120, 36), "New order").1;
         click_on(&mut s, 120, 36, "title", top, t0);
-        assert_eq!(focus(&s).1, "title");
+        assert_eq!(focus(&s), "title");
         // A toggle flips on the second click (the first focuses it).
-        let on = |s: &UiState| match &s.popup {
-            Some(Popup::Form(f)) => f.field("from draft").unwrap().is_on(),
-            _ => panic!("no form"),
-        };
+        let on = |s: &UiState| form(s).field("from draft").unwrap().is_on();
         let before = on(&s);
         click_on(&mut s, 120, 36, "from draft", top, t0);
-        assert_eq!(focus(&s).1, "from draft");
+        assert_eq!(focus(&s), "from draft");
         assert_eq!(on(&s), before);
         click_on(&mut s, 120, 36, "from draft", top, t0 + MS(2000));
         assert_eq!(on(&s), !before);
-        // An $EDITOR field opens the editor on the second click.
+        // A multi-line field takes the focus; a second click leaves it be.
         click_on(&mut s, 120, 36, "client words", top, t0);
-        let i = focus(&s).0;
-        let out = click_on(&mut s, 120, 36, "client words", top, t0 + MS(2000));
+        let i = form(&s).focus;
+        assert_eq!(focus(&s), "client words");
+        let again = click_on(&mut s, 120, 36, "client words", top, t0 + MS(2000));
+        assert_eq!(again, Outcome::None);
+        // The footer's keys are buttons: `ctrl+e editor` asks for $EDITOR,
+        // `esc cancel` asks before dropping the flipped toggle.
+        let out = click_on(&mut s, 120, 36, "ctrl+e", top, t0 + MS(4000));
         assert_eq!(out, Outcome::Act(Effect::EditField(i)));
-        // `Esc cancel` in the popup footer discards the form.
-        click_on(&mut s, 120, 36, "Esc cancel", 2, t0);
-        assert_eq!(s.popup, None);
+        click_on(&mut s, 120, 36, "esc cancel", top, t0 + MS(6000));
+        assert_eq!(s.form, None);
+        assert_eq!(
+            s.dialog.as_ref().map(|d| d.title.as_str()),
+            Some("Discard changes")
+        );
+        // Outside the dock is Esc, the dialog's last option: Keep editing.
+        click_xy(&mut s, 120, 36, 10, 3, t0 + MS(8000));
+        assert_eq!(focus(&s), "client words");
+        // And on a form, Esc again: the dialog, then Discard.
+        click_xy(&mut s, 120, 36, 10, 3, t0 + MS(10000));
+        assert!(s.dialog.is_some());
+        s.handle_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
+        assert_eq!((&s.form, &s.dialog), (&None, &None));
     }
 
     #[test]
@@ -688,7 +742,8 @@ mod events {
         assert_eq!(s.selected, Some(6));
         wheel_at(&mut s, 120, 36, x, y, false);
         assert_eq!(s.selected, Some(7));
-        // Over the detail pane: it scrolls when it is taller than the pane.
+        // Over the full-screen detail: it scrolls when it is taller than
+        // the body.
         s.selected = Some(3);
         let notes: String = (1..=5)
             .map(|d| format!("[2026-09-0{d}T10:00:00Z] note {d}\n"))
@@ -696,27 +751,28 @@ mod events {
         for r in &mut s.data.orders {
             r.notes = crate::data::parse_notes(&notes);
         }
+        s.open_detail();
         draw(&s, 120, 16);
-        let max = s.detail_scroll.max.get();
+        let max = s.detail.max.get();
         assert!(max > 0, "the detail must overflow at 120x16");
-        let pane = ui::shell(ratatui::layout::Rect::new(0, 0, 120, 16), &s)
-            .pane
-            .unwrap();
-        wheel_at(&mut s, 120, 16, pane.x + 2, pane.y + 2, true);
-        assert_eq!(s.detail_scroll.offset, super::WHEEL_ROWS.min(max));
-        assert_eq!(s.selected, Some(3), "the list stays put");
-        wheel_at(&mut s, 120, 16, pane.x + 2, pane.y + 2, false);
-        assert_eq!(s.detail_scroll.offset, 0);
-        // Over the banner or footer: nothing.
+        let body = ui::shell(ratatui::layout::Rect::new(0, 0, 120, 16), &s).body;
+        wheel_at(&mut s, 120, 16, body.x + 2, body.y + 2, true);
+        assert_eq!(
+            s.detail.offset.get(),
+            usize::from(super::WHEEL_ROWS).min(max)
+        );
+        assert_eq!(s.selected, Some(3), "the selection stays put");
+        wheel_at(&mut s, 120, 16, body.x + 2, body.y + 2, false);
+        assert_eq!(s.detail.offset.get(), 0);
+        // Over the header or the dock: nothing.
         wheel_at(&mut s, 120, 16, 5, 0, true);
         wheel_at(&mut s, 120, 16, 5, 15, true);
-        assert_eq!(s.selected, Some(3));
-        // Help: its body scrolls; the list under it does not move.
-        s.help_open = true;
-        wheel_at(&mut s, 60, 16, 30, 8, true);
-        assert_eq!(s.help_scroll.offset, super::WHEEL_ROWS);
-        wheel_at(&mut s, 60, 16, 0, 8, true);
-        assert_eq!(s.help_scroll.offset, super::WHEEL_ROWS);
+        wheel_at(&mut s, 120, 16, 5, 13, true);
+        assert_eq!((s.selected, s.detail.offset.get()), (Some(3), 0));
+        // The shortcuts panel is modal: the list under it does not move.
+        s.detail_open = false;
+        s.focus = Focus::Panel(Panel::Shortcuts);
+        wheel_at(&mut s, 120, 36, x, 3, true);
         assert_eq!(s.selected, Some(3));
     }
 
@@ -731,12 +787,17 @@ mod events {
             }
         }
         let orders: Vec<_> = s.data.orders.iter().map(|r| r.order.clone()).collect();
-        s.data.money = crate::data::money::Money::compute(&orders, "2026-09-29");
+        s.data.money = crate::data::money::Money::compute(
+            &orders,
+            "2026-09-29",
+            &gig_core::clock::Zone::utc(),
+            "CNY",
+        );
         s
     }
 
     #[test]
-    fn a_bar_click_lists_the_month_and_its_rows_jump() {
+    fn a_bar_click_lists_the_month_and_its_rows_select() {
         let t0 = Instant::now();
         let mut s = money();
         let before = draw(&s, 120, 36);
@@ -749,18 +810,18 @@ mod events {
         let (_, y8) = find_from(&buf, " o8  ", head).unwrap();
         let (_, y4) = find_from(&buf, " o4  ", head).unwrap();
         assert!(head < y8 && y8 < y4);
-        assert!(find_from(&buf, "08-15", head).is_some());
-        // The picked month label is underlined in the accent.
+        // The picked month: its slot on the band, `❯` before its name,
+        // and no underline, which means a link.
         let (x, y) = find(&buf, "Aug");
-        assert!(buf[(x, y)]
+        assert_eq!(buf[(x - 1, y)].symbol(), "\u{276f}");
+        assert_eq!(buf[(x, y)].bg, Theme::DARK.sel);
+        assert!(!buf[(x, y)]
             .modifier
             .contains(ratatui::style::Modifier::UNDERLINED));
-        assert_eq!(buf[(x, y)].underline_color, Theme::DARK.accent);
         // The outstanding table is still there, below.
         assert!(find_from(&buf, "Outstanding", y4).is_some());
-        // Esc (or the footer hint) closes the month.
-        assert!(find_from(&buf, "Esc close month", 35).is_some());
-        s.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), 120);
+        // Esc closes the month.
+        s.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert_eq!(s.money_month, None);
         assert_eq!(draw(&s, 120, 36), before, "closing restores the view");
         // The same bar twice: open, then closed.
@@ -770,20 +831,25 @@ mod events {
         assert_eq!(s.money_month.as_deref(), Some("2026-09"));
         click_xy(&mut s, 120, 36, x, y - 3, t0 + MS(2000));
         assert_eq!(s.money_month, None);
-        // A drill-down row jumps: archived orders to History ...
+        // A row click selects it; Enter goes to the order: archived ones
+        // to History ...
         click_on(&mut s, 120, 36, "Aug", 2, t0);
         let head = find(&draw(&s, 120, 36), "Received in").1;
         click_on(&mut s, 120, 36, " o8  ", head, t0);
+        assert_eq!((s.view, s.selected_money()), (View::Money, Some(8)));
+        s.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert_eq!(s.view, View::History);
         assert_eq!(s.selected_order().unwrap().order.id, 8);
-        // ... open ones to Orders.
+        // ... open ones to Orders; a double-click opens Detail instead.
         s.view = View::Money;
         click_on(&mut s, 120, 36, " o4  ", head, t0);
-        assert_eq!(s.view, View::Orders);
-        assert_eq!(s.selected_order().unwrap().order.id, 4);
+        click_on(&mut s, 120, 36, " o4  ", head, t0 + MS(100));
+        assert!(s.detail_open);
+        assert_eq!(s.subject().order().map(|r| r.order.id), Some(4));
+        s.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(s.view, View::Money, "Esc goes back to Money");
         // A month without payments says so.
-        s.view = View::Money;
-        click_on(&mut s, 120, 36, "Jan", 2, t0);
+        click_on(&mut s, 120, 36, "Jan", 2, t0 + MS(3000));
         let buf = draw(&s, 120, 36);
         assert!(find_from(&buf, "no payments in January 2026", 2).is_some());
         // Small terminals: the drill-down and the table share the rest.
@@ -792,15 +858,13 @@ mod events {
             s.money_month = Some("2026-08".into());
             draw(&s, w, h);
         }
-        // 80x24: the block keeps its heading, header and one order, with
-        // `↓ 1 more` on that order's row (11.4).
+        // 80x24: the block keeps its heading and the selected order.
         let mut s = money();
         s.money_month = Some("2026-08".into());
         let buf = draw(&s, 80, 24);
         let (_, head) = find(&buf, "Received in August 2026  2");
         let (_, y8) = find_from(&buf, " o8  ", head).expect("one order shown");
-        assert_eq!(y8, head + 2);
-        assert!(find_from(&buf, "\u{2193} 1 more", y8).is_some_and(|(_, y)| y == y8));
+        assert_eq!(y8, head + 1);
         // A month without payments: one blank row before Outstanding.
         for (w, h) in [(80u16, 30u16), (120, 36), (160, 45)] {
             let mut s = money();
@@ -819,78 +883,133 @@ mod events {
         click_on(&mut s, 120, 36, "Aug", 2, t0);
         click_on(&mut s, 120, 36, "Aug", 2, t0 + MS(100));
         assert_eq!(s.money_month.as_deref(), Some("2026-08"), "still picked");
-        // `a archived` twice quickly: toggled once.
+        // `? for shortcuts` twice quickly: opened once, not closed again.
         let mut s = state();
-        click_on(&mut s, 200, 50, "a archived", 49, t0);
-        assert!(s.show_closed);
-        click_on(&mut s, 200, 50, "a hide archived", 49, t0 + MS(100));
-        assert!(s.show_closed);
+        click_on(&mut s, 200, 50, "? for", 49, t0);
+        assert_eq!(s.focus, Focus::Panel(Panel::Shortcuts));
+        let buf = draw(&s, 200, 50);
+        let (x, y) = find_from(&buf, "? for", 49).unwrap();
+        s.handle_mouse(event(LEFT, x, y), t0 + MS(100));
+        assert_eq!(s.focus, Focus::Panel(Panel::Shortcuts));
     }
 
     #[test]
-    fn keys_hint_while_typing_opens_help_instead_of_typing() {
+    fn the_shortcuts_button_while_typing_opens_the_panel_instead_of_typing() {
         let t0 = Instant::now();
         let mut s = state();
         let mut st = settings();
         st.cursor = crate::settings::Settings::index("general.default_currency").unwrap();
         st.edit = Some("zz".into());
         s.settings = Some(st);
-        assert_eq!(click_on(&mut s, 120, 36, "? keys", 35, t0), Outcome::None);
-        assert!(s.help_open);
+        assert_eq!(click_on(&mut s, 120, 36, "? for", 35, t0), Outcome::None);
+        assert_eq!(s.focus, Focus::Panel(Panel::Shortcuts));
         assert_eq!(s.settings.as_ref().unwrap().edit.as_deref(), Some("zz"));
-        // A hint clicked while the filter is typed runs its key: `?` opens
-        // help rather than landing in the filter.
+        // With the input box focused the status line buttons still run
+        // their keys: the box is left as Enter leaves it, so a filter stays
+        // and a half-typed command goes.
         let mut s = state();
-        s.filters[0].editing = true;
-        s.filters[0].text = "o".into();
-        click_on(&mut s, 200, 50, "? keys", 49, t0);
-        assert!(s.help_open);
-        assert_eq!(s.filters[0].text, "o");
-        assert!(!s.filters[0].editing);
+        s.focus = Focus::Input(InputMode::Filter);
+        s.filters[0] = "o".into();
+        click_on(&mut s, 120, 36, "? for", 35, t0);
+        assert_eq!(s.focus, Focus::Panel(Panel::Shortcuts));
+        assert_eq!(s.filters[0], "o");
+        let mut s = state();
+        s.focus = Focus::Input(InputMode::Command);
+        s.command = "/pa".into();
+        click_on(&mut s, 120, 36, "tab to switch", 35, t0);
+        assert_eq!(s.view, View::Money);
+        assert_eq!(s.focus, Focus::List);
+        assert_eq!(s.command, "");
     }
 
     #[test]
-    fn the_wheel_over_the_notes_pane_moves_the_draft_selection() {
+    fn the_wheel_over_the_menu_moves_its_highlight() {
         let mut s = state();
-        s.view = View::Drafts;
-        for (id, slug) in [(2, "dr-two"), (1, "dr-one")] {
-            s.data.drafts.push(gig_core::models::Draft {
-                id,
-                slug: slug.into(),
-                title: Some(slug.into()),
-                material_path: None,
-                project_type: None,
-                notes_dir: "/nonexistent".into(),
-                status: gig_core::models::DraftStatus::Open,
-                drop_reason: None,
-                notes_snapshot: None,
-                promoted_order_id: None,
-                created_at: "2026-09-19T00:00:00Z".into(),
-                closed_at: None,
-            });
+        s.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        let all = s.menu_items().len();
+        assert!(all > 9, "more commands than the menu shows");
+        let buf = draw(&s, 120, 36);
+        let (x, y) = find_from(&buf, "/start", 20)
+            .or_else(|| find_from(&buf, "/", 25))
+            .unwrap();
+        for _ in 0..3 {
+            wheel_at(&mut s, 120, 36, x + 4, y, true);
         }
-        let ids: Vec<i64> = s.draft_list().iter().map(|d| d.id).collect();
-        assert_eq!(ids.len(), 2);
-        s.selected_draft = Some(ids[0]);
-        crate::actions::draft_notes(&mut s, true);
-        assert!(s.notes_pane.is_some());
-        let buf = draw(&s, 160, 45);
-        let (x, y) = find(&buf, "Notes");
-        drop(buf);
-        wheel_at(&mut s, 160, 45, x + 2, y + 1, true);
-        assert_eq!(s.selected_draft, Some(ids[1]));
+        assert_eq!(s.menu_row, 3);
+        for _ in 0..(all + 5) {
+            wheel_at(&mut s, 120, 36, x + 4, y + 1, true);
+        }
+        assert_eq!(s.menu_row, all - 1);
+        let buf = draw(&s, 120, 36);
+        assert!(
+            find_from(&buf, "\u{2191}", 20).is_some(),
+            "the window followed"
+        );
+    }
+
+    // A click never types into a form field or answers a dialog: the
+    // status line's buttons rest while one is open.
+    #[test]
+    fn status_line_buttons_rest_while_a_form_or_dialog_is_open() {
+        let t0 = Instant::now();
+        let mut s = state();
+        s.selected = Some(7);
+        s.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        for c in "half".chars() {
+            s.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        let buf = draw(&s, 120, 36);
+        if let Some((x, y)) = find_from(&buf, "? for", 35) {
+            s.handle_mouse(event(LEFT, x, y), t0);
+        }
+        let buf = draw(&s, 120, 36);
+        if let Some((x, y)) = find_from(&buf, "\u{25b8}\u{25b8}", 35) {
+            s.handle_mouse(event(LEFT, x, y), t0 + MS(1000));
+        }
+        let form = s.form.as_ref().expect("the note form is still open");
+        assert_eq!(form.get("text"), "half");
+        assert_eq!(s.view, View::Orders);
     }
 
     #[test]
-    fn an_outstanding_row_jumps_to_the_order_in_orders() {
+    fn quote_draft_rows_select_and_double_click_opens_their_detail() {
+        let t0 = Instant::now();
+        let mut s = state();
+        for (id, slug) in [(2, "dr-two"), (1, "dr-one")] {
+            s.data
+                .drafts
+                .push(crate::data::tests::draft(id, slug, "2026-09-19T00:00:00Z"));
+        }
+        click_on(&mut s, 120, 40, "dr-one", 2, t0);
+        assert_eq!(s.selected_draft().map(|d| d.slug.as_str()), Some("dr-one"));
+        assert_eq!(s.selected_order(), None, "no order under the selection");
+        // Double-click: its Detail, here saying there is no NOTES.md.
+        click_on(&mut s, 120, 40, "dr-one", 2, t0 + MS(100));
+        assert!(s.detail_open);
+        let buf = draw(&s, 120, 40);
+        assert!(find_from(&buf, "no NOTES.md in /nonexistent", 2).is_some());
+        s.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        // The wheel moves on through the drafts, an order click leaves them.
+        let buf = draw(&s, 120, 40);
+        let (x, y) = find(&buf, "dr-one");
+        wheel_at(&mut s, 120, 40, x, y, false);
+        assert_eq!(s.selected_draft().map(|d| d.slug.as_str()), Some("dr-two"));
+        click_on(&mut s, 120, 40, " o6  ", 2, t0 + MS(5000));
+        assert_eq!((s.selected, s.selected_draft), (Some(6), None));
+    }
+
+    #[test]
+    fn an_outstanding_row_selects_and_enter_goes_to_it_in_orders() {
         let t0 = Instant::now();
         let mut s = money();
-        s.filters[0].text = "o3".into(); // would hide o6 in Orders
+        s.filters[0] = "o3".into(); // would hide o6 in Orders
         let head = find(&draw(&s, 120, 36), "Outstanding").1;
         click_on(&mut s, 120, 36, " o6  ", head, t0);
+        assert_eq!((s.view, s.selected_money()), (View::Money, Some(6)));
+        s.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert_eq!(s.view, View::Orders);
         assert_eq!(s.selected_order().unwrap().order.id, 6);
-        assert_eq!(s.filters[0].text, "", "the filter that hid it is cleared");
+        assert_eq!(s.filters[0], "", "the filter that hid it is cleared");
     }
 
     #[test]
@@ -915,7 +1034,7 @@ mod events {
                     channel: Some(gig_core::models::Channel::Oss),
                     uploader: None,
                     remote_url: None,
-                    short_url: Some("https://go.jczhang.cc/a30bd870".into()),
+                    short_url: Some("https://go.jczhang.cc/0a1b2c3d".into()),
                     expires_at: None,
                     created_at: "2026-09-28T10:00:00Z".into(),
                     updated_at: "2026-09-28T10:00:00Z".into(),
@@ -923,29 +1042,49 @@ mod events {
             }
         }
         s.selected = Some(6);
-        let copy = Outcome::Act(Effect::Copy("https://go.jczhang.cc/a30bd870".into()));
-        // In the list's second line and in the detail pane.
+        let copy = Outcome::Act(Effect::Copy("https://go.jczhang.cc/0a1b2c3d".into()));
+        // On the Package line of the expansion.
         let buf = draw(&s, 120, 36);
         let (x1, y1) = find(&buf, "go.jczhang.cc");
-        assert!(x1 < ui::split(120).0, "the first one is in the list");
         assert_eq!(click_xy(&mut s, 120, 36, x1 + 5, y1, t0), copy);
-        let (x2, y2) = find_from(&buf, "go.jczhang.cc", y1 + 1)
-            .or_else(|| {
-                // Same row: search right of the list.
-                (0..36).find_map(|y| {
-                    let (x, _) = find_from(&buf, "go.jczhang.cc", y)?;
-                    (x > x1).then_some((x, y))
-                })
-            })
-            .unwrap();
-        assert_eq!(click_xy(&mut s, 120, 36, x2, y2, t0), copy);
         // Next to the link, the row just selects.
-        assert_eq!(click_xy(&mut s, 120, 36, x1 - 3, y1, t0), Outcome::None);
+        assert_eq!(click_xy(&mut s, 120, 36, 12, y1, t0), Outcome::None);
+        assert_eq!(s.selected, Some(6));
+        // In Detail: the link copies; a click on its package row focuses
+        // that item, a double-click opens its dialog.
+        s.open_detail();
+        let buf = draw(&s, 120, 36);
+        let (x2, y2) = find(&buf, "go.jczhang.cc");
+        assert_eq!(click_xy(&mut s, 120, 36, x2, y2, t0), copy);
+        let (_, py) = find(&buf, "o6-delivery-2026-09-28");
+        click_xy(&mut s, 120, 36, 3, py, t0 + MS(1000));
+        assert_eq!(s.detail.focus, 0);
+        let buf = draw(&s, 120, 36);
+        assert_eq!(buf[(0, py)].symbol(), "\u{258c}", "the focus bar");
+        assert_eq!(buf[(0, py)].fg, Theme::DARK.accent);
+        assert_eq!(buf[(10, py)].bg, Theme::DARK.sel);
+        click_xy(&mut s, 120, 36, 3, py, t0 + MS(1100));
+        assert_eq!(
+            s.dialog.as_ref().map(|d| d.title.as_str()),
+            Some("Client package")
+        );
+        // A click on the Next line's hint presses its key.
+        s.dialog = None;
+        click_on(&mut s, 120, 36, "n note", 2, t0 + MS(3000));
+        assert_eq!(
+            s.form.as_ref().map(|f| f.title.as_str()),
+            Some("Add a note \u{b7} o6")
+        );
     }
 
     fn settings() -> crate::settings::Settings {
         let cfg = gig_core::config::Config::default();
-        crate::settings::Settings::new(Ok(cfg.clone()), &cfg, std::path::Path::new("/tmp/c.toml"))
+        crate::settings::Settings::new(
+            Ok(cfg.clone()),
+            &cfg,
+            std::path::Path::new("/tmp/c.toml"),
+            None,
+        )
     }
 
     #[test]
@@ -983,7 +1122,7 @@ mod events {
         click_on(&mut s, 120, 36, "tui.theme", 2, t0);
         assert_eq!(
             click_on(&mut s, 120, 36, "tui.theme", 2, t0 + MS(100)),
-            Outcome::OpenPicker
+            Outcome::OpenPicker(Some("tui.theme"))
         );
     }
 
@@ -996,7 +1135,9 @@ mod events {
         s.picker = Some(crate::picker::Picker::new(
             &catalog,
             "gig-dark",
+            "tui.theme_dark",
             crate::theme::ColorMode::TrueColor,
+            None,
         ));
         click_on(&mut s, 120, 36, "nord", 2, t0);
         assert_eq!(s.picker.as_ref().unwrap().highlighted(), Some("nord"));
@@ -1004,7 +1145,7 @@ mod events {
         assert_eq!(
             out,
             Outcome::WriteSetting {
-                key: "tui.theme",
+                key: "tui.theme_dark",
                 raw: "nord".into()
             }
         );
@@ -1013,26 +1154,47 @@ mod events {
         s.picker = Some(crate::picker::Picker::new(
             &catalog,
             "gig-dark",
+            "tui.theme",
             crate::theme::ColorMode::TrueColor,
+            None,
         ));
         click_on(&mut s, 120, 36, "dracula", 2, t0);
-        assert_eq!(click_xy(&mut s, 120, 36, 0, 35, t0), Outcome::None);
+        // The status line is still the dock: the picker stays.
+        click_xy(&mut s, 120, 36, 0, 35, t0);
+        assert!(s.picker.is_some());
+        assert_eq!(click_xy(&mut s, 120, 36, 10, 5, t0), Outcome::None);
         assert!(s.picker.is_none());
+        // The wheel over it moves its cursor, previewing.
+        s.picker = Some(crate::picker::Picker::new(
+            &catalog,
+            "gig-dark",
+            "tui.theme",
+            crate::theme::ColorMode::TrueColor,
+            None,
+        ));
+        let buf = draw(&s, 120, 36);
+        let (x, y) = find(&buf, "gig-light");
+        wheel_at(&mut s, 120, 36, x, y, true);
+        assert_eq!(s.picker.as_ref().unwrap().highlighted(), Some("gig-light"));
     }
 
     #[test]
     fn m_toggles_the_mouse_except_while_typing() {
         let mut s = state();
         let m = KeyEvent::new(KeyCode::Char('M'), KeyModifiers::SHIFT);
-        assert_eq!(s.handle_key(m, 120), Outcome::ToggleMouse);
-        s.filters[0].editing = true;
-        assert_eq!(s.handle_key(m, 120), Outcome::None);
-        assert_eq!(s.filters[0].text, "M");
-        s.filters[0].editing = false;
+        assert_eq!(s.handle_key(m), Outcome::ToggleMouse);
+        s.focus = Focus::Input(InputMode::Filter);
+        assert_eq!(s.handle_key(m), Outcome::None);
+        assert_eq!(s.filters[0], "M");
+        s.focus = Focus::List;
         s.settings = Some(settings());
-        assert_eq!(s.handle_key(m, 120), Outcome::ToggleMouse);
-        s.popup = Some(Popup::message("done", vec![]));
-        assert_ne!(s.handle_key(m, 120), Outcome::ToggleMouse);
+        assert_eq!(s.handle_key(m), Outcome::ToggleMouse);
+        s.settings = None;
+        s.filters[0].clear();
+        s.selected = Some(7);
+        s.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
+        assert!(s.dialog.is_some());
+        assert_ne!(s.handle_key(m), Outcome::ToggleMouse);
     }
 
     #[test]
@@ -1047,7 +1209,7 @@ mod events {
             MouseEventKind::Drag(MouseButton::Left),
         ] {
             assert_eq!(
-                s.handle_mouse(event(kind, 10, 8), Instant::now(), 120),
+                s.handle_mouse(event(kind, 10, 8), Instant::now()),
                 Outcome::None
             );
         }

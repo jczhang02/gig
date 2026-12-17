@@ -1,61 +1,58 @@
 # gig dashboard design system
 
-Status: agreed design, 2026-09-29. Implementation follows this file. It refines [TUI-SPEC.md](TUI-SPEC.md) section 3 (Look) and adds the theme system of section 5; where the two disagree on appearance, this file wins, and TUI-SPEC.md still governs behaviour.
+Status: agreed design, 2026-12-16. Implementation follows this file. It replaces the 2026-09-29 "editorial" design ([ADR 0004](../adr/0004-tui-redesign-on-ratatui.md)); sections marked "unchanged" point at that version, readable with `git show cf67484:docs/v2/TUI-DESIGN.md`. [TUI-SPEC.md](TUI-SPEC.md) governs behaviour; this file governs appearance.
 
-Origin: three proposals (editorial, instrument, yazi-native) were judged by three reviewers. Editorial won all three verdicts; this document is editorial with the grafts the verdicts agreed on, conflicts resolved into single rules. Every rule below is meant to be applied without taste: if a case is not covered, pick the nearest rule and add the case here.
+Reference: Claude Code's terminal UI. Prototype: branch `prototype/tui-redesign`, `crates/gig-tui/examples/prototype_redesign.rs` (variant D is this design), screenshots in `crates/gig-tui/examples/prototype_redesign_shots/`. Every rule is meant to be applied without taste: if a case is not covered, pick the nearest rule and add the case here.
 
-Contents: 1 principles, 2 colour roles, 3 typography, 4 spacing, 5 glyphs, 6 frame and width classes, 7 banner, message row and footer, 8 Orders list, 9 detail pane, 10 Drafts and History, 11 Money, 12 popups and forms, 13 status chips, 14 theme system, 15 theme file format, 16 palettes and contrast, 17 mockups, 18 tests, 19 change list, 20 deferred.
+Contents: 1 principles, 2 colour roles, 3 typography, 4 spacing, 5 glyphs, 6 frame and width classes, 7 header, 8 tiles, 9 Orders list, 10 Recent, 11 Detail, 12 Money and History, 13 bottom dock, 14 themes, 15 tests and artifacts, 16 printed output.
 
 ## 1. Principles
 
-1. Hierarchy comes from weight (bold), ink (text, muted, dim) and position. Never from boxes, fills or extra hues.
-2. One accent per theme. It marks where you are and what is current: the selection marker, the active tab underline, the focused form field, the filter text, the current-month bar, progress and spinner, the border of a "done" popup. Nothing else is accent-coloured.
-3. Status hues (unpaid red, warranty amber, queued blue, archived grey; in progress is `text`) are semantic, not decoration. They appear only on status glyphs and words, on the owed number, and on overdue days.
-4. Colour never carries meaning alone. Every status has its word, every alarm has a number.
-5. No boxes in views. Rounded boxes are for popups only. The chart is not boxed (a deliberate change to TUI-SPEC.md section 3, recorded there).
-6. Nothing char-wraps. Text either fits, truncates with `…` by display width, or wraps prose at word or CJK-glyph boundaries.
-7. Columns are dropped before they are squeezed below their useful minimum.
+1. Content first; chrome lives in the bottom dock. Input box, command menu, dialogs, forms, the shortcuts panel and the theme picker all dock at the bottom. Nothing floats over the body, so there is no scrim and no popup placement.
+2. Layers come from fills, not lines: `bg` for the page, `surface` for tiles, `sel` for the selected row. Lines (rounded, `border`) frame only the input box and docked panels.
+3. One accent. It marks focus and "current": the `❯` marker, the focused input box or panel frame, the selected command, the chosen dialog option, the current month bar, the spinner, links. Nothing else is accent-coloured.
+4. Status hues are semantic. They appear as tinted chips, as group-heading dots, on the owed value, on overdue days and on result-line bullets. Colour never carries meaning alone: every chip holds a word, every alarm a number.
+5. Detail is shown in place first (the selected row expands), on a full-screen Detail view second.
+6. Nothing char-wraps. Text fits, truncates with `…` by display width, or wraps prose at word or CJK-glyph boundaries.
+7. Change form, not size: when width runs out, columns drop and tiles collapse (section 6.2) before anything is squeezed below its useful minimum.
 
 ## 2. Colour roles
 
-Fifteen slots per theme (section 14 lists them with their hex values). Usage, exhaustive:
+Sixteen slots per theme (values in section 14.3). Usage, exhaustive:
 
 | slot | used for | never used for |
 |---|---|---|
-| `bg` | page background | |
-| `surface` | popup fill | view areas |
-| `sel` | selection band (both lines of the selected row, full list width); focused form field row | anything that is not "selected" or "focused" |
-| `border` | popup frames, chart baseline under months with money, progress track | text of any kind |
-| `text` | primary content, values, slugs, titles, key letters, in-progress status | |
-| `muted` | labels, column headers, group headings, meta lines, dates, counts, currency codes, days, empty-section line, overflow indicators, help preconditions | the only copy of a value the user came for |
-| `dim` | separators `·`, empty-cell dots `·`, zero-month baseline `┈`, form placeholders | anything that carries information on its own |
-| `accent` | the list in principle 2 | text that is not a marker, focus or "current" |
-| `key` | key letters in hints and help (equal to `text` in every built-in; a user theme may diverge) | |
-| `unpaid` | delivered status glyph and word; owed value > 0 in the banner and tiles; overdue days; refusal and destructive popup borders; validation errors | decoration |
-| `warranty` | paid status while `warranty_until > today`; client-question `?`; external-action popup borders (`u`, `m`, `U`); package status `uploaded` | |
-| `queued` | queued status; package status `checked` | |
-| `archived` | archived and cancelled rows, whole row | |
+| `bg` | page background, input box and docked panel fill | |
+| `surface` | tile fill | text |
+| `sel` | selected row band (all its lines, full width), focused form row, highlighted theme-picker row | anything that is not selected or focused |
+| `border` | unfocused input box frame, docked panel frames (forms, shortcuts), chart baseline | text |
+| `text` | primary content: values, slugs, titles, group labels, command names | |
+| `muted` | labels, tree labels (`Next`, `Package`), counts, totals, dates, days, descriptions of the selected command, tile notes, status line text | the only copy of a value the user came for |
+| `dim` | `└` tree glyphs, separators `·`, placeholders, unselected command descriptions, Recent bullets | anything that carries information on its own |
+| `accent` | the list in principle 3 | |
+| `key` | key letters in hints, the shortcuts panel and dialog footers | |
+| `unpaid` | delivered: chip, group dot, owed value when > 0, overdue days; refusal result lines; validation errors; the destructive dialog frame (`/cancel`) | decoration |
+| `warranty` | paid inside the warranty: chip, group dot; warning result lines; open client questions count | |
+| `active` | in progress: chip, group dot; success result-line bullet | |
+| `queued` | queued: chip, group dot; package status `checked` | |
+| `archived` | archived and cancelled chips; quote-draft chip and group dot; the chip of a paid order past its warranty | |
 | `bar` | chart bars of past months | text |
-| `bar_now` | chart bar of the current month (equal to `accent` in every built-in) | text |
+| `bar_now` | chart bar of the current month | text |
 
-The dim rule: `dim` is held to only 3:1, so it must never be the sole carrier of a fact. If removing a dim element would lose information, the element is `muted` instead.
+Chips are derived, not slots. For a status hue `h`: chip fill `mix(h, bg, 0.20)` in dark themes, `mix(h, bg, 0.16)` in light themes (dark: relative luminance of `bg` below 0.5, the split of TUI-SPEC.md section 7); `mix(a, b, t)` is `a·t + b·(1 - t)` per channel, rounded; chip text `mix(text, h, t)` with the smallest `t` in steps of 0.05 that reaches 4.5:1 on the chip fill (for the built-ins `t` is at most 0.35, so the hue stays recognisable). Computed once when a theme loads.
 
-`error` and `ok` from the current theme are folded: refusals and errors use `unpaid`, success uses `accent`.
+The dim rule (unchanged): `dim` is held to 3:1 and is never the sole carrier of a fact.
 
-Overdue: one constant `OVERDUE_DAYS = 14` in `theme.rs`. A delivered order at `days_in_status >= OVERDUE_DAYS` shows its days in `unpaid` bold (list, detail status line, outstanding table). Nothing else keys off a different threshold.
+Overdue: `OVERDUE_DAYS = 14`; a delivered order at 14 days or more shows its days in bold `unpaid`.
 
 ## 3. Typography
 
-A terminal has bold, colour, italic, underline and reverse. Each has one job.
-
-- **Bold**, exactly these: the app name `gig`; the active tab word; the selected row's slug; the detail title; section headings in the detail pane; stat-tile values; popup titles; key letters in hints, help and popup footers; the chart's current-month label and its value label. Alarms: the owed value when > 0 and overdue days. Never bold a whole row.
-- **Italic**: form placeholders only (ASCII hint text such as `slug, lowercase-with-dashes`). Never on CJK text (many CJK fonts synthesise an ugly slant) and never on JOB.md content.
-- **Underline**: short links, the active tab word (in `accent` via `underline_color`; terminals and tmux setups that ignore underline colour fall back to a text-colour underline, which is still correct), filter matches in slugs. Nothing else, so underline always means "link" or "where you are".
-- **Reverse video**: never. The form cursor is the real terminal cursor (`Frame::set_cursor_position`), not a drawn cell.
-- **Strikethrough**: never (unreliable across terminals; cancelled rows use the `archived` colour and the word `cancelled`).
-- **SGR faint** (`\e[2m`): never. Faintness is the `muted` and `dim` slots.
-- Case: sentence case. View names capitalised in the banner only (`Orders`). Group headings, labels and status words lower case (`owed`, `take-home`, `in progress`). Detail section headings are sentence case (`Requirement changes`). No colons after labels.
-- Numbers: money grouped with `,` by thousands (`29,550`), right-aligned in columns, no decimals for CNY. The chart and nothing else uses compact form (`12.9k`, section 11.2). Status words use display labels, never enum spellings (`in progress`, not `in_progress`).
+- **Bold**: `gig` in the header; the selected row's slug; group labels; tile values; the Detail title and section headings; dialog and form titles; the selected command name; key letters; the current-month label and value in the chart; the owed value when > 0; overdue days. Never a whole row.
+- **Underline**: links only (Short Links, Pan Share links, URLs). Underline always means "link".
+- **Italic**: never (placeholders are `dim`, not italic).
+- Reverse video, strikethrough and SGR faint: never.
+- Case: sentence case for group labels (`Owed`, `In warranty`), Detail sections and dialog titles; lower case for status words (`delivered`, `in progress`) and tree labels. Status words use display labels, never enum spellings.
+- Numbers: money grouped by thousands (`29,550`), right-aligned in columns, no decimals for CNY; compact form (`12.9k`) only in the chart.
 
 ## 4. Spacing
 
@@ -64,940 +61,300 @@ All units are cells.
 | rule | value |
 |---|---|
 | page margin left and right | 1 |
-| column gap in tables | 2 |
-| gutter between list and detail pane | 2, whitespace only, no rule |
-| section gap (detail sections, list groups, Money blocks) | exactly 1 blank row, never 2 |
-| detail section body indent | 2 |
-| hanging indent after a date | date width + 2 (`MM-DD` gives 7 in the body, 9 from the pane edge) |
-| popup padding | 1 row top and bottom, 2 cells left and right, 1 blank row before the popup footer |
-| label to number | at least 2 cells, or a right-aligned column |
-
-Rhythm: rows inside a group have no gap; groups and sections are one row apart. Nothing is centred except popups, the min-size message and the empty-chart line.
+| column gap in the list | 2 |
+| tile gap | 2 |
+| between tiles and list, between groups, before Recent | exactly 1 blank row |
+| tree indent (expansion, Detail sections) | the `└` sits under the slug's first cell; labels start 3 cells right of it |
+| tree label column | 9 cells (`Package` plus 2) |
+| input box and docked panels | 1 cell margin left and right of the frame; 1 cell padding inside on each side |
+| dialog | 1 blank row between the body and the question, none between options |
 
 ## 5. Glyphs
 
-Nerd Font glyphs from the Font Awesome BMP range (stable in NF v2 and v3, and already proven to render in JC's tmux). Each is 1 cell. With `--no-icons` a glyph and its trailing space disappear, so columns close up (the Orders list gets 2 cells narrower, the title column 2 cells wider); text labels always stay.
+Every glyph below is in JetBrainsMono Nerd Font Mono (checked with `fc-list :charset=<cp>`), so the terminal draws it from the primary font at 1 cell. Claude Code's `⎿` (U+23BF), `✻` (U+273B) and `⏵` (U+23F5) are not in that font and fall back to fonts that draw them wide or as emoji; their replacements are listed.
 
-| thing | glyph | codepoint | colour |
+| use | glyph | codepoint | colour |
 |---|---|---|---|
-| tool | wrench | U+F0AD | `muted` |
-| cv_ml | eye | U+F06E | `muted` |
-| data_processing | database | U+F1C0 | `muted` |
-| research_writing | book | U+F02D | `muted` |
-| custom | cube | U+F1B2 | `muted` |
-| delivered | exclamation-circle | U+F06A | status |
-| paid | shield | U+F132 | status |
-| in progress | cog | U+F013 | status |
-| queued | clock-o | U+F017 | status |
-| archived | archive | U+F187 | status |
-| cancelled | ban | U+F05E | status |
+| app mark in the header | `✶` | U+2736 | `accent` |
+| selection marker, input prompt, chosen option | `❯` | U+276F | `accent` (prompt `dim` when unfocused) |
+| group dot, result bullet, Recent bullet | `●` | U+25CF | status hue; Recent `dim` |
+| tree branch (Claude Code's `⎿`) | `└` | U+2514 | `dim` |
+| view indicator on the status line (Claude Code's `⏵⏵`) | `▸▸` | U+25B8 | `accent` |
+| tile, Detail and form focus bar | `▌` | U+258C | `accent` |
+| select field arrows | `‹` `›` | U+2039, U+203A | `muted` |
+| spinner | `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` | U+280B.. | `accent`, 10 frames per second |
+| frames | `╭╮╰╯─│` | | `border`, or `accent` when focused |
+| chart | `▁▂▃▄▅▆▇█`, `─`, `┈`; `▒` for past bars under NO_COLOR (14.5) | | `bar`, `bar_now`, `border`, `dim` |
+| separators, truncation | `·` U+00B7, `…` U+2026 | | `dim` |
+| hidden rows of a scrolled list (`↓ 3 more`, `↑ 2 more`) | `↓` `↑` | U+2193, U+2191 | `muted` |
+| arrow keys named in hints and the shortcuts panel (`↑↓ preview`, `←→ pick a month`) | `↑` `↓` `←` `→` | U+2191, U+2193, U+2190, U+2192 | as the hint |
 
-No glyphs on tabs (the numbers identify them), no link glyph, no view glyphs (`Icons::view` is removed).
+Nerd Font icons (decided by JC, 2026-12-16): the dashboard is drawn for a Nerd Font. Icons come from the Font Awesome BMP range (U+F000..U+F2E0), stable in Nerd Fonts v2 and v3 and already proven in JC's tmux; each is 1 cell.
 
-Structural characters, always drawn, 1 cell each (East-Asian-ambiguous; ratatui measures them as 1, which matches every common terminal in its default setting): `▎` marker, `·` separator and empty dot, `…` truncation, `─` baseline and popup edge, `┈` zero baseline, `╭╮╰╯│` popup frame, `▁▂▃▄▅▆▇█` bars, `▒` NO_COLOR bars, `▏▎▍▌▋▊▉█` progress fill, `‹ ›` select arrows, `↑ ↓` scroll, braille `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` spinner, ASCII `!` and `?`.
+| thing | glyph | codepoint | where, colour |
+|---|---|---|---|
+| tool | wrench | U+F0AD | before the slug, `muted` |
+| cv_ml | eye | U+F06E | before the slug, `muted` |
+| data_processing | database | U+F1C0 | before the slug, `muted` |
+| research_writing | book | U+F02D | before the slug, `muted` |
+| custom | cube | U+F1B2 | before the slug, `muted` |
+| quote draft | pencil | U+F040 | before the slug, `muted` |
+| delivered | exclamation-circle | U+F06A | inside the chip, before the word, chip text colour |
+| paid | shield | U+F132 | inside the chip |
+| in progress | cog | U+F013 | inside the chip |
+| queued | clock-o | U+F017 | inside the chip |
+| archived | archive | U+F187 | inside the chip |
+| cancelled | ban | U+F05E | inside the chip |
+| draft | pencil | U+F040 | inside the chip |
+| Owed tile, Received tiles | money | U+F0D6 | before the tile label, `muted` |
+| Client Package, Delivery Artifact | file-archive-o, paperclip | U+F1C6, U+F0C6 | before the item in the expansion and Detail, `muted` |
+| link | link | U+F0C1 | before Short Links and Pan Share links, `accent` |
 
-Banned (fonts draw them as emoji or double width, which breaks alignment next to CJK): `● ○ ◆ ◇ ★ ☆ ✓ ✕ ✗ ■ □ ◈ ▪`.
+With `--no-icons` (`tui.icons = false`) every icon and the space after it disappear, so columns close up; the words always stay. Banned, because fonts draw them as emoji or 2 cells next to CJK: `⏺ ⎿ ✻ ⏵ ○ ◆ ★ ✓ ✕ ✗ ■ □`.
 
 ## 6. Frame and width classes
 
 ### 6.1 Frame
 
-| row | content |
+| rows | content |
 |---|---|
-| 0 | banner (section 7.1) |
-| 1 | message row: blank when idle (section 7.2) |
-| 2 .. H-2 | view body |
-| H-1 | footer: contextual key hints (section 7.3) |
+| 0 | header (section 7) |
+| 1 | blank |
+| 2 .. | view body |
+| bottom | dock: activity line (1 or 2 rows), input box (3 rows) or one docked panel, status line (1 row) |
 
-Minimum size 60x16. Below it the whole screen is `bg` with one centred `muted` line `gig needs 60x16, this is 52x14` and nothing else; keys still work (`q` quits).
+The activity line keeps 1 row when it has nothing to show (a blank row between the body and the input box): a result appears and expires 8 s later, and a 0-row line would move the whole body up and down each time. It takes 2 rows only with a spinner and a result at once.
+
+Minimum 60x16. Below it the screen is `bg` with one centred `muted` line `gig needs 60x16, this is 52x14`; `q` (and `Ctrl+C`) still quits, `Ctrl+L` redraws, and every other key and every mouse event is ignored, so nothing is answered unseen. A dialog or form that was open stays as it was and takes keys again once the terminal is big enough.
+
+`bg` is painted on every cell of every frame. After drawing, the cell right of each 2-cell glyph is reset so a CJK title that moves one cell left never leaves half a glyph behind (unchanged rule, 2026-09-29 section 14.4).
 
 ### 6.2 Width classes
 
-One enum `WidthClass { Narrow, Medium, Wide }` in `ui.rs`, computed from the terminal width `W` and used by every view and by the render tests. The 110-column threshold of TUI-SPEC.md stays.
+`WidthClass { Compact, Narrow, Medium, Wide }` from the terminal width `W`; `TallEnough` is `H >= 24`.
 
-| class | W | Orders | Drafts | History | Money |
-|---|---|---|---|---|---|
-| Narrow | < 110 | list full width; `Enter` opens the detail full screen | list full width; `Enter` opens the NOTES.md tail popup | full width, no created and no warranty column | tiles as three one-line rows, chart below |
-| Medium | 110 .. 159 | list + detail pane | list + NOTES.md tail pane | full width | three tiles side by side |
-| Wide | >= 160 | list with `next` column + detail pane | list + NOTES.md tail pane | full width | three tiles side by side |
-
-### 6.3 Orders column budget
-
-Columns, left to right, in cells:
-
-| column | cells | align | notes |
+| class | W | tiles | Orders row columns |
 |---|---|---|---|
-| marker | 1 | | `▎` in `accent` on the selected row, else blank |
-| space | 1 | | |
-| type glyph | 1 | | removed with `--no-icons` (with its space) |
-| space | 1 | | |
-| slug | 22 | left | truncated with `…` (fits every slug but the 24-cell ones) |
-| gap | 2 | | |
-| status | 13 | left | glyph, space, word (longest word `in progress` = 11) |
-| gap | 2 | | Wide only: `next` 15 + gap 2 here |
-| days | 4 | right | `34d` |
-| gap | 2 | | |
-| price | 6 | right | `12,850` fits; missing price is a `dim` `·` |
-| gap | 2 | | |
-| title | rest | left | shown only when it gets >= 10 cells |
+| Wide | >= 140 | 3 side by side | marker 2, type icon 2, slug 28, chip 15, days 5, price 9, title rest, next action 25 (right of the title) |
+| Medium | 100 .. 139 | 3 side by side | marker 2, type icon 2, slug 26, chip 15, days 5, price 9, title rest |
+| Narrow | 80 .. 99 | 3 side by side | marker 2, type icon 2, slug 24, chip 15, price 9, title rest; days move to the expansion's `Next` line |
+| Compact | 60 .. 79 | collapsed into the header (section 7) | marker 2, slug 22, short chip 10, price 8, title rest (no type icon) |
 
-Fixed part before the title: 55 cells (57 with the gap), 72 at Wide (with `next`). With `--no-icons`, subtract 2.
+Columns are 2 cells apart (section 4); the widths above leave the gaps out. Chip widths include the status icon and its space; with `--no-icons` they are 2 cells narrower, the type icon column goes, and the title gets the cells. The next action column is 25 cells so the longest next action, `await client confirmation`, stays whole (24 cut it by one cell, issue 03); `warranty until 2026-12-31` reads `warranty until 12-31` there and on the `Next` line.
 
-`next` is dropped at Narrow and Medium because the next action is a function of the status (`Order::next_action`), so it repeats the chip; the selected row's next action is still on its second line, in the pane and in the footer. At Wide the column shows the full text, except `warranty until YYYY-MM-DD`, which is shortened to `until MM-DD`.
+Short chip words (Compact only): `owed`, `paid`, `doing`, `queued`, `draft`, `closed`. When not `TallEnough`, tiles collapse into the header at every width. They also collapse while the dock leaves the body fewer than 8 rows (tiles 3, the blank row, and 4 list rows for the selected row between its count lines): a tall dialog or the command menu would otherwise squeeze the list down to its count lines, hiding the order the dialog acts on (issue 04, the archive dialog at 80x24).
 
-Arithmetic (`L` = list width, `P` = pane width, margins 1 + 1, gutter 2, so `L + P = W - 4`):
+## 7. Header
 
-- Narrow: `L = W - 2`, no pane. Title = `L - 57`: 21 cells at 80, 41 at 100. Title column dropped below `W = 69`; the second line of the selected row then starts with the full title (section 8.3).
-- Medium: `P = clamp(W - 4 - 57 - 20, 40, 64)`, `L = W - 4 - P`. At 110: P 40, title 9, so the title column is dropped and the list is 55 cells, the pane 51. At 120: P 40, L 76, title 19. At 139: P 58, title 20. At 159: P 64, title 34.
-- Wide: title = `clamp(W - 4 - 72 - 2 - 60, 24, 40)`, `L = 72 + 2 + title`, `P = W - 4 - L`. At 160: title 24, P 58 (the title minimum wins over the pane's 60; P >= 58 always holds from 160 up). At 200: title 40, P 82.
-- Full-screen detail (Narrow `Enter`, or any class from History): left margin 2, prose measure `min(W - 4, 76)`.
-- The pane never draws prose wider than 76 cells even at Wide; extra pane width stays as right margin.
+Row 0: ` ` (margin), `✶` (`accent`), 1 space, `gig` (bold `text`), 2 cells, the view name (`muted`: `orders`, `money`, `history`, `settings`, or the slug in Detail). When no tiles are on screen (tiles collapsed, or a view without tiles: History, Detail, Settings), the right side shows the owed chip (` owed 2,600 `, `unpaid` chip colours, bold, 1 cell of padding inside) then, 2 cells on, `Dec 0 · 2026 44,700 CNY` in `muted`, and the 1-cell margin. Otherwise the right side is empty. Nothing owed: `owed 0` in `muted`, no chip. NO_COLOR: `[owed 2,600]`.
 
-## 7. Banner, message row, footer
+When the row is short, the right side drops ` CNY`, then the year, then the month, keeping the whole view name. If even the chip alone does not fit beside the whole name, the chip stays and the name is cut with `…`, down to 12 cells; below that the chip goes.
 
-### 7.1 Banner (row 0)
+## 8. Tiles
 
-```
- gig   1 Orders   2 Drafts   3 Money   4 History               owed 1,600  ·  sep 0  ·  2026 29,550 CNY 
-```
+Three tiles: **Owed**, **Received in <Mon>**, **Received in <year>**. Width `(W - 2 - 4) / 3`, the remainder to the last; 3 rows each, fill `surface`, 2 cells padding left:
 
-- `gig`: bold `text`. Then 3 cells, then the tabs, 3 cells apart (both gaps are 2 cells below W 100).
-- A tab is the number in `muted` and the word in `muted`; the active tab's word is bold `text` with an `accent` underline. No background pill, no reverse, no glyph.
-- Right cluster, right-aligned to the margin, items separated by `  ·  ` with a `dim` dot:
-  - `owed 1,600`: label `muted`; value bold `unpaid` when > 0, plain `text` when 0 (nothing owed is not an alarm).
-  - `sep 0`: the current month's received total, labelled by the lower-case 3-letter English month name. Value `text`; 0 is a real value and shows `0`.
-  - `2026 29,550`: the current year's received total, labelled by the year.
-  - `CNY` in `muted`, once, at the end (the default currency).
-- Degradation when the tabs and the cluster do not fit with at least 3 cells between them: drop `CNY`, then the year item, then the month item; `owed` goes last. If `owed` alone still does not fit, tabs become `1 2 3 4` with only the active word shown.
+- row 1: label, `muted`;
+- row 2: value with ` CNY`, bold; `unpaid` for Owed when > 0, else `text`;
+- row 3: note, `muted`: `2 orders · take-home 1,560`, `take-home 0`, `take-home 26,820 · 9 months`.
 
-### 7.2 Message row (row 1)
+The label has the money icon before it (section 5). The values, the chart and Money's outstanding and awaiting-payout totals count the label currency only (the one most orders are recorded in); another currency's amount leads the tile's note as `+50 USD`, so a narrow tile keeps it longest, and the chart's header names the currency it plots. Text keeps 1 cell clear of the tile's right edge. A note too long for its tile drops its parts from the end, whole (`2 orders` at 80 columns), and only a lone part is cut with `…`. Clicking the Owed tile selects the first Owed row; the other tiles open Money.
 
-Row 1 is blank spacing when idle and doubles as the message row, so no row of chrome is added.
+## 9. Orders list
 
-- Left: the filter while typing or active, `/ sers▏` in `accent` followed by `3 of 5` in `muted`.
-- Right, right-aligned to the margin: one toast at a time.
-  - `copied go.jczhang.cc/a30bd870` (`text`), `saved tui.theme = nord` (`text`, after a change in Settings or the theme picker), `theme mine reloaded` (`text`, hot reload), `mouse off, the terminal selects text; M turns it on` and `mouse on` (`text`, after `M`), `theme nord-copy  ·  Enter keeps it` (`text`, after `c` in the picker and the editor), warnings such as `unknown theme "nrod", using gig-dark`, `c copies a built-in; mocha-soft is a theme file already` and `theme mine file removed, keeping the colours loaded before` (or `..., using the built-in` when a built-in has that name) (`warranty`). Toasts clear after 3 s or on the next key or click.
-  - A popup's scrim (12.2) does not reach the toast: it is drawn again on top, in its own colour, unless the popup covers the message row. It is often the only answer to a key pressed in the popup (`c` in the picker, a hot reload while it is open).
-  - Errors that are not shown in a refusal popup (for example the clipboard is unavailable, or `$EDITOR` failed) in `unpaid`. Errors stay until the next key.
-
-### 7.3 Footer (row H-1)
-
-Contextual hints in two groups joined by `   ·   ` (`dim` dot). Keys are bold `key`, labels `muted`, pairs 2 cells apart.
-
-Group 1, the actions that fit the selected order's state (a hint, not a guard; gig-core still decides):
-
-| selected order | group 1 |
-|---|---|
-| queued | `s start  $ price  n note  x cancel` |
-| in progress | `u upload  m mark sent  c change  n note` |
-| delivered | `p paid  y copy link  n note  k score` |
-| paid, in warranty | `y copy link  n note  k score` |
-| paid, warranty over | `A archive  y copy link  n note` |
-| archived or cancelled (History) | `y copy link  e JOB.md` |
-| no order selected | (empty) |
-
-At Narrow, `Enter detail` is prepended to group 1. In Drafts group 1 is `Enter notes  N new draft  P promote`; in Money `Enter open order  y copy link`, followed by `Esc close month` while a month is listed (section 11.4).
-
-Group 2 per view:
-
-| view | group 2 |
-|---|---|
-| Orders | `/ filter  a archived  N new  , settings  ? keys  q quit` |
-| Drafts, History | `/ filter  , settings  ? keys  q quit` |
-| Money | `1-4 views  T theme  , settings  ? keys  q quit` |
-| Settings (section 12.5) | `Esc close  T theme  ? keys  q quit`; while typing only `? keys`, whose button opens help (the `?` key is text there) |
-
-Degradation, whole pairs only, never truncating inside a pair, in this order until the footer fits the width minus the margins: (1) drop the optional pairs one at a time, `N new`, `a archived`, `, settings`, `1-4 views`, `T theme`, stopping as soon as the footer fits (`,` goes before `T` because help lists it and `T` was in the footer first; Money at 80 keeps `1-4 views  T theme`); (2) drop pairs from the right end of group 1 until 2 remain; (3) drop `/ filter`, then `q quit`; (4) drop the rest of group 1 from the right. `? keys` is never dropped. Worked example at 80 (Narrow, delivered selected): step 1 removes `N new` and `a archived`, step 2 removes `k score`, giving the footer of mockup 17.2.
-
-## 8. Orders list
-
-### 8.1 Header and groups
-
-- Row 2: column header in `muted`, words only, aligned with the columns: `order`, `status`, (`next`), `days`, the currency code over the price column (`CNY`), `title`.
-- Rows are grouped by the spec sort. Each non-empty group opens with a blank row, then a heading row: indent 2, the group word, 2 cells, the count; all `muted`. The group's money total is right-aligned in the price column, `muted` (`owed 2 .......... 1,600`).
-- Group words: `owed` (delivered), `paid`, `in progress`, `queued`, and with `a` on, `archived`, `cancelled`. Headings are not selectable; arrow keys skip them.
-- Sticky heading: when the list is scrolled so the first visible row is an order, that row position shows the heading of the order's group instead, and the list starts one row lower. Every visible order therefore has its group named on screen.
-- Empty list: centred-left at the list origin, `nothing needs you` in `muted`, next row `N new order` (key bold).
-
-### 8.2 Row
-
-| part | style |
-|---|---|
-| marker | `▎` `accent` on both lines of the selected row; blank otherwise |
-| type glyph | `muted` |
-| slug | `text`; bold on the selected row only; filter matches underlined |
-| status | glyph + display word, both in the status colour (section 13) |
-| next (Wide) | `text` |
-| days | `muted`, right-aligned, `d` suffix; bold `unpaid` when delivered and >= `OVERDUE_DAYS` |
-| price | `text`, grouped, right-aligned; missing price is a `dim` `·` |
-| title | `text`, truncated with `…` by display width |
-
-The selected row (both lines) sits on the `sel` band across the full list width. Archived and cancelled rows are drawn entirely in `archived` (slug, glyphs, numbers, title), no strikethrough.
-
-### 8.3 Second line of the selected row
-
-Indented to the slug column (col 4, col 2 with `--no-icons`), truncated at the list width, on the `sel` band, first match wins:
-
-1. The latest JOB.md status entry: `MM-DD` in `muted`, 2 cells, the entry in `muted` (not italic).
-2. Else the full next action in `muted`, then, when a package was sent, `  ·  sent MM-DD` (`muted`) and 2 cells and the short link (underlined `text`).
-3. Else nothing: the selected row stays one line.
-
-When the title column is absent (Narrow below W 69, and Medium at W 110), the second line always exists and starts with the full title in `text`, then `  ·  ` and the item above if any.
-
-The string `(no status entry in JOB.md)` and any other placeholder never appear in the list.
-
-## 9. Detail pane
-
-Drawn on `bg` at the right of the list (Medium and Wide) or full screen (Narrow `Enter`, and from History). Width `P`; prose measure `min(P, 76)`.
-
-### 9.1 Header block
+- Group heading: `●` in the group's hue, 1 space, label bold `text`, 2 spaces, `2 · 2,600 CNY` in `muted`; a group that mixes currencies totals each apart, by currency code (`3 · 2,000 CNY · 50 USD`), as `gig ls` does. Groups and their hues: Owed `unpaid`, In warranty `warranty`, In progress `active`, Queued `queued`, Quote drafts `archived`. A quote draft has no price, so its heading shows the count alone (`Quote drafts  1`). Counts and totals are of the rows shown, so a filter changes them. Empty groups are not drawn. The `●` sits in the marker column. With no orders at all: one `muted` line `no orders yet · /new registers one`; when a filter hides every row, `no order matches the filter · esc clears it`.
+- Row: columns of section 6.2. Slug `text`; chip as section 2; days `muted` (bold `unpaid` when overdue); price `text` right-aligned, `·` in `dim` when unset; title `muted`, truncated with `…`. A paid order whose warranty has ended (next action `archive`) keeps the word `paid` with the `archived` chip colours: `warranty` means "inside the warranty". A quote draft row: pencil type icon, slug, chip `draft` (pencil, `archived` colours), age in days, price `·`, title; at Wide its next action cell is `·` in `dim`.
+- Selected row: `sel` band across the full inner width on every line of the row and its expansion; `❯` bold `accent` in the marker column; slug bold; title `text`.
+- Expansion (selected row only), one tree:
 
 ```
-小鼠结肠炎 SERS 光谱分析与图表改版            title: bold text, wraps, max 2 lines (full screen: all)
-sers-colitis-analysis · <eye> cv_ml · xianyu    meta: muted, dots dim
-<!> delivered · 34 days in status               glyph+word status colour; rest muted
-                                                (blank)
-price          800 CNY                          mini statement: label muted in 11 cells,
-cut             60%                             number text right-aligned in 7 cells (ends at col 18),
-take-home      480 CNY                          unit muted ( CNY or %)
+ ❯ lake-sediment-paper-opt   delivered    0d     1,600  南方水库底泥重金属预测模型优化与《环境科…
+   └  Next     await client confirmation                          p paid  y copy link  n note
+      Package  full · sent · pan 12-16  pan.baidu.com/s/1AbCdEfGhIjKlMnOpQr_xYQ?pwd=x7k2
+      Latest   12-16  Uploaded lake-sediment-paper-opt-v1.0.0 (11.9 MiB, 86 files)
+      Client   2 open questions
 ```
 
-- Status line extras: delivered at >= `OVERDUE_DAYS` shows `34 days in status` in bold `unpaid`. Paid shows `· warranty until 2026-10-05`, in `warranty` while running and `muted` after. Cancelled shows the reason when recorded.
-- Price missing: `price` row shows a `dim` `·` in the number column; `take-home` is omitted.
+  A confirmed order whose platform payout is not recorded adds ` · awaiting payout` to its next action, here, in Detail's `Next`, in the Wide next-action column and in `gig ls` (an archived one, with no action left, reads `awaiting payout`), as `gig show` does.
 
-### 9.2 Sections
+  Labels `muted`, values `text`, links underlined `accent`, key hints right-aligned on the `Next` line (key bold `key`, label `muted`, 2 cells between hints). The hints are the keys that apply in the order's state (`s start`; `u upload` with a checked package; `p paid`; `A archive` or `k score`; `y copy link` when there is a link; `n note`; `e JOB.md` in progress when `.gig/JOB.md` exists). Keys and words come from the command registry, which drops a hint whose command does not apply (TUI-SPEC section 5), so a hint never offers what its key would refuse. When the value would not fit whole, hints go, the last first, before the value is cut. Lines without data are left out; at most 5 lines, the two newest packages (legacy ones left out). A Package line reads `kind · status · channel MM-DD`, `checked` in `queued`; the file-archive icon before it, the link icon (`accent`) before its link. A Pan Share shows its `?pwd=` link whole when it fits, else truncated in the middle keeping the last 10 cells; a Short Link is cut the same way. A Folder Copy has a path, no link: the path in `muted`, no link icon, not clickable. Where the row has no days column (Narrow, Compact) the days follow the `Next` value as ` · 26d`, styled as in the column. Open client questions: the count in `warranty`, the words `text`.
+- A selected quote draft expands to `Material` (its material path, `·` in `dim` when none; the age follows at Narrow and Compact) with the hints `P promote  enter NOTES.md`, and `Notes` with the last non-blank line of its NOTES.md, a leading `- ` dropped and a leading date shown as `MM-DD` like the `Latest` line.
+- Scrolling: the list scrolls as little as keeps the selected row and its expansion visible. A `↓ 3 more` line in `muted`, at the slug column, counts the rows hidden below and sits right under the last row shown (a trailing blank line or heading is left off). Rows hidden above are counted the same way by a `↑ 2 more` line at the top (issue 03: a list scrolled past the Owed group otherwise looked complete). A window that starts inside a group repeats that group's heading under the `↑` line; it never starts on a blank line. A selection taller than the rows available shows its row and as much of its tree as fits. When the rows cannot hold the selected row with the lines around it (the command menu or a dialog at 80x24, a tall dialog at 60x16), the row stays and the rest gives way in this order: the repeated heading, the `↑` line, the `↓` line, the tree (issue 04).
 
-Order: Next, Packages, Latest status, Client questions, Requirement changes, Notes, Scorecard. Each non-empty section is: one blank row, the heading in bold `text`, 2 cells, the count in `muted` (omitted for Next and Scorecard), then the body indented 2.
+## 10. Recent
 
-- Next: the full next action in `text`; the key that performs it right-aligned on the same row (`p paid`, key bold, label `muted`). Mapping: delivered `p paid`, queued `s start`, in progress `u upload`, paid with warranty over `A archive`, otherwise no key.
-- Packages, per package, newest first:
-  - line 1: the package id in `text`, middle-truncated to the body width keeping its last 10 cells (the date): `sers-colitis-analysis-deliv…2026-08-26`;
-  - line 2: `kind · status · channel · MM-DD` in `muted`, the status word coloured (`checked` in `queued`, `uploaded` in `warranty`, `sent` in `text`), missing fields skipped;
-  - the short link, scheme stripped, underlined `text`: after 2 cells on line 2 when it fits, else on its own line 3. Never char-wrapped.
-- Latest status (last 3), Requirement changes, Notes (last 5): dated entries. Date `MM-DD` in `muted` (`YYYY-MM-DD` when not the current year), 2 cells, the text in `text` wrapped by display width with a hanging indent under the text start. In the pane each entry is capped at 2 lines, the second ending in `…` when the entry was cut; full screen shows every line.
-- Client questions: each prefixed `? ` with the `?` in `warranty`.
-- Scorecard: `score 4/5` (score bold), then `  ·  2 decisions  ·  1 repeat question  ·  0 cleanups  ·  0 report reworks` in `muted`, wrapped at `  ·  ` boundaries.
-- Empty sections get no heading. They are listed together, after the last non-empty section, one blank row above, in `muted`: `no status entries · no client questions · no scorecard (k records one)`, wrapped at ` · ` boundaries. Next is never empty (for archived orders it reads `none`).
+Heading `Recent` bold `text`, then one row per item, newest first, while rows remain above the dock: `●` `dim`, date `MM-DD` `muted`, 2 cells, slug `text` (24 cells), 2 cells, what happened `muted`, truncated. What happened, by source: `created`, `started`, `delivered`, `paid 1,600`, `received 1,600`, `sent full via pan`, `check rejected: <detail>`, `preview sent`, `warranty until 12-31`, a note's first line. Not drawn with fewer than 4 free rows (the blank row before it, the heading and 2 items), nor while the list is scrolled.
 
-### 9.3 Scrolling
+Cases decided in issue 03: Recent lists only the orders the list shows, so a filter narrows it too; a click on an item selects its order. Items sort on their stamp as text, so a bare date (`paid_at`, `received_at`) counts as the start of its day; items at the same instant keep source order (dates, sends, events, notes). A `preview_sent` event whose preview package has a send is not listed again (the send names the channel); a `payout_received` event whose date equals `received_at` is not either. Only the latest `warranty_start` set the warranty end on record, so it reads `warranty until <end>`; earlier ones read `warranty from <start>`. A price-less order reads `paid`, `received`.
 
-`PgUp`/`PgDn` scroll the pane (or the full-screen detail). When content continues below, the last visible row shows `↓ 12 more  PgDn` in `muted`, right-aligned; when scrolled, the first visible row shows `↑ 3 above  PgUp`. Scroll positions snap so a section heading is never the last visible row.
+## 11. Detail
 
-## 10. Drafts and History
-
-### 10.1 Drafts
-
-Columns: marker 1, space 1, slug 22, gap 2, age 4 (right, `muted`, `3d`), gap 2, title (rest, min 16, `text`), gap 2, material (`muted`, left-truncated so the file name survives: `…/Downloads/sers-v2.zip`, at most 40 cells, dropped first when space runs out). No type glyph (drafts often have none).
-
-`Enter`: at Medium and Wide the NOTES.md tail opens as a right pane with the Orders split (`P` as in 6.3), drawn like a detail pane with the heading `Notes` and the tail as prose; `Enter` again or `Esc` closes it. At Narrow it stays the popup it is today.
-
-Empty: `no open drafts` in `muted`, next row `N new draft` (key bold).
-
-### 10.2 History
-
-Flat list, newest first, no groups. Columns: marker 1, space 1, type glyph 1, space 1, slug 22, gap 2, status 13, gap 2, created 10 (`YYYY-MM-DD`, `muted`), gap 2, score 3 (right, `4/5`), gap 2, warranty end 10 (`YYYY-MM-DD`; `warranty` while running, `muted` after), gap 2, price 6, gap 2, title (rest). At Narrow the created and warranty columns are dropped. Empty cells are a `dim` `·` (right-aligned in numeric columns), never `-` (reads as minus in a money table) and never `(none)`. Archived and cancelled rows in `archived`.
-
-## 11. Money
-
-### 11.1 Stat tiles
-
-Three tiles: `outstanding`, `received in September` (the month's full English name), `received in 2026`.
-
-- Medium and Wide: three equal columns across the body (`(W - 2) / 3`, the remainder to the last), 3 rows each: label (`muted`), value (bold; `unpaid` for outstanding when > 0, else `text`; unit ` CNY` in `muted`), context (`muted`): `take-home 960 · 2 orders`, `take-home 0`, `take-home 17,730 · 4 months`.
-- Narrow: three one-line rows, `label  value  take-home N` with the labels padded to one column.
-
-### 11.2 Chart: received per month
-
-- Heading row: `Received per month` in bold `text`; right-aligned `Oct 2025 - Sep 2026  ·  CNY` in `muted`. One blank row under it.
-- Form: single-series vertical bars, the last 12 months, oldest on the left. No box, no y-axis, no gridlines, no legend.
-- Geometry: chart width `C = W - 2`; slot `s = floor(C / 12)`; bar width `b = min(5, s - 2)` at W >= 100, `min(3, s - 2)` at 80..99, `min(2, s - 1)` below; bar offset in the slot `floor((s - b) / 2)`. Unused cells (`C - 12 s`) stay on the right.
-- Plot height `h` (rows of bar): 10 at H >= 34, 6 at 24..33, 4 below. One value-label row sits above the plot. The chart never fills leftover space.
-- Heights in eighths: `e = round(value / max * h * 8)`; `floor(e / 8)` full rows of `█`, then one cap cell `▁..▇` for `e mod 8` when non-zero. A non-zero month gets at least `▁`.
-- Colour: past months `bar`, the current month `bar_now`. Labels never take the bar colour.
-- Value labels: on the row directly above the bar's top cell, centred on the bar, in `text` (current month bold). Compact form: below 1,000 the exact number; from 1,000 one decimal and `k` (`3.1k`, `10.0k`, `12.9k`); from 1,000,000 one decimal and `M`. Round half up. A zero month has no label. A label wider than `s - 1` is omitted.
-- Baseline row under the plot, across `12 s` cells: `─` in `border`, except under the footprint of a zero month, which is `┈` in `dim` (`┈` in `bar_now` for the current month). "No income" is a drawn shape, not a gap.
-- Month row: 3-letter English month centred under each bar, `muted`; the current month bold `text`. Year row: the year under the first month and under each January, `muted`.
-- Empty chart (all twelve zero): the baseline is all `┈`, the plot rows are blank except one centred `muted` line `no payments in the last 12 months`.
-- NO_COLOR (section 14.6): past bars are drawn with `▒` rounded to whole rows, the current month with `█` and eighth caps.
-
-Vertical budget at H = 36: banner 1, message 1, tiles 3, blank 1, heading 1, blank 1, label 1, plot 10, baseline 1, months 1, years 1, blank 1, outstanding heading 1, table header 1, rows, footer 1 = 26 + rows. At H = 24 with h = 6 the same stack fits exactly two outstanding rows; more rows scroll with a `↓ n more` line.
-
-### 11.3 Outstanding table
-
-Heading `Outstanding  2` (bold word, `muted` count) with the total right-aligned in the price column (`muted`). Header row (`muted`): `order`, `CNY`, `since`, `title`. Rows: marker, type glyph, slug 22, gap 2, price 6, gap 2, days since delivery 5 (right; bold `unpaid` at >= `OVERDUE_DAYS`), gap 2, title (rest; dropped at Narrow). Sorted by days descending. Up/Down select, `Enter` opens the order, `y` copies its link.
-
-### 11.4 Month drill-down (TUI-SPEC 8.2)
-
-A click on a month of the chart (anywhere in its slot: value label, bar, baseline, month and year rows) lists the orders paid in that month between the chart and the outstanding table. A second click on the same month, or `Esc`, closes it; a click on another month switches. Nothing else in the view moves: the tiles and the chart keep their rows, and the table below gets what is left.
+Full screen under the header. Title bold `text` (wraps to 2 lines at most), then the meta line: chip, `cv_ml · xianyu · 1,600 CNY · cut 60% · take-home 960 · warranty until 12-31` in `muted`. Then sections, one blank row apart, each a bold heading with a `muted` count and a tree body as in section 9. Actionable items (packages, artifacts, links) take a focus: `sel` band and `▌` in `accent` at the left margin; `↑` `↓` move it. The page scrolls when longer than the body; `↓ n more` marks the rest.
 
 ```
-      Apr          May          Jun          Jul          Aug          Sep          month row; `Jun` picked: bold text, accent underline
-                                                                                    year row (blank here)
-                                                                                    (blank)
- Received in June 2026  8    12,850                                                 heading bold, count and total muted
-     order                      CNY   paid  title                                   header muted
-    xlsx-formula-reconstr…   5,000  06-20  Excel 第6列反推公式链路                   rows: glyph, slug 22, price 6, paid 5, title
-    bert-crf                 3,000  06-01  Bert Crf                                 archived rows in `archived`
-                                                                                    (blank)
- Outstanding  2               1,600
+ 南方水库底泥重金属预测模型优化与《环境科学学报》矢量图修订
+  delivered   research_writing · xianyu · 1,600 CNY · cut 60% · take-home 960
+
+ Next
+ └  await client confirmation · 0d                          p paid  y copy link  n note
+
+ Client packages  2
+▌└   lake-sediment-paper-opt-v1.0.0  full · sent · pan 12-16 · 86 files
+       pan.baidu.com/s/1AbCdEfGhIjKlMnOpQr_xYQ?pwd=x7k2
+       lake-sediment-paper-opt-preview-2026-12-14  preview · sent · oss 12-14 · 1 file
+       go.jczhang.cc/4d5e6f70
 ```
 
-- The picked month's label is bold `text` with an `accent` underline, the way the active tab is marked ("where you are", principle 2); bars keep their colours.
-- Heading: `Received in <Month> <year>` in bold `text` (the words of the tile and the chart heading), 2 cells, the count in `muted`, the month total right-aligned in the price column (`muted`), as the outstanding heading.
-- Header row (`muted`): `order`, the currency code, `paid`, `title`. Rows: 2 blank cells (no marker: the rows are not selectable by key), the type glyph, slug 22, gap 2, price 6 (right), gap 2, the payment day `MM-DD` 5 (right, `muted`), gap 2, the title (rest; dropped at Narrow). Newest payment first. Archived rows are drawn in `archived`, as everywhere.
-- A month without payments shows `no payments in <Month> <year>` in `muted` under the heading.
-- Height: every row when it fits; otherwise the block takes what leaves the outstanding table its heading, header and one row, and its last row says `↓ n more`. The block always gets at least its heading, header and one order: when only one order row is left, `↓ n more` (`muted`) goes right-aligned on that row, whose title is cut to make room (at 80x24 the block is heading, header and one order, and the outstanding table, heading included, is left out; the footer still offers `Enter open order  y copy link` for its selection, which Esc brings back). A month without payments takes two rows (heading and `no payments in ...`), then the one blank row.
-- A click on a row jumps to the order: in Orders when it is still open (paid, in warranty or waiting to be archived), else in History; either way the order is selected. The outstanding table works the same way into Orders.
+Cases decided in issue 07:
 
-## 12. Popups and forms
+- Width: the body of every view, inside the page margins (no prose measure: the `Next` hints and the links align right with the list's). The meta items wrap whole at their separators, under the text after the chip. Overdue days follow the `Next` value as ` · 26d`, styled as in the list.
+- Sections, in this order, each left out when empty: Next (no count), Created files (section 5 `/new`, until Detail is left), Client packages, Delivery artifacts, Latest status (the last 3 JOB.md entries), Client questions, Requirement changes, Notes (the last 5; the count is of all), Scorecard (no count; `score 4/5` bold, the counts `muted`, packed at ` · `). The empty ones are named together after the last, `muted`, packed at ` · `: `no artifacts · no requirement changes · no scorecard (k records one)`.
+- Tree: the `└` sits under the heading's first cell, the text 3 cells right of it; continuation rows of an entry hang under its text. Dated entries read `MM-DD  text` (`YYYY-MM-DD` outside the current year).
+- A package is two items: its row, `file-archive icon, package id  kind · status · channel MM-DD · 86 files` (id `text`, the rest `muted`, `checked` in `queued`; the id is cut in the middle, keeping its last 10 cells, so the facts stay whole while it keeps 16 cells), and under it its link (link icon `accent`, the link underlined `accent`, cut in the middle keeping 10 cells). A Folder Copy shows its path in `muted` instead, no icon, not an item (CONTEXT.md: it has no link). An artifact is `paperclip icon, file name  MM-DD · uploader`, then its link likewise. Legacy packages are listed too (`legacy` in `muted`): Detail shows the whole record.
+- Focus: `▌` in the page margin (column 0) on every row of the item, the band from there across the body. Detail opens on the first item with the page at the top; `↑` `↓` move the focus and scroll as little as shows the item; `PgUp` `PgDn` (10 rows), `Home`, `End` and the wheel (3 rows) scroll and leave the focus where it is. With no items, `↑` `↓` scroll one row.
+- Scrolling: `↑ n more` and `↓ n more` (`muted`, at the tree's text column) take rows of their own and count rows. A page cut short never ends on a blank row or a heading, so the `↓` line sits under what it counts. Below 3 rows there are no counting rows.
+- A quote draft's Detail: its title (the slug when it has none), the meta line `draft` chip, type, `4d old`, `material <path>`; Next `promote it once the client accepts the quote` with the `P promote` hint; then `NOTES.md  n` (its line count) and the file's lines as a tree, blank lines kept. Without the file: `no NOTES.md in <dir>`, `muted`.
 
-### 12.1 Frame and placement
+## 12. Money and History
 
-- Rounded box `╭─ title ─╮`, frame in `border`, title bold `text` with 1 space on each side, fill `surface`. Padding per section 4.
-- Width: help `min(72, W - 4)`; forms `min(64, W - 4)`; confirm, refusal and result `min(56, W - 4)`. Height fits the content up to `H - 2`, then the content scrolls inside.
-- Placement: centred horizontally; top row `max(1, floor((H - height) / 3))`, so the popup sits on the eye line, not dead centre.
-- Tone, frame and title colour only: forms and help `border`; external actions (`u` upload, `m` mark sent, `U` upload artifact) `warranty`; destructive (`x` cancel) and refusals `unpaid`; results ("done") `accent`.
+- Money: tiles (section 8), one blank row, then the chart and outstanding table, both unchanged from the 2026-09-29 design sections 11.2 and 11.3 except: no type glyph in the outstanding rows; the selected month and the selected outstanding row use the `sel` band and `❯`. The month drill-down (2026-09-29 section 11.4) lists its orders as rows of section 9 without expansion.
+- History: the row of section 9 with two more columns at Medium and Wide: score (`3/5`, `muted`) and warranty end (`MM-DD`, `muted`); no expansion, `Enter` opens Detail.
 
-### 12.2 Scrim and clearing
+Cases decided in issue 07:
 
-Before drawing any popup, in this order:
+- Money's tiles collapse into the header as in Orders (section 6.2). The chart keeps the 2026-09-29 geometry; its plot shrinks while the outstanding table needs its heading, header and two rows, and below one plot row the chart and its heading are left out. A picked month's drill-down stays without its chart (its heading names the month): the commands act on its rows first.
+- The picked month: its slot on the `sel` band across every chart row, `❯` (`accent`, bold) in the cell left of its name, the name bold `text`. The 2026-09-29 accent underline goes: underline means link.
+- The drill-down: heading `Received in June 2026` bold, the count `muted`, the month's total `muted` ending at the price column of the rows under it; then section 9 rows (no header row, as in Orders), `sel` band and `❯` on the selected one, `↑ n more` and `↓ n more` when it scrolls; a month without payments says `no payments in June 2026`.
+- The outstanding table: heading as the drill-down's; header `order`, the currency, `since`, `title` (`muted`); rows `❯` 2, slug 22, price 6, days since delivery 5 (bold `unpaid` when overdue), title (`muted`, `text` when selected). The title stays at every width while it gets 10 cells: without the type glyph a row is 41 cells, and dropping the title at Narrow (the 2026-09-29 rule, made for a narrower class) left half the row empty.
+- Under the outstanding table, when confirmed orders still wait for the platform payout (paid or archived, no `received_at`), one line apart from received money: `Confirmed, awaiting platform payout` bold `text`, then 2 cells, the count `muted`, 2 cells, the total with its currency `text`, 2 cells, `take-home 1,500` `text`. A narrow row drops the take-home whole, then the total, then the count, as a tile's note does; only the heading alone is cut, with `…`, so no figure shows cut short. The line sits one blank row under the table; where the table has 4 rows (80x24) the blank row goes and the line follows the table's selected row directly; only where the table would drop below its heading, header and one row (fewer than 4 rows) the line gives way, so the selected row is never hidden.
+- When the body cannot hold both, the block holding the selection keeps its rows (the drill-down its heading and one row, the table its heading, header and one row) and the other is left out unless it gets as many: the selected row stays on screen.
+- History leaves section 9's next-action column out at Wide (archived and cancelled orders, most of History, have none); score (3 cells) and warranty end (5) sit between the price and the title, a `dim` `·` when unset. The window scrolls as Orders' does, with `↑ n more` and `↓ n more`. Empty: `no orders yet · /new registers one`; filtered to nothing: `no order matches the filter · esc clears it`.
 
-1. Scrim: one pass over `frame.buffer_mut()` for the whole screen: every cell's fg becomes `dim`, `BOLD` and `UNDERLINED` are removed, bg is kept (the selection band stays visible). The popup is then the only live content.
-2. Clear the popup rect (`Clear`), then fill it with `surface`.
-3. Wide-glyph straddle fix, for every row of the rect: if the cell just left of the rect holds a 2-cell symbol, set it to a space; if the cell just right of the rect is a continuation cell (empty symbol), set it to a space. This removes the stray half glyph seen where a CJK character was cut by the popup edge.
+## 13. Bottom dock
 
-Under NO_COLOR the scrim only removes bold and underline.
+### 13.1 Input box
 
-### 12.3 Form anatomy
+A rounded frame 3 rows high across `W - 2`, fill `bg`. Frame `border`, or `accent` when focused. Inside: `❯` then 1 space then the text, so the text starts at column 5; unfocused it shows the placeholder `/ commands · f filter · ? shortcuts` in `dim`. The terminal cursor is the real cursor (`Frame::set_cursor_position`). In filter mode a `muted` count `3 of 9` sits right-aligned inside the frame. A kept filter stays in the unfocused box (`text`) with its count, so a filtered list never looks complete. Text longer than the box keeps its end. Settings takes every key itself, so there the placeholder names Settings' keys instead (`+ - step · enter type · esc close · ? shortcuts`; `enter save · esc cancel` while a value is typed). Money and Detail have no list to filter, so their placeholder leaves `f filter` out: `/ commands · ? shortcuts` (issue 07).
 
-- Rows: the 2-cell left padding (its first cell is the marker column), the label right-aligned in 14 cells (`muted`), 2 cells, the value (`text`).
-- Focused field: `▎` in `accent` in the marker column, the whole inner row on `sel`, the label turns `text`; the terminal cursor sits in the value.
-- Empty unfocused field: a placeholder in italic `dim` (`slug, lowercase-with-dashes`, `short human title`, `e.g. 800`).
-- Select: `‹ cv_ml ›`, arrows `muted`. Toggle: `[x] yes` / `[ ] no`, box `muted`.
-- `$EDITOR` fields: empty shows `Enter opens $EDITOR` (italic `dim`); filled shows the first line in `text` and `(+3 lines)` in `muted`.
-- Validation: under the field, starting at the value column, `! slug already exists` in `unpaid`. The slug is checked when focus leaves a non-empty slug field and again on submit; typing in the field clears its error. Submit is refused while any field has an error; the message row says which.
-- Footer inside the box after one blank row: `Tab next  Space choose  Enter submit  Esc cancel`, keys bold `key`, labels `muted`.
+### 13.2 Command menu
 
-### 12.4 Other popups
+Rows directly under the input box, up to 8 (`↓ n more` when more match): command name in a 14-cell column, then the description. Selected row: `❯` bold `accent` in column 1 (as in dialogs and the picker, so the highlight shows without colour too), name bold `accent`, description `text`. Other rows: name `muted`, description `dim`. A command that does not apply: name and description `dim`, the reason after the description in `dim`. Fuzzy-matched letters in the name are bold, so underline still means only "link". Names start at column 3 (the dock's text column), descriptions at column 17. The reason follows the description after ` · `; the description is cut with `…` first, so the reason stays whole. A highlighted command that does not apply: name bold `accent` (so the highlight shows), description and reason `muted`. When the highlight moves past the eighth row the window follows it; the row under the commands then counts both ends (`↑ 8 more  ↓ 6 more`, `muted`). No match: one `muted` row `no command matches /xyz`. The menu sits between the input box and the status line, which stays.
 
-- Confirm (`x`, `u`, `m`, `U`): the facts as a label/value block (id middle-truncated, kind, size, resulting state shown as its status chip), one blank row, the question in bold `text`, one blank row, `y yes   Esc no`.
-- Refusal (gig-core error): title ` refused `, first line the code in bold (`invalid_state`), then the message verbatim in `text`, wrapped at the popup width.
-- Result: title ` done `, created files in `muted`, the short link underlined `text`, `copied to clipboard` in `muted` (or `clipboard unavailable, link shown above`).
-- Progress: one row, fill `█` plus a partial `▏..▉` in `accent` on a `─` track in `border`, then the percentage in `text` and `12.1 / 18.9 MB` in `muted`. Single PUT: the braille spinner in `accent` at 80 ms per frame plus `uploading` in `muted`. These are the only motion in the app.
-- Help: two columns, `global` and the current view's keys (order keys whenever an order detail is open). Column headings bold. Keys right-aligned in a 4-cell column, bold `key` (a longer key, `Enter`, reaches left into the padding or the gap); label `text`; the right column starts 3 cells after the widest left row; conditional keys add their precondition in `muted`: `when queued or delivered` (`s`), `when delivered` (`p`), `when not archived` (`c`), `when queued or in progress` (`x`), `when a package is checked` (`u`, `m`). Footer: `theme gig-dark   ·   T picks and keeps a theme  , settings`. With Settings open the right column is `settings` and lists its keys. When the keys do not fit, both columns scroll together with `Up`/`Down`/`PgUp`/`PgDn`/`Home`/`End`, with `↑ N above` and `↓ N more` in `muted` as in the detail pane.
+### 13.3 Dialog
 
-### 12.5 Settings overlay and theme picker (TUI-SPEC 8.1)
+Replaces the input box. Rounded frame in `accent` (`unpaid` for `/cancel`), fill `bg`. Inside, top to bottom: title bold in the frame colour; the target line (slug bold `text`, 2 cells, title `muted`); fact lines (`1,600 CNY` `text`, the rest `muted`); one blank row; the question in `text`; the options, `❯ 1. Yes` in `accent` for the chosen one and `  2. Change the amount or date` in `text` for the rest; the footer right-aligned on the last option's row: `esc cancel · ↑↓ or 1-3` in `dim`. Fact lines without a label start at the text column; labelled ones (the archive report's `from`, `to`, `blocked`, `dirty`, `large`, `unsent`, and `warning` lines in any dialog) put the label in a `muted` column as wide as the longest label plus 2. A `blocked` value is `unpaid`, a `warning` value `warranty`, the rest `text`. A `blocked` or `warning` value too long for its row wraps at word boundaries under the value column (it is a reason to read whole); other facts are cut with `…`. A link fact (the Detail package and artifact dialogs) is drawn as everywhere else: the link icon, the link without its scheme underlined `accent`, cut in the middle keeping its last 10 cells. When the dock lacks rows, the facts give way first (the last row shown becomes `↓ n more`, `muted`, counting the fact rows left out), then the target line, then the blank row; the question and the options stay. A dialog with one option (`/archive`'s OK) has the footer `esc close · enter`. Footers count digits up to 9 (`1-9`). Uploader options read `Upload with s3:r2`, `Upload with baidupcs`, and `Copy into folder:vm` for a Folder Copy.
 
-Settings (`,`) replaces the view body; the banner, the message row and the footer stay, as with the full-screen detail. It is a table, so it draws at most 96 cells wide from the left margin; extra width stays margin.
+### 13.4 Form
 
-```
-Settings                                        writes ~/.config/gig/config.toml
-                                                                          (blank)
-Dashboard                                             section: bold text, col 0
-  Theme           tui.theme                  ‹ gig-dark ›
-                  Colour theme: a built-in or a file in the themes directory
-  Icons           tui.icons                  [x] yes  ·  this session no
-                  Nerd Font glyphs next to the text labels
-▎ Refresh         tui.refresh_seconds        61█
-▎                 Auto-refresh period in seconds; 0 turns the timer off
-▎                 ! invalid input: tui.refresh_seconds must be a whole number
-▎                   from 0 to 60
-```
+Replaces the input box. Rounded frame in `border` with the form title in the top edge (bold `text`), fill `bg`. One row per field: label right-aligned in 14 cells (`muted`), 2 cells, value (`text`). Focused field: `sel` band across the inner width, label `text`, `▌` `accent` at the left inner edge, the real cursor in the value. Placeholders `dim`. Select `‹ cv_ml ›`, toggle `[x] yes` / `[ ] no`. A multi-line field shows up to 4 lines in place (ratatui-textarea) and grows the form; `Ctrl+E` opens `$EDITOR`. Validation under the field from the value column: `! slug already exists` in `unpaid`. Footer row: `tab next · ctrl+s submit · ctrl+e editor · esc cancel`, keys `key`, words `dim`.
 
-- Title row: `Settings` bold `text`; `writes <path>` right-aligned in `muted`, the path cut from the left (`…`) so the file name stays.
-- One section per schema section, in schema order: one blank row, the section name in bold `text` at column 0 (as detail section headings), then its rows.
-- A row is two lines. Line 1: marker column, label in 14 cells (`text`; bold on the cursor row, as a selected slug), 2 cells, the key path in `muted` padded to the longest key, 2 cells, the value. Line 2: the schema help in `muted`, starting under the key path. Below a body width of 70 the label column is dropped and the key path starts at column 2.
-- Values follow the form anatomy of 12.3: toggle `[x] yes` / `[ ] no` (box `muted`), select `‹ name ›` (arrows `muted`), numbers and text in `text`, an empty text value `not set` in italic `dim`. While typing, the value is the typed text and the terminal cursor sits after it.
-- The file's value is shown. When the running dashboard uses another one (a flag, a `GIG_TUI_*`/`GIG_GENERAL_*` variable, or `M`), `  ·  this session <value>` follows in `muted` (dot `dim`). When that does not fit, it is `  ·  now <value>`, and the file's value is cut (to no less than 6 cells) before the session value is: the session value is the point of the note. An accepted change applies to the running dashboard over such an override: it is what the user just asked for.
-- The cursor row (all its lines) is on the `sel` band across the table width with the `▎` marker in `accent`, as a selected order.
-- A refusal is the gig-core error verbatim (`invalid input: ...`), `! ` then the text in `unpaid`, on the lines under the help, wrapped with a hanging indent of 2. Interpretation: 12.3 puts form errors at the value column, but these messages are longer than the value column at 80 cells, so they start under the key path like the help line. Typing, Backspace or Esc on the row clears it, and so does the cursor leaving the row (key or click): the refused value was never written, so the message would read as a current error of the value shown. A multi-line error (a config.toml that no longer parses) is shown on one line: `config.toml: toml parse error: TOML parse error at line 1, column 5: unclosed table, expected ']'`, without the source line and `^` marker.
-- Keys: Up/Down (`j`/`k`), Home/End; `r` refreshes as in the views (data and theme files, TUI-SPEC 8.1), except while typing; toggles flip with Space or Enter; integers and the cut ratio step with `+`/`-` (also `=`, Left/Right, `h`/`l`; the ratio by 0.05) and are typed after a digit or Enter; text is typed after Enter; the theme row opens the picker with Enter or Space. While typing: Enter writes, Esc cancels, Backspace and Ctrl+U edit, `q` and `?` are text. A step past the range is sent to gig-core and refused (the error names the range) rather than clamped silently. A static select (none in the schema yet) cycles its options on Enter. Esc or `,` closes.
-- Footer group 1 by the cursor row's kind: `Space toggle`, `+ - step  Enter type`, `Enter choose`, `Enter edit`; while typing `Enter save  Esc cancel`.
-- Scrolling: the list scrolls so the cursor row is whole. `↑ N above` / `↓ N more` (`muted`, right-aligned) take body rows of their own, the first and the last, so they never cover a value or its note. The `↑` row also shows, at column 0 in bold `text`, the section heading of the first row shown (the sticky heading of 8.1). A section heading, and the blank row above it, is never the last row above `↓ N more` (as 9.3). The title row never scrolls. Below 3 body rows there are no indicator rows.
+Cases decided in issue 05:
 
-Theme picker (`T`, or the theme row): a form-width popup (`min(64, W - 4)`, `border` tone, title ` theme `).
+- Columns: the label column starts at column 3 (the dock's text column), so values start at column 19; the value keeps 1 cell clear of the frame's right edge. A long single-line value scrolls to keep the cursor in view while focused and is cut with `…` otherwise; a multi-line value wraps at word or CJK-glyph boundaries.
+- The title names the target after `·`, in sentence case like a dialog title: `Record payment · lake-sediment-paper-opt`, `Add a note · …`, `New order`, `Promote quote draft · pcb-defect-yolo`.
+- The focus band covers every row of the field, its validation row included, and the `▌` marks each of them. A locked field (the slug and `from draft` when promoting) draws its value in `muted` and takes no focus.
+- Placeholders show whenever the field is empty, focused or not; the cursor then sits on their first cell.
+- `ctrl+e editor` is in the footer only while a multi-line field has the focus: elsewhere `Ctrl+E` is the line editor's end-of-line. The footer keys are buttons, as hints are.
+- When the dock lacks rows, multi-line fields give way first (the unfocused ones, then the focused one, down to 1 row each), then the fields around the focused one scroll out, counted as `↑ 2 more` and `↓ 3 more` (`muted`) right-aligned in the frame's top and bottom edges, then the footer. The focused field always stays.
+- There is no text selection (it would need a highlight, and reverse video is banned): `Shift` with the cursor keys moves as without it. `Ctrl+U` deletes to the start of the line, as in the input box.
 
-```
-╭─ theme ──────────────────────────────────────────────────────╮
-│                                                              │
-│▎ gig-dark          current  ██ ██ ██ ██ ██                   │
-│  gig-light                  ██ ██ ██ ██ ██                   │
-│  ...                                                         │
-│  mocha-soft        file     ██ ██ ██ ██ ██                   │
-│  murky             ! missing key "bar"                       │
-│                                                              │
-│  ↑↓ preview  Enter keep  c copy  Esc restore                 │
-╰──────────────────────────────────────────────────────────────╯
-```
+### 13.5 Shortcuts panel and theme picker
 
-- Rows: the catalogue order of 14.2 (built-ins, a shadowing file in its built-in's place, then user files alphabetically), then the files that failed to load. Name column as wide as the longest name (8..20 cells); tag column 7 cells: `current` in `accent` for the theme in use when the picker opened (principle 2: accent marks what is current), else `file` in `muted` for a user theme; then five swatches 1 cell apart: `Aa` in the row's own text on its own bg (a `██` in the bg colour vanishes on a popup fill of the same lightness, which is most dark themes on a dark picker), then `██` in its text, accent, unpaid and warranty.
-- The theme in use whose file was deleted while the dashboard runs is not in the catalogue any more; it is listed first, marked `current`, with the cursor on it, so opening the picker previews nothing else. A deleted file that shadowed a built-in is replaced by that built-in at once (toast, 7.2).
-- Cursor row: `sel` band across the inner width, `▎` marker, name bold.
-- Broken files: name and `! <error>` in `muted`, no swatches, not selectable (the cursor skips them). Interpretation of "listed dimmed": `muted` rather than `dim`, because the error carries information and the dim rule of section 2 forbids that.
-- Live preview: while the picker is open the whole frame, the picker included, is drawn with the highlighted theme. Esc (or `T`) closes and the theme in use comes back, since nothing was changed. Enter writes `tui.theme` through gig-core, applies it, and toasts `saved tui.theme = <name>`; a refusal goes under the Settings row when Settings is open, else to the message row.
-- `c` on a built-in writes `<config_dir>/themes/<name>-copy.toml` in the section 15 format (a comment naming the source, then the 15 slots aligned), creating the directory, and opens it in `$EDITOR` with the TUI suspended. An existing copy is opened as it is, never overwritten. After the editor the catalogue is reloaded and the cursor sits on the copy, previewing it; Enter keeps it. On a user theme `c` shows the `warranty` toast `c copies a built-in; <name> is a theme file already`.
+- Shortcuts (`?`): replaces the input box, no frame, up to three columns of `key  description` (key bold `key` in a column as wide as that column's widest key, 2 cells, description `muted`), grouped `global`, `order`, `package`; the current theme name in the last row (`theme gig-dark (auto)`, `muted`); every key but `↑` `↓` `PgUp` `PgDn` closes it and does nothing else (those four scroll a panel that overflows the dock, and close it when it fits). The groups flow down the columns, column after column, as short as the column count allows; a heading (bold `text`) never ends a column. The column count follows the width and the dock's room: the most columns that show every description whole and fit, else the most that cut none below 12 cells and fit, else the most that cut none below 12 cells (2 at 60 columns, 3 from 80 for Orders; Detail, with its `pgup pgdn`, takes 2 at 80). A panel taller than the dock allows shows what fits and counts the rest on the theme row (`↓ 7 more`, `muted`, right-aligned); the wheel and `↑` `↓` (one row) and `PgUp` `PgDn` (a screen) scroll it, and every other key closes it. Columns start at column 3, like the dock's other text. Orders adds a `draft` group (`D` new draft, `P` promote); Money and History, whose order keys act on their selected row too (TUI-SPEC section 5), add their own group after `order` and `package`: `money`, `history`; Settings shows `settings` and the global keys it honours. A click outside the dock closes it.
+- Theme picker (`T`): replaces the input box, rounded frame `accent` with title `theme`, one row per theme: name, then a five-swatch strip (bg and text as `Aa`, accent, unpaid, warranty, active, 2 cells each); a picker that writes `tui.theme` starts with an `auto` row carrying the swatches of the theme `auto` shows; the highlighted row on `sel`; files that failed to load are `dim` with the error. The whole screen previews the highlighted theme.
 
-### 12.6 Mouse (TUI-SPEC 8.2)
+Cases decided in issue 07:
 
-Mouse support adds no drawing of its own: no hover, no pressed state, no cursor change. The only visible additions are the month drill-down (11.4) and toasts (7.2). Every frame records where it drew what can be clicked; a click resolves against the last frame, the region drawn last winning.
+- Picker rows start at column 3: `❯` (`accent`, bold) on the highlighted row, its name bold; the name column as wide as the longest name (8 to 20 cells); a tag column of 7, `current` in `accent` for the theme the key held at opening, `file` in `muted` for a user theme; then the swatches, the first `Aa` in the theme's text on its bg (a `██` in the bg or the text colour would vanish on a dock of the same lightness, so neither has a block of its own), the others `██`, 1 cell apart. A broken file: its name `dim` and `! <error>` in `muted`, since `dim` never carries a fact alone; it takes no highlight.
+- The title ` theme ` sits bold in the top edge in `accent`. Up to 12 rows show; more scroll with the highlight, counted as `↑ 2 more` and `↓ 3 more` (`muted`) right-aligned in the top and bottom edges, as a form's fields are. The last inner row is the footer `↑↓ preview · enter keep · c copy · esc restore` (keys `key`, words `dim`); its keys are buttons.
+- Settings, restyled to this file's rules: the cursor row's bar is `▌` in `accent` (as a focused form field's), on the `sel` band with its help and error lines; an empty value reads `not set` in `dim`, no italic.
 
-| where | click | double-click | wheel |
-|---|---|---|---|
-| banner tab (number and word) | switches to that view; closes Settings and the full-screen detail | | |
-| Orders, History row (both lines of the selected row) | selects | opens the full-screen detail (at every width) | moves the selection by one row |
-| Drafts row | selects; an open notes pane follows | opens the notes (pane or popup, as `Enter`) | moves the selection |
-| Money outstanding row, drill-down row | jumps to the order (11.4) | | moves the outstanding selection |
-| Money chart slot | picks the month (11.4) | the second click does nothing (it would drop the month again) | |
-| short link (list second line, detail Packages) | copies the full URL, toast `copied ...` | | |
-| detail pane or full-screen detail | | | scrolls 3 rows |
-| Drafts NOTES.md pane | | | moves the draft selection (the pane shows the tail and follows the selection) |
-| footer key hint | presses that key (whole pair: key and label); while the filter is typed it first ends the typing, as Enter; `? keys` while a Settings value is typed opens help | the second click does nothing | |
-| Settings row (its label, help and error lines) | moves the cursor; leaving a row being typed cancels the typing | `Enter` on the row (toggle flips, theme opens the picker, numbers and text start typing) | moves the cursor |
-| popup | a click outside is `Esc` (cancel a confirm, discard a form, close a message or help, restore the theme in the picker) | | scrolls the body (confirm, message, help), moves a pick list or the picker |
-| popup footer hint (`y yes`, `Esc no`, `Enter close`, `Enter submit`, ...) | presses that key | | |
-| form field | focuses it (a filled slug is checked on leaving, as with Tab); on the focused field a toggle flips, a select moves on, an `$EDITOR` field opens the editor | | |
-| pick list item, theme picker row | highlights (the picker previews) | `Enter` (pick, keep) | |
+### 13.6 Activity line
 
-Interpretations made while implementing: hints that name no single key (`1-4`, `+ -`, `↑↓`) are not buttons; the empty-state lines (`N new order`) are text, not buttons; two clicks count as a double-click when they hit the same target within 400 ms; the link in the upload result popup is not clickable (the upload already copied it); moves, drags, releases and the right and middle buttons do nothing, and motion does not redraw. `M` turns capture off for the session (native selection in the terminal) and on again, with a toast; it writes nothing, so Settings shows `this session no` on the `tui.mouse` row at once. Capture is released on quit, on an error, on a panic and while `$EDITOR` runs, and comes back after the editor.
+Above the input box, 0 to 2 rows:
 
-Terminal modes: capture asks for clicks, drags and the wheel only, in SGR encoding (`?1000`, `?1002`, `?1006`), never for every pointer motion (`?1003`), since motion does nothing here and a pointer sweep would queue kilobytes of reports. Turning capture off also resets `?1003` and `?1015`. Leaving the terminal (quit, error, `$EDITOR`) throws away input still queued, so no mouse report reaches the shell or the editor, and the escape codes that restore the terminal are sent even when raw mode cannot be left. Clearing the screen (after `$EDITOR`, Ctrl+L) never asks the terminal for the cursor position. Events already queued are handled before the next frame is drawn, except that a click ends the batch, so the next click is hit-tested against the frame it produced. crossterm 0.29 reads the tty only when new input arrives and stops after the first 1024-byte chunk that yields an event, so the rest of a larger burst would wait for the next key; when bytes are left in the tty, the dashboard asks the terminal for its cursor position (`CSI 6 n`), whose reply is new input that makes crossterm read on, and which it keeps as an internal event (a reply that parses to nothing would leave its blocking read waiting for the next key).
+- spinner row while an upload runs: spinner, `Uploading lake-sediment-paper-opt-v1.0.0…` in `accent`, then `(12s · 34.2 / 80.0 MB)` in `dim`; the same row (spinner, text in `accent`) while a slow call blocks the UI thread (a package dry run, an archive preview, a scaffold);
+- result row: `●` in `active` (done), `unpaid` (refused) or `warranty` (warning), then the message in `text` (a link after it underlined `accent`; a click copies it); refusals quote the gig-core code and message verbatim, `invalid_state: invalid state: paid needs delivered, order is queued`. A refresh error shows here in `unpaid` until the next refresh succeeds, under any newer result.
 
-## 13. Status chips
+The bullet sits at column 3, under the input box's `❯`; the message starts at column 5. Messages are cut with `…`, never wrapped.
 
-Chips are glyph + word in the status colour on the row's own background. No filled pills.
+Cases decided in issue 06:
 
-| state | word | colour slot | glyph |
-|---|---|---|---|
-| delivered | `delivered` | `unpaid` | U+F06A |
-| paid, warranty running | `paid` | `warranty` | U+F132 |
-| paid, warranty over or unset | `paid` | `muted` | U+F132 |
-| in progress | `in progress` | `text` | U+F013 |
-| queued | `queued` | `queued` | U+F017 |
-| archived | `archived` | `archived` | U+F187 |
-| cancelled | `cancelled` | `archived` | U+F05E |
+- The upload's words name the package id (the source can be the zip or, for a Folder Copy of a one-PDF preview, the PDF) or the artifact's file name; a Folder Copy reads `Copying <id> into folder:vm…`, as its dialog option does. Before the uploader's first report the figures are the time alone, `(12s)`. Time reads `12s`, `3m 07s`, `1h 02m`; bytes are both in the total's unit with one decimal (`34.2 / 80.0 MB`, `300 / 900 B`).
+- A short row cuts the words with `…` before the figures, which are what changes; the figures go only when they would leave the words fewer than 12 cells.
+- A slow call on the UI thread takes the spinner row while it runs, over an upload: the UI thread is blocked, so the upload's row could not turn anyway. The activity line stays at 2 rows at most.
+- A result line's link keeps at least 22 cells (a Short Link, `go.jczhang.cc/0a1b2c3d`, whole): the words are cut first. A link longer than its room is cut in the middle keeping its last 10 cells, as section 9 cuts links, so a Pan Share keeps `?pwd=` and its code.
+- The quit dialog during an upload (TUI-SPEC section 6) has the order as its target line and no facts, since the spinner row above it says what is going out; its frame is `accent`, as it starts on and `Esc` chooses the safe option.
 
-`Theme::status_color` keeps the fixed mapping (in progress equals `text`, archived equals cancelled, unpaid differs from warranty); the "warranty over" case is decided by the caller from `warranty_until` and today.
+### 13.7 Status line
 
-## 14. Theme system
+Last row, from column 3 to `W - 3` (the input box's text columns). Left: `?` bold `key` and `for shortcuts` `dim`, 3 cells, `▸▸` `accent`, the view name and `· tab to switch` in `muted` (Settings and Detail: `settings` or `detail` and `· esc to go back`). Right-aligned: the theme name (`gig-dark (auto)` when following the terminal) and `· refreshed 2s ago` in `dim` (`2s`, then `4m`, then `1h`; the loop wakes when the text changes); `· mouse off` appears when capture is off. When the row is short, parts go in this order, the halves always 2 cells apart: `refreshed`, `· tab to switch`, the theme name, `for shortcuts`; `mouse off` stays. `?` and the view indicator are buttons for `?` and `Tab`.
 
-### 14.1 Slots and built-ins
+## 14. Themes
 
-`Theme { name: Cow<'static, str>, bg, surface, sel, border, text, muted, dim, accent, key, unpaid, warranty, queued, archived, bar, bar_now }`, all `Color::Rgb`. In-progress status is `text` by rule, not a slot.
+### 14.1 Built-ins and selection
 
-Built-in themes, `Theme::BUILTIN: [Theme; 8]`, in this order: `gig-dark` (default), `gig-light`, `catppuccin-mocha`, `catppuccin-latte`, `tokyonight`, `gruvbox-dark`, `nord`, `dracula`. Values in section 16.
+Built-ins, in this order: `gig-dark`, `gig-light`, `catppuccin-mocha`, `catppuccin-latte`, `tokyonight`, `gruvbox-dark`, `nord`, `dracula`. Selection, auto mode and the picker: TUI-SPEC.md section 7. Hue logic unchanged: the accent is each theme's signature hue that is not red, amber, green or blue; `active` is the theme's green.
 
-Hue logic: the accent is each theme's signature hue that is not red, amber or blue (gig-dark sea-glass teal, gig-light deep teal, catppuccin mauve, tokyonight magenta, gruvbox aqua, nord aurora purple, dracula purple), so the accent never impersonates a status. Queued is the theme's blue (gruvbox's blue-grey, dracula's cyan). Dark themes sink `surface` below `bg`; light themes raise it to near white, so the `sel` band stays visible inside popups.
+### 14.2 Theme files
 
-### 14.2 Selecting a theme
+Unchanged from the 2026-09-29 design section 15, with 16 keys: the 15 old ones plus `active`, written after `warranty`. A file without `active` is invalid (`theme mocha-soft: missing key "active"`). The name `auto` is reserved for `theme = "auto"`: a file `auto.toml` is reported like a broken file (`theme auto: auto is reserved for following the terminal`).
 
-- Config: `[tui] theme = "nord"` (string, optional).
-- Flag: `--theme <name>` on bare `gig` (and on the `gig tui` alias).
-- Env: `GIG_TUI_THEME=nord`.
-- Precedence stays as today for every `[tui]` key: config file, then flags, then `GIG_TUI_*` (env wins).
-- `light` is an alias inside each layer: `light = true` in config means `theme = "gig-light"` when that same layer sets no `theme`; `--light` means `--theme gig-light` (clap makes the two flags conflict); `GIG_TUI_LIGHT=1` means `GIG_TUI_THEME=gig-light` when `GIG_TUI_THEME` is unset. `light = false` selects nothing.
-- Resolution: the name from the highest layer that sets one; none means `gig-dark`. A user theme file with that name wins over a built-in of the same name.
-- Unknown name, or a user file that fails to load: the TUI opens with `gig-dark` and shows the reason as a `warranty` toast (`unknown theme "nrod", using gig-dark`). Startup is never blocked.
-- `gig --list-themes` prints every available name, one per line, plain text (built-ins in the order above, then user themes alphabetically; a user file shadowing a built-in is listed once, in the built-in position). Broken user files go to stderr as `gig: theme <file>: <reason>`. Exit 0. It needs no terminal and no database.
+### 14.3 Palettes
 
-### 14.3 Cycling
-
-Superseded 2026-09-29 by TUI-SPEC 8.1: `T` no longer cycles, it opens the theme picker (section 12.5), whose Enter writes `tui.theme` through gig-core and whose Esc restores. The help popup footer names the current theme.
-
-### 14.4 Where the theme applies
-
-`bg` is painted on every cell of every frame (the terminal's own background is never shown), `surface` in popups. Text colours come only from the slots; no `Color::Reset` except under NO_COLOR. The one exception is the cell covered by the right half of a wide glyph: a last pass over each frame resets it to the default cell, so that when CJK text moves one cell left, the cell the terminal cleared (the orphaned half of the old glyph) always differs from the previous frame and is redrawn in `bg`.
-
-### 14.5 256-colour terminals
-
-When `COLORTERM` is not `truecolor` or `24bit` (plain tmux without `Tc`, many SSH sessions), each slot is quantised once at load to the nearest xterm-256 index (the 6x6x6 cube 16..231 and the grey ramp 232..255; nearest by squared distance in sRGB) and drawn as `Color::Indexed`. Users force truecolor with `COLORTERM=truecolor`.
-
-### 14.6 NO_COLOR
-
-When `NO_COLOR` is set and non-empty: every slot becomes `Color::Reset`, the `bg` paint is skipped, the selected row keeps the `▎` marker and the bold slug (no band), the active tab keeps its underline, status glyphs and words stay, the chart uses the texture rule of 11.2, and the popup scrim only strips bold and underline.
-
-## 15. Theme file format
-
-- Location: `<config_dir>/themes/<name>.toml`, that is `$XDG_CONFIG_HOME/gig/themes/<name>.toml` (default `~/.config/gig/themes/`), or `$GIG_HOME/config/themes/<name>.toml` when `GIG_HOME` is set. The directory is optional; gig creates it only when `c` in the theme picker copies a built-in into it (section 12.5).
-- Name: the file stem. Allowed: `[a-z0-9][a-z0-9-]*`. A `.toml` file with any other stem is reported like a broken file (`file name must be lowercase letters, digits and -`); files that are not `.toml` are ignored.
-- Content: exactly the 15 slot keys of the built-in themes, each a string `"#rrggbb"` (hex digits in either case). No other keys, no sections, no inheritance. A missing key, an unknown key or a malformed value makes the file invalid; the error names the key (`theme mocha-soft: missing key "bar"`, `theme mocha-soft: "muted" is not #rrggbb`).
-- Contrast on load: the thresholds of section 16.1 are checked; a failing file still loads, and the first failure is shown as a toast (`theme mocha-soft: muted 3.9:1 on sel, needs 4.5`).
-- Loaded when the TUI starts and for `--list-themes`, and again whenever a `.toml` file in the directory is added, removed or gets a new mtime (checked on the refresh tick and on `r`). A changed current theme applies at once with the toast `theme <name> reloaded`; a current file that breaks keeps the colours loaded before, with a `warranty` toast naming the error.
-- Parsed with `toml` into a `BTreeMap<String, String>` (`deny_unknown_fields` semantics implemented by comparing keys), then into `Theme`.
-
-Complete example, `~/.config/gig/themes/mocha-soft.toml` (the catppuccin-mocha values with a softer accent):
-
-```toml
-bg       = "#1e1e2e"
-surface  = "#181825"
-sel      = "#313244"
-border   = "#45475a"
-text     = "#cdd6f4"
-muted    = "#a6adc8"
-dim      = "#7f849c"
-accent   = "#b4befe"
-key      = "#cdd6f4"
-unpaid   = "#f38ba8"
-warranty = "#fab387"
-queued   = "#89b4fa"
-archived = "#969cb4"
-bar      = "#6c7086"
-bar_now  = "#b4befe"
-```
-
-Select it with `gig --theme mocha-soft`, `GIG_TUI_THEME=mocha-soft`, or `[tui] theme = "mocha-soft"`.
-
-## 16. Palettes and contrast
-
-### 16.1 Thresholds (the Rust test enforces all of them for every built-in)
-
-WCAG 2 relative luminance and contrast ratio.
-
-- `text`, `muted`, `accent`, `key`, `unpaid`, `warranty`, `queued`, `archived`: >= 4.5:1 on `bg`, on `sel` and on `surface`.
-- `dim`: >= 3.0:1 on `bg`, `sel` and `surface` (it never carries information alone, section 2).
-- `bar`, `bar_now`: >= 3.0:1 on `bg` (graphical objects).
-- `sel` vs `bg`: 1.10 to 1.40 (a visible band, not a block); `sel` vs `surface`: >= 1.15 (the focused field stays visible in popups).
-- `muted` vs `dim`: >= 1.4 (the two ink steps stay distinguishable; this is why `dim` is not raised to 4.5).
-- `unpaid`, `warranty`, `queued` pairwise different; `bar_now` different from `bar`.
-- `border` is decorative and unchecked; nothing readable is drawn in it.
-
-### 16.2 Palettes
+The 2026-09-29 palettes (section 16.2 there) are kept for every slot except `surface`, whose role moves from popup fill to tile fill, and the new `active`:
 
 | slot | gig-dark | gig-light | catppuccin-mocha | catppuccin-latte | tokyonight | gruvbox-dark | nord | dracula |
 |---|---|---|---|---|---|---|---|---|
-| bg | `#14161a` | `#f7f6f2` | `#1e1e2e` | `#eff1f5` | `#1a1b26` | `#282828` | `#2e3440` | `#282a36` |
-| surface | `#0f1115` | `#ffffff` | `#181825` | `#f9fafb` | `#16161e` | `#1d2021` | `#292e39` | `#21222c` |
-| sel | `#252a32` | `#ebe8df` | `#313244` | `#dce0e8` | `#232538` | `#3c3836` | `#3a4150` | `#33364a` |
-| border | `#2c313a` | `#d8d4c9` | `#45475a` | `#bcc0cc` | `#3b4261` | `#504945` | `#4c566a` | `#44475a` |
-| text | `#dfe2e7` | `#1f2328` | `#cdd6f4` | `#4c4f69` | `#c0caf5` | `#ebdbb2` | `#eceff4` | `#f8f8f2` |
-| muted | `#9ba2ad` | `#565c66` | `#a6adc8` | `#5c5f77` | `#a9b1d6` | `#bdae93` | `#d8dee9` | `#c3c6d9` |
-| dim | `#6e7581` | `#7d838d` | `#7f849c` | `#797c91` | `#737aa2` | `#928374` | `#8a95ab` | `#7181ae` |
-| accent | `#7fc8b6` | `#1d7563` | `#cba6f7` | `#7f2aef` | `#bb9af7` | `#8ec07c` | `#c2a3bb` | `#bd93f9` |
-| key | `#dfe2e7` | `#1f2328` | `#cdd6f4` | `#4c4f69` | `#c0caf5` | `#ebdbb2` | `#eceff4` | `#f8f8f2` |
-| unpaid | `#f26b63` | `#bf2f28` | `#f38ba8` | `#c30f36` | `#f7768e` | `#fe7c6b` | `#ed969c` | `#ff7878` |
-| warranty | `#e6a23c` | `#945600` | `#fab387` | `#9e4d00` | `#e0af68` | `#fabd2f` | `#ebcb8b` | `#ffb86c` |
-| queued | `#6ea8f2` | `#1f5fc0` | `#89b4fa` | `#0a54e6` | `#7aa2f7` | `#89a99c` | `#93b2cd` | `#8be9fd` |
-| archived | `#8d939d` | `#626770` | `#969cb4` | `#5e6170` | `#848cb1` | `#b0a290` | `#a3adbf` | `#9aa0bd` |
-| bar | `#5f6874` | `#898f99` | `#6c7086` | `#86899d` | `#5c6592` | `#7c6f64` | `#717e98` | `#6272a4` |
-| bar_now | `#7fc8b6` | `#1d7563` | `#cba6f7` | `#7f2aef` | `#bb9af7` | `#8ec07c` | `#c2a3bb` | `#bd93f9` |
+| surface | `#1b1e23` | `#eeece5` | `#181825` | `#e6e9ef` | `#16161e` | `#1d2021` | `#3b4252` | `#21222c` |
+| active | `#8fc26a` | `#2d6e1f` | `#a6e3a1` | `#28721c` | `#9ece6a` | `#b8bb26` | `#a3be8c` | `#50fa7b` |
 
-### 16.3 Contrast, computed
+`surface` changes only where a tile must stand out from `bg`: gig-dark (old `#0f1115`, too close to black), gig-light (old `#ffffff`, a tile must sit below a light page), catppuccin-latte (mantle), nord (nord1). The values must pass 14.4; adjust within the hue if a test fails.
 
-Output of the script in 16.5 (ratios to 2 decimals). "(from ...)" marks a value snapped from the editorial proposal to meet 16.1.
+Adjusted when the 14.4 test first ran (2026-12-16), each by steps of HLS lightness as in the 2026-09-29 section 16.5:
 
-#### gig-dark
-| slot | hex | on bg | on sel | on surface | need | ok |
-|---|---|---|---|---|---|---|
-| text | `#dfe2e7` | 13.95 | 11.11 | 14.55 | 4.5 | yes |
-| muted | `#9ba2ad` | 7.04 | 5.61 | 7.35 | 4.5 | yes |
-| accent | `#7fc8b6` | 9.35 | 7.45 | 9.75 | 4.5 | yes |
-| key | `#dfe2e7` | 13.95 | 11.11 | 14.55 | 4.5 | yes |
-| unpaid | `#f26b63` | 6.09 | 4.85 | 6.35 | 4.5 | yes |
-| warranty | `#e6a23c` | 8.28 | 6.59 | 8.64 | 4.5 | yes |
-| queued | `#6ea8f2` | 7.37 | 5.87 | 7.69 | 4.5 | yes |
-| archived | `#8d939d` | 5.86 | 4.67 | 6.11 | 4.5 | yes |
-| dim | `#6e7581` | 3.90 | 3.11 | 4.07 | 3.0 | yes |
-| bar | `#5f6874` | 3.21 | - | - | 3.0 on bg | yes |
-| bar_now | `#7fc8b6` | 9.35 | - | - | 3.0 on bg | yes |
-| border | `#2c313a` | 1.39 | - | - | decorative | - |
-| sel | `#252a32` | 1.26 | - | 1.31 | band: 1.10..1.40 vs bg, >= 1.15 vs surface | yes |
-| surface | `#0f1115` | 1.04 | - | - | popup fill | - |
-| muted/dim | | 1.80 | | | >= 1.4 (steps stay distinct) | yes |
+- catppuccin-latte `active` `#2a7a1e` -> `#28721c`: the proposed value measured 4.07:1 on `sel` and 4.43:1 on `surface`.
+- nord `accent` and `bar_now` `#c2a3bb` -> `#c4a6bd`, `archived` `#a3adbf` -> `#a6b0c1`: nord1 as `surface` is lighter than `bg`, and the old values measured 4.43:1 and 4.45:1 on it.
 
-#### gig-light
-| slot | hex | on bg | on sel | on surface | need | ok |
-|---|---|---|---|---|---|---|
-| text | `#1f2328` | 14.61 | 12.89 | 15.80 | 4.5 | yes |
-| muted | `#565c66` | 6.23 | 5.50 | 6.73 | 4.5 | yes |
-| accent | `#1d7563` | 5.14 | 4.54 | 5.56 | 4.5 | yes |
-| key | `#1f2328` | 14.61 | 12.89 | 15.80 | 4.5 | yes |
-| unpaid | `#bf2f28` | 5.32 | 4.69 | 5.75 | 4.5 | yes |
-| warranty | `#945600` | 5.41 | 4.77 | 5.85 | 4.5 | yes |
-| queued | `#1f5fc0` | 5.62 | 4.96 | 6.08 | 4.5 | yes |
-| archived | `#626770` (from `#646a73`) | 5.26 | 4.64 | 5.69 | 4.5 | yes |
-| dim | `#7d838d` | 3.53 | 3.11 | 3.82 | 3.0 | yes |
-| bar | `#898f99` | 3.01 | - | - | 3.0 on bg | yes |
-| bar_now | `#1d7563` | 5.14 | - | - | 3.0 on bg | yes |
-| border | `#d8d4c9` | 1.37 | - | - | decorative | - |
-| sel | `#ebe8df` | 1.13 | - | 1.23 | band: 1.10..1.40 vs bg, >= 1.15 vs surface | yes |
-| surface | `#ffffff` | 1.08 | - | - | popup fill | - |
-| muted/dim | | 1.76 | | | >= 1.4 (steps stay distinct) | yes |
+With these, every built-in passes 14.4; chip text reaches 4.5:1 at `t <= 0.25`, and `surface` vs `bg` measures 1.05 to 1.24.
 
-#### catppuccin-mocha
-| slot | hex | on bg | on sel | on surface | need | ok |
-|---|---|---|---|---|---|---|
-| text | `#cdd6f4` | 11.34 | 8.69 | 12.14 | 4.5 | yes |
-| muted | `#a6adc8` | 7.37 | 5.65 | 7.89 | 4.5 | yes |
-| accent | `#cba6f7` | 8.07 | 6.19 | 8.64 | 4.5 | yes |
-| key | `#cdd6f4` | 11.34 | 8.69 | 12.14 | 4.5 | yes |
-| unpaid | `#f38ba8` | 7.08 | 5.43 | 7.58 | 4.5 | yes |
-| warranty | `#fab387` | 9.27 | 7.10 | 9.92 | 4.5 | yes |
-| queued | `#89b4fa` | 7.79 | 5.97 | 8.34 | 4.5 | yes |
-| archived | `#969cb4` (from `#9399b2`) | 6.02 | 4.62 | 6.45 | 4.5 | yes |
-| dim | `#7f849c` | 4.44 | 3.40 | 4.75 | 3.0 | yes |
-| bar | `#6c7086` | 3.36 | - | - | 3.0 on bg | yes |
-| bar_now | `#cba6f7` | 8.07 | - | - | 3.0 on bg | yes |
-| border | `#45475a` | 1.80 | - | - | decorative | - |
-| sel | `#313244` | 1.30 | - | 1.40 | band: 1.10..1.40 vs bg, >= 1.15 vs surface | yes |
-| surface | `#181825` | 1.07 | - | - | popup fill | - |
-| muted/dim | | 1.66 | | | >= 1.4 (steps stay distinct) | yes |
+### 14.4 Contrast thresholds (a Rust test enforces all of them for every built-in)
 
-#### catppuccin-latte
-| slot | hex | on bg | on sel | on surface | need | ok |
-|---|---|---|---|---|---|---|
-| text | `#4c4f69` | 7.06 | 6.04 | 7.64 | 4.5 | yes |
-| muted | `#5c5f77` | 5.53 | 4.73 | 5.98 | 4.5 | yes |
-| accent | `#7f2aef` | 5.34 | 4.56 | 5.77 | 4.5 | yes |
-| key | `#4c4f69` | 7.06 | 6.04 | 7.64 | 4.5 | yes |
-| unpaid | `#c30f36` | 5.40 | 4.61 | 5.84 | 4.5 | yes |
-| warranty | `#9e4d00` | 5.28 | 4.51 | 5.72 | 4.5 | yes |
-| queued | `#0a54e6` | 5.42 | 4.64 | 5.87 | 4.5 | yes |
-| archived | `#5e6170` (from `#66697c`) | 5.43 | 4.64 | 5.88 | 4.5 | yes |
-| dim | `#797c91` | 3.64 | 3.11 | 3.94 | 3.0 | yes |
-| bar | `#86899d` | 3.06 | - | - | 3.0 on bg | yes |
-| bar_now | `#7f2aef` | 5.34 | - | - | 3.0 on bg | yes |
-| border | `#bcc0cc` | 1.61 | - | - | decorative | - |
-| sel | `#dce0e8` | 1.17 | - | 1.27 | band: 1.10..1.40 vs bg, >= 1.15 vs surface | yes |
-| surface | `#f9fafb` | 1.08 | - | - | popup fill | - |
-| muted/dim | | 1.52 | | | >= 1.4 (steps stay distinct) | yes |
+- The 2026-09-29 thresholds (section 16.1 there), with `active` added to the 4.5:1 list, and without the `sel` vs `surface` bound (it served focused fields inside popups, which no longer exist).
+- Chip text on chip fill >= 4.5:1 for `unpaid`, `warranty`, `active`, `queued`, `archived` (section 2 computes it; the test checks the result).
+- `surface` vs `bg`: 1.04 to 1.40 (the proposed values measure 1.05 to 1.24). No `surface` vs `sel` bound: a tile is never selected, and the selection band never sits on a tile.
+- `unpaid`, `warranty`, `active`, `queued` pairwise different, and none equal to `accent`.
 
-#### tokyonight
-| slot | hex | on bg | on sel | on surface | need | ok |
-|---|---|---|---|---|---|---|
-| text | `#c0caf5` | 10.59 | 9.34 | 11.14 | 4.5 | yes |
-| muted | `#a9b1d6` | 8.10 | 7.14 | 8.52 | 4.5 | yes |
-| accent | `#bb9af7` | 7.39 | 6.52 | 7.77 | 4.5 | yes |
-| key | `#c0caf5` | 10.59 | 9.34 | 11.14 | 4.5 | yes |
-| unpaid | `#f7768e` | 6.46 | 5.70 | 6.80 | 4.5 | yes |
-| warranty | `#e0af68` | 8.55 | 7.54 | 8.99 | 4.5 | yes |
-| queued | `#7aa2f7` | 6.79 | 5.99 | 7.14 | 4.5 | yes |
-| archived | `#848cb1` (from `#8189af`) | 5.18 | 4.57 | 5.45 | 4.5 | yes |
-| dim | `#737aa2` | 4.10 | 3.61 | 4.31 | 3.0 | yes |
-| bar | `#5c6592` | 3.04 | - | - | 3.0 on bg | yes |
-| bar_now | `#bb9af7` | 7.39 | - | - | 3.0 on bg | yes |
-| border | `#3b4261` | 1.74 | - | - | decorative | - |
-| sel | `#232538` | 1.13 | - | 1.19 | band: 1.10..1.40 vs bg, >= 1.15 vs surface | yes |
-| surface | `#16161e` | 1.05 | - | - | popup fill | - |
-| muted/dim | | 1.98 | | | >= 1.4 (steps stay distinct) | yes |
+### 14.5 256 colours and NO_COLOR
 
-#### gruvbox-dark
-| slot | hex | on bg | on sel | on surface | need | ok |
-|---|---|---|---|---|---|---|
-| text | `#ebdbb2` | 10.75 | 8.45 | 11.95 | 4.5 | yes |
-| muted | `#bdae93` | 6.77 | 5.32 | 7.53 | 4.5 | yes |
-| accent | `#8ec07c` | 7.01 | 5.51 | 7.79 | 4.5 | yes |
-| key | `#ebdbb2` | 10.75 | 8.45 | 11.95 | 4.5 | yes |
-| unpaid | `#fe7c6b` | 5.83 | 4.59 | 6.49 | 4.5 | yes |
-| warranty | `#fabd2f` | 8.69 | 6.84 | 9.67 | 4.5 | yes |
-| queued | `#89a99c` | 5.77 | 4.54 | 6.42 | 4.5 | yes |
-| archived | `#b0a290` (from `#a89984`) | 5.91 | 4.65 | 6.57 | 4.5 | yes |
-| dim | `#928374` | 4.02 | 3.16 | 4.47 | 3.0 | yes |
-| bar | `#7c6f64` | 3.03 | - | - | 3.0 on bg | yes |
-| bar_now | `#8ec07c` | 7.01 | - | - | 3.0 on bg | yes |
-| border | `#504945` | 1.67 | - | - | decorative | - |
-| sel | `#3c3836` | 1.27 | - | 1.41 | band: 1.10..1.40 vs bg, >= 1.15 vs surface | yes |
-| surface | `#1d2021` | 1.11 | - | - | popup fill | - |
-| muted/dim | | 1.68 | | | >= 1.4 (steps stay distinct) | yes |
+Unchanged from the 2026-09-29 design sections 14.5 and 14.6, plus: under NO_COLOR chips are drawn as `[delivered]` without fill, group dots stay as `●`, the selected row keeps `❯` and the bold slug. In 256 colours each slot takes the nearest index (cube or grey ramp) that keeps its rules of 14.4, given the slots placed before it: `bg` first, then `surface` and `sel` off `bg`'s index and within their ranges (so tiles never vanish into the page), the inks at their ratios on the three grounds, the four hues apart from each other and from `accent`, chip fills off `sel`'s index and chip labels at 4.5:1 on their fill. Where the palette has no such index the plain nearest one is used; every built-in theme meets 14.4 in 256 colours (tested).
 
-#### nord
-| slot | hex | on bg | on sel | on surface | need | ok |
-|---|---|---|---|---|---|---|
-| text | `#eceff4` | 10.84 | 8.88 | 11.80 | 4.5 | yes |
-| muted | `#d8dee9` | 9.25 | 7.58 | 10.07 | 4.5 | yes |
-| accent | `#c2a3bb` | 5.50 | 4.51 | 5.99 | 4.5 | yes |
-| key | `#eceff4` | 10.84 | 8.88 | 11.80 | 4.5 | yes |
-| unpaid | `#ed969c` | 5.62 | 4.60 | 6.12 | 4.5 | yes |
-| warranty | `#ebcb8b` | 8.00 | 6.55 | 8.71 | 4.5 | yes |
-| queued | `#93b2cd` | 5.64 | 4.63 | 6.15 | 4.5 | yes |
-| archived | `#a3adbf` | 5.52 | 4.53 | 6.01 | 4.5 | yes |
-| dim | `#8a95ab` | 4.14 | 3.40 | 4.51 | 3.0 | yes |
-| bar | `#717e98` | 3.06 | - | - | 3.0 on bg | yes |
-| bar_now | `#c2a3bb` | 5.50 | - | - | 3.0 on bg | yes |
-| border | `#4c566a` | 1.69 | - | - | decorative | - |
-| sel | `#3a4150` | 1.22 | - | 1.33 | band: 1.10..1.40 vs bg, >= 1.15 vs surface | yes |
-| surface | `#292e39` | 1.09 | - | - | popup fill | - |
-| muted/dim | | 2.23 | | | >= 1.4 (steps stay distinct) | yes |
+## 15. Tests and artifacts
 
-#### dracula
-| slot | hex | on bg | on sel | on surface | need | ok |
-|---|---|---|---|---|---|---|
-| text | `#f8f8f2` | 13.36 | 11.15 | 14.81 | 4.5 | yes |
-| muted | `#c3c6d9` | 8.41 | 7.02 | 9.32 | 4.5 | yes |
-| accent | `#bd93f9` | 5.90 | 4.93 | 6.55 | 4.5 | yes |
-| key | `#f8f8f2` | 13.36 | 11.15 | 14.81 | 4.5 | yes |
-| unpaid | `#ff7878` | 5.57 | 4.65 | 6.17 | 4.5 | yes |
-| warranty | `#ffb86c` | 8.36 | 6.97 | 9.27 | 4.5 | yes |
-| queued | `#8be9fd` | 10.29 | 8.58 | 11.41 | 4.5 | yes |
-| archived | `#9aa0bd` | 5.52 | 4.60 | 6.12 | 4.5 | yes |
-| dim | `#7181ae` | 3.70 | 3.09 | 4.10 | 3.0 | yes |
-| bar | `#6272a4` | 3.03 | - | - | 3.0 on bg | yes |
-| bar_now | `#bd93f9` | 5.90 | - | - | 3.0 on bg | yes |
-| border | `#44475a` | 1.56 | - | - | decorative | - |
-| sel | `#33364a` | 1.20 | - | 1.33 | band: 1.10..1.40 vs bg, >= 1.15 vs surface | yes |
-| surface | `#21222c` | 1.11 | - | - | popup fill | - |
-| muted/dim | | 2.27 | | | >= 1.4 (steps stay distinct) | yes |
+- `TestBackend` renders: every view and dock state at 60x16, 80x24, 120x36 and 200x50, for every built-in theme: no cell outside the frame, no panic; at 80x24 every Orders row shows at least 18 cells of title; the expansion never exceeds 5 lines; Recent is absent with fewer than 4 free rows; tiles collapse when `H < 24` and at Compact.
+- Glyph test: every glyph the renderer emits is in the table of section 5 or is text content.
+- Snapshot artifact: `cargo test -p gig-tui --test shots` writes SVGs of the fixture database to `target/tui-shots/<view>-<state>-<theme>-<W>x<H>.svg`, using the cell-to-SVG writer from the prototype (JetBrainsMono Nerd Font Mono, LXGW WenKai Mono). `rsvg-convert` turns them into PNG for PR descriptions.
 
-### 16.4 Changes from the editorial proposal
+## 16. Printed output
 
-- `surface` moved so the band stays visible in popups (editorial never checked `surface`; gig-light `sel` on its `surface` was 1.03): gig-dark `#1c1f25` -> `#0f1115`, gig-light `#efede7` -> `#ffffff`, catppuccin-latte `#e6e9ef` -> `#f9fafb`, catppuccin-mocha `#181825` (unchanged), tokyonight `#16161e` (unchanged), gruvbox-dark `#32302f` -> `#1d2021`, nord `#3b4252` -> `#292e39`, dracula `#21222c` (unchanged).
-- `archived` held to 4.5 on `sel` as well (editorial allowed 4.0), which snapped five values: gig-light `#646a73` -> `#626770`, catppuccin-mocha `#9399b2` -> `#969cb4`, catppuccin-latte `#66697c` -> `#5e6170`, tokyonight `#8189af` -> `#848cb1`, gruvbox-dark `#a89984` -> `#b0a290`.
-- Everything else is editorial's palette, including its snaps from the upstream theme colours (catppuccin-latte accent, red, peach and blue darkened; gruvbox, nord and dracula reds lightened; four upstream selection colours softened: latte surface0 -> crust, tokyonight `#283457` -> `#232538`, nord nord2 -> `#3a4150`, dracula current-line -> `#33364a`).
+ADR 0003's human views (`gig ls`, `show`, `doctor`, `package ls`, `draft ls`, and the generic renderer for every other command) print sections 2, 3 and 5 on the terminal's own background: what `gig <command>` shows on a terminal instead of the JSON document, which does not change. Cases decided in issue 08:
 
-### 16.5 Contrast script
+- Inks. Output is printed, not painted, so the terminal keeps its background and the inks that must read on any background are its own: `text`, `key` and links in its default colour (links still underlined, underline meaning link), `muted` and `dim` in its grey (SGR 90). Status hues and chip colours come from the dashboard's theme; `auto` takes `theme_dark`, since asking the terminal would need raw mode around every command and could swallow keys typed ahead. A chip carries its own fill, so it reads on a light terminal too. A background colour is written only under a chip. NO_COLOR writes no SGR at all: chips read `[delivered]`. `--no-icons` after the command (or `tui.icons = false`, `GIG_TUI_ICONS`) leaves every icon and the space after it out.
+- Frame. No header, margin, band or dock: output starts at column 0, sized to the terminal's width (100 when unknown). Paths, links and package ids are printed whole, never cut, so they can be copied into the next command; a row may pass the width only by one of them.
+- Result lines (section 13.6): `●` then the message in `text`. A dry run opens the output with `● dry run: nothing changed; add --yes to do it` (`warranty`), then a blank row; each warning closes it as `● warning: <text>` (`warranty`); an error is one line on stderr, `● gig show: <message>  (<code>)` (`unpaid`, command and code `muted`).
+- `gig ls`: section 9's groups and headings, Owed, In warranty, In progress, Queued, then Closed (archived orders still waiting for their payout, and with `--all` every archived and cancelled order; its heading counts them without a total, since a cancelled price was never earned). Totals are per currency (`2 · 1,000 CNY · 50 USD`). Rows sorted by days in status, longest first (`gig ls` and the dashboard count the same calendar days on the local clock). No selection, so the marker column stays blank and every title is `muted`. Columns as section 6.2, except that days stay at every width (no expansion to move them into), the price takes 7 cells below 100 columns and 9 above, widened to the widest price on the page (a money cell is never cut), and the slug column widens to the longest slug while the title keeps 18 cells:
 
-Snapping steps HLS lightness by 0.01 (up on dark themes, down on light ones) until every threshold passes. Port it as a unit test over `Theme::BUILTIN` (the thresholds of 16.1) and reuse the same function for the load-time check of user files.
+  | W | columns |
+  |---|---|
+  | >= 140 | marker 2, type icon 2, slug 28, chip 15, days 5, price 9, title, next action 25 |
+  | 100 .. 139 | marker 2, type icon 2, slug 26, chip 15, days 5, price 9, title |
+  | 80 .. 99 | marker 2, type icon 2, slug 24, chip 15, days 4, price 7, title (18 cells at 80) |
+  | < 80 | marker 2, slug 22, short chip 10, days 4, price 7, title while it gets 10 cells |
 
-```python
-import colorsys
-def lum(h):
-    c = [int(h[i:i+2], 16) / 255 for i in (1, 3, 5)]
-    c = [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
-    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
-def cr(a, b):
-    la, lb = sorted((lum(a), lum(b)), reverse=True)
-    return (la + 0.05) / (lb + 0.05)
-TEXT = ["text", "muted", "accent", "key", "unpaid", "warranty", "queued", "archived"]
-NEED = {**{r: 4.5 for r in TEXT}, "dim": 3.0}
-def worst(t, r):
-    return min(cr(t[r], t[b]) for b in ("bg", "sel", "surface"))
-def step(h, d):
-    r, g, b = [int(h[i:i+2], 16) / 255 for i in (1, 3, 5)]
-    H, L, S = colorsys.rgb_to_hls(r, g, b)
-    r, g, b = colorsys.hls_to_rgb(H, min(1, max(0, L + d)), S)
-    return "#%02x%02x%02x" % tuple(round(x * 255) for x in (r, g, b))
-def snap(t):
-    d = 0.01 if lum(t["bg"]) < 0.2 else -0.01
-    for r, need in NEED.items():
-        while worst(t, r) < need:
-            t[r] = step(t[r], d)
-    for r in ("bar", "bar_now"):
-        while cr(t[r], t["bg"]) < 3.0:
-            t[r] = step(t[r], d)
-    t["key"] = t["text"]
-    return t
-```
-
-## 17. Mockups
-
-Every line below was generated by a script that asserts each line is exactly W display cells (East Asian Wide and Fullwidth = 2) and each screen exactly H lines. Nerd Font glyphs are the real codepoints of section 5 (they show as blank or boxes without a Nerd Font). Data is from the live database on 2026-09-29; the requirement-change and note texts are shortened JOB.md content, with full-width punctuation replaced by ASCII. Colours are not drawn; the annotations say where they go.
-
-### 17.1 Orders, 120x36 (Medium: list 76, gutter 2, pane 40)
-
-Annotations: `gig` bold; `1 Orders` word bold with accent underline; `owed 1,600` bold unpaid. Row 1 is the idle message row. Header, group headings, totals, days, dates and the empty-section line muted. Both `▎` rows are on the `sel` band, marker accent, slug bold. `delivered` glyph and word unpaid; `paid` muted (point-cloud-registration's warranty ended 2026-04-30); `in progress` text. Pane title and section headings bold; link underlined. Footer keys bold, labels muted.
-
-```
- gig   1 Orders   2 Drafts   3 Money   4 History                               owed 1,600  ·  sep 0  ·  2026 29,550 CNY 
-                                                                                                                        
-     order                   status         days     CNY  title                小鼠结肠炎 SERS 光谱分析与图表改版       
-                                                                               sers-colitis-analysis ·  cv_ml · xianyu 
-   owed  2                                         1,600                        delivered · 34 days in status          
- ▎  sers-colitis-analysis    delivered     34d     800  小鼠结肠炎 SERS 光…                                           
- ▎   await client confirmation  ·  sent 08-26  go.jczhang.cc/a30bd870          price          800 CNY                   
-    tk-dtf-compact           delivered      0d     800  TK DTF 生产图纵向…   cut             60%                      
-                                                                               take-home      480 CNY                   
-   paid  1                                         2,800                                                                
-    point-cloud-registrat…   paid         167d   2,800  point-cloud-regist…  Next                                     
-                                                                                 await client confirmation       p paid 
-   in progress  2                                  2,000                                                                
-    bllc-reproduction        in progress    0d   2,000  BLLC 论文模型复现…   Packages  1                              
-    high-value-patent-rev…   in progress    0d       ·  高价值专利识别论文…    sers-colitis-analysis-deliv…2026-08-26 
-                                                                                 full · sent · oss · 08-26              
-                                                                                 go.jczhang.cc/a30bd870                 
-                                                                                                                        
-                                                                               Requirement changes  4                   
-                                                                                 08-21  JC要求把模型优化的验证方案改为  
-                                                                                        客户现有代码重跑方案            
-                                                                                 08-21  JC将Phase 4达标标准改为仅看AUC, 
-                                                                                         四个任务分别AUC>=0.90即可      
-                                                                                 08-22  按代码与历史产物重新确认的用户  
-                                                                                        原始方案执行                    
-                                                                                 08-22  最终DSS模型必须保留OPLS-DA, 继  
-                                                                                        续在现有代码上优化              
-                                                                                                                        
-                                                                               Notes  1                                 
-                                                                                 08-21  quote draft, min/rec/max 300 /  
-                                                                                        800 / 800                       
-                                                                                                                        
-                                                                               no status entries · no client questions  
-                                                                               no scorecard (k records one)             
-                                                                                                                        
- p paid  y copy link  n note  k score   ·   / filter  a archived  N new  , settings  ? keys  q quit                     
-```
-
-### 17.2 Orders, 80x24 (Narrow: list 78, title 21)
-
-```
- gig  1 Orders  2 Drafts  3 Money  4 History               owed 1,600  ·  sep 0 
-                                                                                
-     order                   status         days     CNY  title                 
-                                                                                
-   owed  2                                         1,600                        
- ▎  sers-colitis-analysis    delivered     34d     800  小鼠结肠炎 SERS 光谱… 
- ▎   await client confirmation  ·  sent 08-26  go.jczhang.cc/a30bd870           
-    tk-dtf-compact           delivered      0d     800  TK DTF 生产图纵向压…  
-                                                                                
-   paid  1                                         2,800                        
-    point-cloud-registrat…   paid         167d   2,800  point-cloud-registra… 
-                                                                                
-   in progress  2                                  2,000                        
-    bllc-reproduction        in progress    0d   2,000  BLLC 论文模型复现与…  
-    high-value-patent-rev…   in progress    0d       ·  高价值专利识别论文重… 
-                                                                                
-                                                                                
-                                                                                
-                                                                                
-                                                                                
-                                                                                
-                                                                                
-                                                                                
- Enter detail  p paid  y copy link  n note   ·   / filter  ? keys  q quit       
-```
-
-### 17.3 Money, 120x36
-
-Annotations: tile values bold (`1,600 CNY` unpaid); chart Apr/May/Jun/Jul bars in `bar`, Sep is the current month (zero: its `┈` is in `bar_now`, its month label bold); `─` border, `┈` dim; value labels text; month and year rows muted.
-
-```
- gig   1 Orders   2 Drafts   3 Money   4 History                               owed 1,600  ·  sep 0  ·  2026 29,550 CNY 
-                                                                                                                        
- outstanding                            received in September                  received in 2026                         
- 1,600 CNY                              0 CNY                                  29,550 CNY                               
- take-home 960 · 2 orders               take-home 0                            take-home 17,730 · 4 months              
-                                                                                                                        
- Received per month                                                                         Oct 2025 - Sep 2026  ·  CNY 
-                                                                                                                        
-                                                                           12.9k                                        
-                                                                           █████                                        
-                                                         10.0k             █████                                        
-                                                         ▆▆▆▆▆             █████                                        
-                                                         █████             █████                                        
-                                                         █████             █████                                        
-                                                         █████             █████                                        
-                                                         █████    3.1k     █████    3.6k                                
-                                                         █████    ▃▃▃▃▃    █████    ▆▆▆▆▆                               
-                                                         █████    █████    █████    █████                               
-                                                         █████    █████    █████    █████                               
- ──┈┈┈┈┈────┈┈┈┈┈────┈┈┈┈┈────┈┈┈┈┈────┈┈┈┈┈────┈┈┈┈┈────────────────────────────────────────┈┈┈┈┈────┈┈┈┈┈──           
-    Oct      Nov      Dec      Jan      Feb      Mar      Apr      May      Jun      Jul      Aug      Sep              
-    2025                       2026                                                                                     
-                                                                                                                        
- Outstanding  2               1,600                                                                                     
-     order                      CNY  since  title                                                                        
- ▎  sers-colitis-analysis      800    34d  小鼠结肠炎 SERS 光谱分析与图表改版                                          
-    tk-dtf-compact             800     0d  TK DTF 生产图纵向压缩工具                                                   
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
- Enter open order  y copy link   ·   1-4 views  T theme  , settings  ? keys  q quit                                     
-```
-
-### 17.4 Help popup (72 wide; first rows shown, the real popup lists every key of `help.rs`)
-
-```
-╭─ keys ───────────────────────────────────────────────────────────────╮
-│                                                                      │
-│  global                orders                                        │
-│     ?  keys               s  start      when queued or delivered     │
-│     q  quit               p  paid       when delivered               │
-│     r  refresh            $  price                                   │
-│   1-4  views              c  change     when not archived            │
-│   Tab  next view          n  note                                    │
-│     /  filter             k  scorecard                               │
-│   Esc  close, clear       x  cancel     when queued or in progress   │
-│     T  theme picker       A  archive preview                         │
-│    ↑↓  select             u  upload     when a package is checked    │
-│ Enter  open               m  mark sent  when a package is checked    │
-│                                                                      │
-│  theme gig-dark   ·   T picks and keeps a theme  , settings          │
-│                                                                      │
-╰──────────────────────────────────────────────────────────────────────╯
-```
-
-### 17.5 New order form (64 wide; `slug` focused and invalid)
-
-The `█` stands for the terminal cursor.
-
-```
-╭─ new order ──────────────────────────────────────────────────╮
-│                                                              │
-│▎           slug  sers-colitis-v2█                            │
-│                  ! slug already exists                       │
-│           title  小鼠结肠炎 SERS 二期                        │
-│           price  1200                                        │
-│            type  ‹ cv_ml ›                                   │
-│        material  ~/Downloads/sers-v2.zip                     │
-│        platform  xianyu                                      │
-│    client words  3 lines, Enter opens $EDITOR                │
-│      from draft  [ ] no                                      │
-│                                                              │
-│  Tab next  Space choose  Enter submit  Esc cancel            │
-╰──────────────────────────────────────────────────────────────╯
-```
-
-## 18. Tests
-
-Keep and update the existing `TestBackend` tests (literal strings change: `in_progress` -> `in progress`, `owed 1600` -> `owed 1,600`, `Latest status  (none)` -> the empty-section line; filter and error text move from the hint line to row 1). Add:
-
-- Render at 80x24, 120x36 and 200x50 for every view; no cell outside the frame, no panic, for every built-in theme and with `--no-icons`.
-- 120x36 Orders: every unselected order row shows a title prefix of at least 18 cells; the pane contains no line consisting of a single character; the package link line equals `go.jczhang.cc/...` whole.
-- 80x24 Orders: title column 21 cells; `(no status entry` appears nowhere.
-- `--no-icons`: the slug column starts exactly 2 cells further left.
-- Money at 80x24 and 120x36: all 12 month labels present; a zero month's baseline footprint is `┈`; the chart occupies exactly `h + 4` rows.
-- Popup: after drawing a popup over a CJK row, no continuation cell is left right of the rect; every non-popup cell has fg `dim`.
-- Min size: at 59x16 the only non-blank text is the `gig needs 60x16` line.
-- `theme.rs`: the thresholds of 16.1 over `Theme::BUILTIN`; `status_colours_are_fixed` over every built-in.
-- Theme files: a valid file loads; missing, unknown and malformed keys each give the named error; a user file shadows a built-in; unknown names fall back to gig-dark with a warning.
-- Settings: precedence config < flag < env for `theme`, and the `light` alias per layer.
-- `text.rs`: `group(29550) == "29,550"`, `compact(12850) == "12.9k"`, `compact(800) == "800"`, `compact(10000) == "10.0k"`, middle truncation keeps the last 10 cells.
-- Mouse (`mouse.rs`): regions to targets, the modal layer, hint pairs to keys, double-click timing with injected timestamps; mouse events after a `TestBackend` frame select rows, open the detail on a double-click, switch tabs, press footer and popup hints, close popups from outside, scroll the pane under the pointer, copy links, drill into a month and jump from its rows; `tests/mouse.rs` drives `M` and the `tui.mouse` row through the app in a temp GIG_HOME.
-- CLI: `gig --list-themes` prints 8 names without a database; bare `gig` with stdout not a terminal behaves exactly as today (clap's missing-subcommand error, exit 2); every JSON command's output is unchanged.
-
-## 19. Change list
-
-Rule references are to sections of this file.
-
-| file | change | rules |
-|---|---|---|
-| `crates/gig-cli/src/cli.rs` | `Cli.command: Option<Command>`; `#[command(flatten)] tui: TuiArgs` on `Cli` with `args_conflicts_with_subcommands = true`; `TuiArgs` gains `--theme <NAME>` (conflicts with `--light`) and `--list-themes`; `gig tui` keeps `TuiArgs` and its help says "same as bare gig"; `command_name()` handles `None` | 14.2 |
-| `crates/gig-cli/src/main.rs` | `None` + `--list-themes`: print names, exit 0. `None` with stdin and stdout terminals (`std::io::IsTerminal`): run the TUI. `None` otherwise: emit clap's `MissingSubcommand` error exactly as today (exit 2), so agents see no change. `Some(Tui)`: as today | 14.2, 18 |
-| `crates/gig-cli/src/run.rs` | match arms for the `Option` | |
-| `crates/gig-core/src/config.rs` | `Tui.theme: Option<String>`; `GIG_TUI_THEME` in `apply_overrides`; `Paths::themes_dir() = config_dir/themes`; tests for parse and env | 14.2, 15 |
-| `crates/gig-tui/Cargo.toml` | add `toml` (workspace) | 15 |
-| `crates/gig-tui/src/theme.rs` | new `Theme` slots and `Cow` name; `BUILTIN` with the 8 palettes of 16.2; `by_name`; `OVERDUE_DAYS`; contrast functions and the 16.1 test; quantise-to-256 and NO_COLOR variants; style helpers renamed (`fg` -> `text`, `inactive` -> `archived`, `selection_bg` -> `sel`, `error`/`ok` removed) | 2, 13, 14, 16 |
-| `crates/gig-tui/src/themes.rs` (new) | user theme files: scan, parse, validate, shadow built-ins; `available()` for `--list-themes` and `T` | 15 |
-| `crates/gig-tui/src/lib.rs` | `Opts.theme`; `light` alias per layer; theme resolution with fallback warning; `pub fn list_themes()` | 14.2 |
-| `crates/gig-tui/src/terminal.rs` | colour-mode detection (`COLORTERM`, `NO_COLOR`) | 14.5, 14.6 |
-| `crates/gig-tui/src/app.rs` | `T` cycles themes; toast state with 3 s expiry; filter and errors move to the message row; list selection skips group headings | 7.2, 8.1, 14.3 |
-| `crates/gig-tui/src/ui.rs` | `WidthClass`; frame rows; min-size guard; banner and degradation; message row; footer groups and degradation; pane split per 6.3 replacing `Percentage(55)`; paint `bg` | 6, 7 |
-| `crates/gig-tui/src/help.rs` | contextual footer keys by order state (7.3); help preconditions; `T` in global keys; theme footer | 7.3, 12.4 |
-| `crates/gig-tui/src/popup.rs` | widths, 1/3 placement, padding, tones, scrim, straddle fix, form anatomy (marker, band, cursor, placeholders, `!` errors), confirm/refusal/result/progress styling | 12 |
-| `crates/gig-tui/src/text.rs` | `group(i64)`, `compact(i64)`, `truncate_middle(s, max, keep)` | 3, 9.2, 11.2 |
-| `crates/gig-tui/src/icons.rs` | remove `view`; status glyph table unchanged | 5 |
-| `crates/gig-tui/src/views/mod.rs` | shared column builder, group headings with right-aligned totals, sticky heading, empty-cell dot | 8.1, 10.2 |
-| `crates/gig-tui/src/views/orders.rs` | columns of 6.3, groups, row styles, second-line rules | 6.3, 8 |
-| `crates/gig-tui/src/views/detail.rs` | header block and mini statement, section rules, empty-section line, stacked packages, dated entries capped at 2 lines, scroll indicators, prose measure | 9 |
-| `crates/gig-tui/src/views/drafts.rs` | columns, NOTES.md tail pane at Medium and Wide, empty state | 10.1 |
-| `crates/gig-tui/src/views/history.rs` | columns, empty-cell dots, archived rows | 10.2 |
-| `crates/gig-tui/src/views/money.rs` | tiles, chart geometry, labels, baseline, month and year rows, empty state, outstanding table | 11 |
-| `crates/gig-tui/src/data/money.rs` | month totals keyed for the 12-month window including zero months; per-group totals for headings | 8.1, 11 |
-| `docs/v2/TUI-SPEC.md` | entry, flags, section 3 pointer, section 5 keys, section 7 scope (done with this file) | |
-| `crates/gig-tui/src/settings.rs` (new) | the `,` overlay: state from gig-core's schema, keys by kind, rendering of 12.5 | 12.5 |
-| `crates/gig-tui/src/picker.rs` (new) | the theme picker: rows, swatches, preview, `c` | 12.5 |
-| `crates/gig-tui/src/themes.rs` | `to_toml`, `copy_builtin`, `Stamps` for hot reload, `Catalog.user` | 12.5, 15 |
-| `crates/gig-tui/src/mouse.rs` (new) | hit-test layer: `Target`, `Pane`, `Hits` (recorded by every frame in `UiState`, a modal layer per popup), hint pairs to keys, double-click timing | 12.6 |
-| `crates/gig-tui/src/terminal.rs` | mouse capture on and off (`set_mouse`), released by `leave` on every exit and around `$EDITOR` | 12.6 |
-| `crates/gig-tui/src/app.rs` | `UiState::handle_mouse` (click, double-click, wheel, click outside a popup), `M` and `set_mouse`, `money_month`; the loop reads mouse events and skips redraws for motion | 11.4, 12.6 |
-| views, `ui.rs`, `popup.rs`, `picker.rs`, `settings.rs`, `help.rs` | record their clickable regions and wheel panes while drawing; Money draws the month drill-down; help lists `M` | 11.4, 12.6 |
-| `crates/gig-tui/src/data/money.rs` | `Month.order_ids`, newest payment first | 11.4 |
-| `crates/gig-tui/src/app.rs` | `,` and `T` open the overlay and the picker; `write_setting` through `Config::set_in_file`, applied to theme, icons, refresh timer, mouse flag and `ctx.config`; `tick` re-scans theme files | 12.5, 15 |
-| `docs/v2/TUI-SPEC.md` | section 8 (settings and mouse), `T` and `,` in the key list, hot reload in scope | |
-| `README.md`, `skill/partjob/references/gig.md` | say bare `gig` opens the dashboard in a terminal, `gig tui` stays; mention `--theme` and the themes directory | |
-
-## 20. Deferred
-
-- `theme = "auto"` from the terminal's reported background (OSC 11). Under tmux it needs `allow-passthrough on` and still fails in some setups; not in this round.
-- Month-grouped History.
+  No orders: `no open orders · gig ls --all lists closed ones too` in `muted`.
+- `gig draft ls`: the Quote drafts group of section 9 (pencil icon, slug, chip `draft` in `archived` colours, age in days, title or else material path, `muted`); with `--all`, groups Promoted and Dropped follow (chips `promoted`, `dropped`; a dropped draft shows its reason). No price column. No drafts: `no open drafts`.
+- `gig show`: section 11 without focus or scrolling. The title bold, wrapped whole; the meta line: chip, then `#41 <slug>` in `text` and type, platform, price, cut, take-home, warranty end and a cancellation's reason in `muted`. Sections, each left out when empty: Next (the next action, `none` for a closed order, `· awaiting payout` while the platform has not paid out), Dates (created to cancelled, a label column), Paths (project, archive, materials), Client words, Client packages, Delivery artifacts, Requirement changes, Price history (`1,600 to 1,800  <reason>`), Notes (all of them), Events (the last 10, under `<n> earlier · gig show --json lists all`), Scorecard. Empty packages, artifacts, requirement changes, notes and scorecard are named together last, as in Detail. Dates follow section 11 (`MM-DD`, `YYYY-MM-DD` outside the current year), the warranty end in Next included. Prose and dated entries wrap at the width, at most 76 cells of text.
+- A package or artifact is section 11's item, whole: icon, id, then its facts on the same row when both fit, else on a row of their own under the id; under it the link (link icon, the whole URL with its scheme, so the terminal can open it, then `until MM-DD` in `muted` when it expires) or a Folder Copy's path in `muted`. `gig package ls` is the Client packages section of `show`.
+- `gig doctor`: the verdict as a result line, `● no problems` (`active`), `● 2 problems · 1 warning` (`unpaid`), `● 1 warning` (`warranty`); then Problems, Warnings and Fixed with their counts, each scope once with its messages as a tree under it. Messages carry paths, so they wrap at spaces only, continuation rows 2 cells in, and are never cut.
+- Generic renderer: `label  value` rows, labels `muted` and padded to the widest; a nested value becomes a section whose body is a tree (a bold heading at the top level, a `muted` label deeper); arrays of objects become tables (header `muted`) or, when too wide, blocks; `status` values are chips; URLs are links with the link icon; long prose wraps in a tree under its label.
+- Tests and artifact: the views have unit tests at 80 columns and wider; the E2E test `printed_views_fit_the_terminal_in_the_dashboard_look` runs `gig` on a pty 80 and 120 columns wide over a fixture database, checks the width rule above, `--no-icons`, NO_COLOR and that `--json` prints the same bytes as a pipe, and writes each screen as SVG to `target/cli-shots/<view>-<theme>-on-<dark|light>-<W>.svg` (gig-dark on a dark and a light terminal, gig-light on a light one), for `rsvg-convert`.

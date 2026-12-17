@@ -571,14 +571,14 @@ pub struct CompletionArgs {
 
 #[derive(Args, Debug, Default)]
 pub struct TuiArgs {
-    /// Dashboard theme, a built-in or a themes/<name>.toml file ([tui] theme)
-    #[arg(long, value_name = "NAME", conflicts_with = "light")]
+    /// Dashboard theme: auto follows the terminal's background, or a
+    /// built-in or themes/<name>.toml file pins one ([tui] theme, default auto)
+    #[arg(long, value_name = "NAME|auto")]
     pub theme: Option<String>,
-    /// Same as --theme gig-light ([tui] light)
-    #[arg(long)]
-    pub light: bool,
-    /// Text labels without Nerd Font glyphs ([tui] icons = false)
-    #[arg(long)]
+    /// Text labels without Nerd Font glyphs, in the dashboard and in the
+    /// views printed on a terminal (after the command: `gig ls --no-icons`;
+    /// [tui] icons = false)
+    #[arg(long, global = true)]
     pub no_icons: bool,
     /// Auto-refresh period in seconds, 0 disables ([tui] refresh_seconds, default 2)
     #[arg(long, value_name = "SECONDS")]
@@ -599,7 +599,6 @@ impl TuiArgs {
     pub fn opts(&self) -> gig_tui::Opts {
         gig_tui::Opts {
             theme: self.theme.clone(),
-            light: self.light.then_some(true),
             icons: self.no_icons.then_some(false),
             refresh_seconds: self.refresh,
             mouse: if self.no_mouse {
@@ -622,6 +621,43 @@ mod tests {
             Some(Command::Tui(t)) => t.opts().mouse,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn theme_takes_auto_and_light_is_gone() {
+        let parse = |args: &[&str]| Cli::try_parse_from([&["gig", "tui"], args].concat());
+        let theme = |args: &[&str]| match parse(args).unwrap().command {
+            Some(Command::Tui(t)) => t.opts().theme,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(theme(&[]), None);
+        assert_eq!(theme(&["--theme", "auto"]).as_deref(), Some("auto"));
+        assert_eq!(theme(&["--theme", "nord"]).as_deref(), Some("nord"));
+        let err = parse(&["--light"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+
+    #[test]
+    fn no_icons_goes_after_any_command() {
+        let icons_off = |args: &[&str]| {
+            Cli::try_parse_from([&["gig"], args].concat())
+                .unwrap()
+                .tui
+                .no_icons
+        };
+        assert!(icons_off(&["ls", "--no-icons"]));
+        assert!(icons_off(&["package", "ls", "x", "--no-icons"]));
+        assert!(icons_off(&["--no-icons"]));
+        assert!(!icons_off(&["ls"]));
+        match Cli::try_parse_from(["gig", "tui", "--no-icons"])
+            .unwrap()
+            .command
+        {
+            Some(Command::Tui(t)) => assert_eq!(t.opts().icons, Some(false)),
+            other => panic!("{other:?}"),
+        }
+        // Top-level flags conflict with subcommands, as `--json` does.
+        assert!(Cli::try_parse_from(["gig", "--no-icons", "ls"]).is_err());
     }
 
     #[test]

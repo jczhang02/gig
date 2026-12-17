@@ -1,24 +1,31 @@
-//! Order and draft actions (spec 2.1 and 2.2): which key opens which form,
-//! what a submitted form turns into, and the gig-core call behind it.
+//! Order and draft actions (TUI-SPEC section 5): the forms and numbered
+//! dialogs the commands open, what a submitted form or a chosen option
+//! turns into, and the gig-core call behind it.
 //!
 //! Everything here is terminal-free so tests can drive it with key events and
-//! a `Ctx`: key handlers return an `Effect`, and `App` carries out the effects
-//! that need the terminal ($EDITOR, clipboard). Every service call passes the
-//! order's slug as the key; `None` would resolve the TUI's own cwd.
+//! a `Ctx`: handlers return an `Effect`, and `App` carries out the effects
+//! that need the terminal ($EDITOR, clipboard, uploads). Every service call
+//! passes the order's slug as the key; `None` would resolve the TUI's own
+//! cwd.
 
-use crate::app::{UiState, View};
-use crate::data::{self, OrderRow};
-use crate::popup::{Field, Form, Pick, PickFor, Popup, PopupKey};
+use crate::app::UiState;
+use crate::data::OrderRow;
+use crate::dialog::{Dialog, Fact, Then, Tone};
+use crate::dock::ResultLine;
+use crate::form::{Field, Form, FormKey};
 use crate::upload::{self, UploadJob, UploadKind};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use gig_core::delivery::DryRunUploader;
-use gig_core::models::{Channel, Draft, ProjectType};
+use crate::views::status_word;
+use gig_core::clock::{self, Zone};
+use gig_core::config::Delivery;
+use gig_core::delivery::{DryRunUploader, UploaderName};
+use gig_core::models::{Channel, Draft, OrderStatus, PackageKind, ProjectType};
 use gig_core::money::{format_minor, parse_amount};
-use gig_core::services::{archive, artifacts, drafts, orders, packages, Ctx};
-use gig_core::{clock, Error, Result};
+use gig_core::repo::orders as repo_orders;
+use gig_core::services::{archive, artifacts, drafts, orders, packages, validate_slug, Ctx};
+use gig_core::{Error, Result};
 use std::path::PathBuf;
 
-/// Which form a popup is, and the order it belongs to.
+/// Which form is docked, and the order it belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormKind {
     Paid {
@@ -30,16 +37,20 @@ pub enum FormKind {
     Change {
         slug: String,
     },
+    Note {
+        slug: String,
+    },
     Scorecard {
         slug: String,
     },
     Cancel {
         slug: String,
     },
-    /// `m` after the package pick: channel and note.
-    MarkSent {
+    /// `/sent` after the channel dialog: the optional note.
+    SentNote {
         slug: String,
         package_id: String,
+        channel: String,
     },
     /// `U`: the file path.
     Artifact {
@@ -84,7 +95,7 @@ pub enum Action {
         score: String,
         note: String,
     },
-    /// Only built from a confirmed popup; runs `cancel(yes=true)`.
+    /// Only built from the cancel dialog; runs `cancel(yes=true)`.
     Cancel {
         slug: String,
         reason: String,
@@ -92,16 +103,21 @@ pub enum Action {
     ArchivePreview {
         slug: String,
     },
-    /// `u` after the pick: dry run, then the confirmation popup.
+    /// `/upload` after the package dialog: dry run, then the uploader
+    /// dialog.
     UploadPreview {
         slug: String,
         package_id: String,
     },
-    /// `m` after the form: dry run, then the confirmation popup.
-    SentPreview(MarkSent),
-    /// Only built from a confirmed popup; runs `packages::sent(yes=true)`.
+    /// `/sent` after the package dialog: dry run, then the channel dialog.
+    SentPreview {
+        slug: String,
+        package_id: String,
+    },
+    /// Only built from the note form after the channel dialog; runs
+    /// `packages::sent(yes=true)`.
     MarkSent(MarkSent),
-    /// `U` after the path form: dry run, then the confirmation popup.
+    /// `U` after the path form: dry run, then the uploader dialog.
     ArtifactPreview {
         slug: String,
         path: String,
@@ -115,7 +131,7 @@ pub enum Action {
     },
 }
 
-/// Fields of the New order form (spec 2.1 `N`).
+/// Fields of the New order form (TUI-SPEC section 5 `/new`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NewOrder {
     pub slug: String,
@@ -128,12 +144,12 @@ pub struct NewOrder {
     pub from_draft: bool,
 }
 
-/// Input of `m` (mark sent).
+/// Input of `/sent`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkSent {
     pub slug: String,
     pub package_id: String,
-    /// `phone` or `other`; oss goes through `u`.
+    /// `phone` or `other`; oss, pan and folder go through `/upload`.
     pub channel: String,
     pub note: String,
 }
@@ -145,18 +161,14 @@ pub enum Effect {
     Refresh,
     /// Run a gig-core call (`perform`), then refresh.
     Call(Action),
-    /// Open $EDITOR on field `index` of the open form.
+    /// Ctrl+E: open $EDITOR on field `index` of the docked form.
     EditField(usize),
-    /// Open $EDITOR on an empty note for this order, then `orders::note`.
-    EditNote {
-        slug: String,
-    },
     /// Open $EDITOR on a file in place (JOB.md), then refresh.
     EditFile(PathBuf),
     /// Put a link on the clipboard, or show it when there is none.
     Copy(String),
-    /// Build the job's uploader and run the upload with a progress popup,
-    /// then show and copy the link (`App::upload`).
+    /// Build the job's uploader and start the upload on the worker thread;
+    /// its result line comes when it ends (`App::upload`).
     Upload(UploadJob),
 }
 
@@ -168,323 +180,625 @@ fn project_types() -> Vec<&'static str> {
 /// The draft type select also allows "none".
 const NO_TYPE: &str = "none";
 
-/// Keys of the Orders view and the detail (spec 2.1 table), and of the
-/// Drafts view (2.2). `None` means "not an action key
-/// here", so the caller can pass the key on.
-pub fn view_key(ui: &mut UiState, key: KeyEvent) -> Option<Effect> {
-    // Ctrl and Alt chords are never action keys (raw mode passes Ctrl+S
-    // through); Shift stays allowed for `$`, `A`, `U`, `N`, `P`.
-    if key
-        .modifiers
-        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-    {
-        return None;
-    }
-    let KeyCode::Char(c) = key.code else {
-        return None;
-    };
-    if ui.view == View::Drafts && !ui.detail_open {
-        return drafts_key(ui, c);
-    }
-    // Money: `y` copies the link of the selected outstanding order.
-    if ui.view == View::Money && !ui.detail_open {
-        if c != 'y' {
-            return None;
-        }
-        let id = ui.selected_owed()?;
-        let row = ui.data.order(id)?;
-        return Some(copy_link(ui, row.order.slug.clone(), latest_link(row)));
-    }
-    let order_view = ui.view == View::Orders || ui.detail_open;
-    if !order_view {
-        return None;
-    }
-    if c == 'N' {
-        ui.popup = Some(Popup::Form(new_order_form(None)));
-        return Some(Effect::None);
-    }
-    let row = ui.selected_order()?;
-    let slug = row.order.slug.clone();
-    let effect = match c {
-        's' => Effect::Call(Action::Start { slug }),
-        'p' => open(ui, paid_form(row, &clock::today())),
-        '$' => open(ui, price_form(row)),
-        'c' => open(ui, change_form(row)),
-        'n' => Effect::EditNote { slug },
-        'k' => open(ui, scorecard_form(row)),
-        'x' => open(ui, cancel_form(row)),
-        'A' => Effect::Call(Action::ArchivePreview { slug }),
-        'u' => open_pick(ui, PickFor::Upload { slug }),
-        'm' => open_pick(ui, PickFor::MarkSent { slug }),
-        'U' => open(ui, artifact_form(&slug)),
-        'e' => match data::job_md_edit_path(&row.order) {
-            Ok(p) => Effect::EditFile(p),
-            Err(why) => {
-                ui.popup = Some(Popup::error_text("edit JOB.md", why));
-                Effect::None
-            }
-        },
-        'y' => {
-            let link = latest_link(row);
-            copy_link(ui, slug, link)
-        }
-        _ => return None,
-    };
-    Some(effect)
+// The form docks in place of the input box and takes every key, as a
+// dialog does.
+pub fn open(ui: &mut UiState, form: Form) {
+    ui.dialog = None;
+    ui.focus = crate::dock::Focus::List;
+    ui.command.clear();
+    ui.form = Some(form);
 }
 
-/// `y`: copy `link`, or say on the message row that there is none.
-fn copy_link(ui: &mut UiState, slug: String, link: Option<String>) -> Effect {
-    match link {
-        Some(link) => Effect::Copy(link),
-        None => {
-            ui.toast = Some(crate::app::Toast::warn(format!(
-                "{slug} has no uploaded link yet"
-            )));
-            Effect::None
-        }
-    }
-}
-
-fn drafts_key(ui: &mut UiState, c: char) -> Option<Effect> {
-    match c {
-        'N' => {
-            ui.popup = Some(Popup::Form(new_draft_form()));
-            Some(Effect::None)
-        }
-        'P' => {
-            let draft = ui.selected_draft()?.clone();
-            ui.popup = Some(Popup::Form(new_order_form(Some(&draft))));
-            Some(Effect::None)
-        }
-        _ => None,
-    }
-}
-
-/// Lines of NOTES.md shown by `Enter` in Drafts.
-pub const NOTES_TAIL: usize = 30;
-
-/// `Enter` in Drafts: the tail of the selected draft's NOTES.md (read only).
-/// With `pane` (Medium and Wide) the tail opens as the right pane
-/// instead of a popup.
-pub fn draft_notes(ui: &mut UiState, pane: bool) {
-    let Some(d) = ui.selected_draft() else {
-        return;
-    };
-    if pane {
-        let lines = match drafts::read_notes(d) {
-            Some(text) => {
-                let all: Vec<&str> = text.lines().collect();
-                let skip = all.len().saturating_sub(NOTES_TAIL);
-                all[skip..].iter().map(|l| l.to_string()).collect()
-            }
-            None => vec![format!("no NOTES.md in {}", d.notes_dir)],
-        };
-        ui.notes_pane = Some(crate::app::NotesPane {
-            draft_id: d.id,
-            lines,
-        });
-        return;
-    }
-    let title = format!("notes {}", d.slug);
-    ui.popup = Some(match drafts::read_notes(d) {
-        Some(text) => {
-            let all: Vec<&str> = text.lines().collect();
-            let skip = all.len().saturating_sub(NOTES_TAIL);
-            let mut lines = Vec::new();
-            if skip > 0 {
-                lines.push(format!("({skip} earlier lines)"));
-            }
-            lines.extend(all[skip..].iter().map(|l| l.to_string()));
-            if lines.is_empty() {
-                lines.push("(NOTES.md is empty)".into());
-            }
-            // Opened at the end: the newest notes matter most.
-            Popup::message_at_end(title, lines)
-        }
-        None => Popup::error_text(title, format!("no NOTES.md in {}", d.notes_dir)),
-    });
-}
-
-fn open(ui: &mut UiState, form: Form) -> Effect {
-    ui.popup = Some(Popup::Form(form));
-    Effect::None
-}
-
-/// `u` and `m`: the checked packages of the selected order, or a message
-/// when there are none.
-fn open_pick(ui: &mut UiState, purpose: PickFor) -> Effect {
-    let (slug, title) = match &purpose {
-        PickFor::Upload { slug } => (slug.clone(), format!("upload package {slug}")),
-        PickFor::MarkSent { slug } => (slug.clone(), format!("mark sent {slug}")),
-    };
-    let items: Vec<(String, String)> = ui
-        .selected_order()
-        .map(|row| {
-            upload::checked_packages(row)
-                .into_iter()
-                .map(|p| {
-                    let files = p
-                        .file_count
-                        .map_or(String::new(), |n| format!("  {n} files"));
-                    (
-                        p.package_id.clone(),
-                        format!("{}  {}{files}", p.package_id, p.kind),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    ui.popup = Some(if items.is_empty() {
-        Popup::message(
-            title,
-            vec![
-                format!("{slug} has no checked package to send."),
-                "Have the agent build and check one first.".into(),
-            ],
+fn price_fact(o: &gig_core::models::Order, rest: String) -> Fact {
+    match o.price_minor {
+        Some(p) => Fact::new(
+            format!("{} {}", crate::text::money(p), o.currency),
+            Tone::Text,
         )
-    } else {
-        Popup::Pick(Pick {
-            title,
-            purpose,
-            items,
-            selected: 0,
-        })
-    });
-    Effect::None
-}
-
-/// Enter in a pick list.
-fn picked(ui: &mut UiState, pick: Pick) -> Effect {
-    let Some(package_id) = pick.value().map(str::to_string) else {
-        return Effect::None;
-    };
-    match pick.purpose {
-        PickFor::Upload { slug } => Effect::Call(Action::UploadPreview { slug, package_id }),
-        PickFor::MarkSent { slug } => open(ui, mark_sent_form(&slug, &package_id)),
+        .and(format!("  {rest}"), Tone::Muted),
+        None => Fact::new(format!("no price recorded \u{b7} {rest}"), Tone::Muted),
     }
 }
 
-/// A key while a popup is open. Esc closes any popup.
-pub fn popup_key(ui: &mut UiState, key: KeyEvent) -> Effect {
-    let Some(popup) = ui.popup.as_mut() else {
+// A delivered order starts a revision, as `orders::start` does, so the
+// title says which of the two `1` does.
+pub fn start_dialog(r: &OrderRow) -> Dialog {
+    let o = &r.order;
+    let days = r.days_in_status.map_or(String::new(), |d| format!(" {d}d"));
+    let (title, question) = if o.status == OrderStatus::Delivered {
+        ("Start a revision", "Start a revision of this order?")
+    } else {
+        ("Start work", "Start this order?")
+    };
+    Dialog::new(title, question)
+        .target(&o.slug, &o.title)
+        .fact(price_fact(
+            o,
+            format!(
+                "{}{days} \u{b7} moves to in progress",
+                status_word(o.status)
+            ),
+        ))
+        .choice(
+            "Start",
+            Then::Call(Action::Start {
+                slug: o.slug.clone(),
+            }),
+        )
+        .choice("No", Then::Nothing)
+}
+
+// Yes records the date shown, so what was read is what is written.
+pub fn paid_dialog(r: &OrderRow, today: &str) -> Dialog {
+    let o = &r.order;
+    let mut rest = format!("paid today, {today}");
+    if let Some(p) = o.price_minor {
+        let home = crate::data::money::take_home(p, o.cut_ratio);
+        rest.push_str(&format!(" \u{b7} take-home {}", crate::text::money(home)));
+    }
+    Dialog::new("Record payment", "Record this payment?")
+        .target(&o.slug, &o.title)
+        .fact(price_fact(o, rest))
+        .choice(
+            "Yes",
+            Then::Call(Action::Paid {
+                slug: o.slug.clone(),
+                date: today.to_string(),
+                amount: String::new(),
+            }),
+        )
+        .choice("Change the amount or date", Then::Form(paid_form(r, today)))
+        .choice("No", Then::Nothing)
+}
+
+pub fn cancel_dialog(slug: &str, title: &str, reason: &str) -> Dialog {
+    Dialog::new("Cancel order", "Cancel this order?")
+        .target(slug, title)
+        .fact(Fact::new(reason.trim(), Tone::Text))
+        .fact(Fact::new(
+            "The project directory stays; archive it later.",
+            Tone::Muted,
+        ))
+        .choice(
+            "Cancel the order",
+            Then::Call(Action::Cancel {
+                slug: slug.to_string(),
+                reason: reason.to_string(),
+            }),
+        )
+        .choice("Keep it", Then::Nothing)
+        .danger()
+}
+
+// Quitting ends the process and the upload with it, so the safe option
+// comes first and takes Esc; a form that was open comes back with Wait.
+// The spinner row above the dialog says what is going out.
+pub fn quit_dialog(running: &upload::Running, title: Option<&str>, form: Option<Form>) -> Dialog {
+    let wait = form.map_or(Then::Nothing, Then::Form);
+    Dialog::new(
+        "Quit during an upload",
+        "The upload stops if gig quits now.",
+    )
+    .target(running.job.slug(), title.unwrap_or(""))
+    .choice("Wait for the upload", wait)
+    .choice("Quit anyway (the upload stops)", Then::Quit)
+    .esc_chooses(0)
+}
+
+pub fn discard_dialog(form: Form) -> Dialog {
+    Dialog::new("Discard changes", "Discard what was typed?")
+        .fact(Fact::new(form.title.clone(), Tone::Muted))
+        .choice("Discard", Then::Nothing)
+        .choice("Keep editing", Then::Form(form))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendStep {
+    Upload,
+    Sent,
+}
+
+pub fn package_pick(r: &OrderRow, step: SendStep) -> Dialog {
+    let o = &r.order;
+    let title = match step {
+        SendStep::Upload => "Upload a package",
+        SendStep::Sent => "Mark a package sent",
+    };
+    let mut d = Dialog::new(title, "Which package?").target(&o.slug, &o.title);
+    for p in upload::checked_packages(r) {
+        let files = p
+            .file_count
+            .map_or(String::new(), |n| format!(" \u{b7} {n} files"));
+        let then = match step {
+            SendStep::Upload => Action::UploadPreview {
+                slug: o.slug.clone(),
+                package_id: p.package_id.clone(),
+            },
+            SendStep::Sent => Action::SentPreview {
+                slug: o.slug.clone(),
+                package_id: p.package_id.clone(),
+            },
+        };
+        d = d.choice(
+            format!("{} \u{b7} {}{files}", p.package_id, p.kind),
+            Then::Call(then),
+        );
+    }
+    d.choice("No", Then::Nothing)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sending {
+    pub slug: String,
+    pub title: String,
+    pub package_id: String,
+    pub kind: PackageKind,
+    pub size: u64,
+    pub status: OrderStatus,
+    pub warnings: Vec<String>,
+}
+
+impl Sending {
+    fn facts(&self, d: Dialog) -> Dialog {
+        let after = upload::state_after(self.status, self.kind);
+        let order = if after == self.status {
+            format!("the order stays {}", status_word(after))
+        } else {
+            format!("the order becomes {}", status_word(after))
+        };
+        let mut d = d
+            .target(&self.slug, &self.title)
+            .fact(Fact::new(self.package_id.clone(), Tone::Text))
+            .fact(Fact::new(
+                format!(
+                    "{} \u{b7} {} \u{b7} {order}",
+                    self.kind,
+                    upload::human_size(self.size)
+                ),
+                Tone::Muted,
+            ));
+        for w in &self.warnings {
+            d = d.fact(Fact::labelled("warning", w.clone(), Tone::Warning));
+        }
+        d
+    }
+}
+
+fn uploader_choice(name: &str) -> String {
+    match UploaderName::parse(name) {
+        Ok(UploaderName::Folder(_)) => format!("Copy into {name}"),
+        _ => format!("Upload with {name}"),
+    }
+}
+
+pub fn upload_dialog(s: &Sending, uploaders: &[String]) -> Dialog {
+    let mut d = s.facts(Dialog::new(
+        "Upload a package",
+        "Send it with which uploader?",
+    ));
+    for u in uploaders {
+        let job = UploadJob::new(
+            UploadKind::Package {
+                slug: s.slug.clone(),
+                package_id: s.package_id.clone(),
+            },
+            u,
+        );
+        d = d.choice(uploader_choice(u), Then::Upload(job));
+    }
+    d.choice("No", Then::Nothing)
+}
+
+pub fn sent_dialog(s: &Sending) -> Dialog {
+    let note = |channel: &str| Then::Form(sent_note_form(&s.slug, &s.package_id, channel));
+    s.facts(Dialog::new(
+        "Mark a package sent",
+        "How did it reach the client?",
+    ))
+    .choice("Phone", note("phone"))
+    .choice("Other", note("other"))
+    .choice("No", Then::Nothing)
+}
+
+pub fn artifact_dialog(
+    slug: &str,
+    title: &str,
+    path: &str,
+    size: u64,
+    uploaders: &[String],
+) -> Dialog {
+    let mut d = Dialog::new("Upload an artifact", "Send it with which uploader?")
+        .target(slug, title)
+        .fact(Fact::new(path, Tone::Text))
+        .fact(Fact::new(
+            format!(
+                "{} \u{b7} the order status does not change",
+                upload::human_size(size)
+            ),
+            Tone::Muted,
+        ));
+    for u in uploaders {
+        let job = UploadJob::new(
+            UploadKind::Artifact {
+                slug: slug.to_string(),
+                path: path.into(),
+            },
+            u,
+        );
+        d = d.choice(uploader_choice(u), Then::Upload(job));
+    }
+    d.choice("No", Then::Nothing)
+}
+
+fn listed(items: &[String], total: usize) -> String {
+    if total == 0 {
+        return "none".into();
+    }
+    format!("{total} \u{b7} {}", items.join(", "))
+}
+
+// The dashboard never archives (TUI-SPEC section 6): the agent does, so
+// the report has nothing to choose but OK.
+pub fn archive_dialog(r: &archive::ArchiveReport) -> Dialog {
+    let o = &r.order;
+    let mut d = Dialog::new(
+        "Archive preview",
+        "Have the agent archive this order; the dashboard moves no files.",
+    )
+    .target(&o.slug, &o.title);
+    match (&r.source, &r.destination) {
+        (Some(s), Some(to)) => {
+            d = d
+                .fact(Fact::labelled("from", s.clone(), Tone::Text))
+                .fact(Fact::labelled("to", to.clone(), Tone::Text));
+        }
+        (Some(s), None) => d = d.fact(Fact::labelled("purge", s.clone(), Tone::Text)),
+        _ => {}
+    }
+    for b in &r.blockers {
+        d = d.fact(Fact::labelled("blocked", b.clone(), Tone::Refused));
+    }
+    let large: Vec<String> = r
+        .large_files
+        .iter()
+        .map(|f| format!("{} ({})", f.path, upload::human_size(f.bytes)))
+        .collect();
+    d = d
+        .fact(Fact::labelled(
+            "dirty",
+            listed(&r.git_dirty, r.git_dirty_total),
+            Tone::Text,
+        ))
+        .fact(Fact::labelled(
+            "large",
+            listed(&large, r.large_files_total),
+            Tone::Text,
+        ))
+        .fact(Fact::labelled(
+            "unsent",
+            listed(&r.unsent_packages, r.unsent_packages.len()),
+            Tone::Text,
+        ));
+    for w in &r.warnings {
+        d = d.fact(Fact::labelled("warning", w.clone(), Tone::Warning));
+    }
+    d.choice("OK", Then::Nothing)
+}
+
+// Detail's items (TUI-SPEC 3.2): a package offers what can be done with
+// it from here. While an upload runs, Upload is left out, as the `u` hint
+// leaves the Next line, and a warning says why.
+pub fn detail_package_dialog(
+    r: &OrderRow,
+    p: &gig_core::models::Package,
+    running: Option<&upload::Running>,
+    zone: &Zone,
+) -> Dialog {
+    let o = &r.order;
+    let checked = p.status == gig_core::models::PackageStatus::Checked;
+    let link = package_link(p);
+    let question = match (checked, link) {
+        (true, _) => "Send it to the client?",
+        (false, Some(_)) => "Copy its link?",
+        (false, None) if folder_package(p) => "A Folder Copy has no link.",
+        (false, None) => "It has no link to copy.",
+    };
+    let mut facts = vec![p.kind.to_string(), p.status.to_string()];
+    if let Some(c) = p.channel {
+        let day = p
+            .sent_at
+            .as_deref()
+            .and_then(|s| crate::data::day_part(s, zone));
+        facts.push(match day {
+            Some(d) => format!("{c} {d}"),
+            None => c.to_string(),
+        });
+    }
+    if let Some(n) = p.file_count {
+        facts.push(format!("{n} {}", if n == 1 { "file" } else { "files" }));
+    }
+    let mut d = Dialog::new("Client package", question)
+        .target(&o.slug, &o.title)
+        .fact(Fact::new(p.package_id.clone(), Tone::Text))
+        .fact(Fact::new(facts.join(" \u{b7} "), Tone::Muted));
+    match (link, &p.remote_url) {
+        (Some(l), _) => d = d.fact(Fact::new(l, Tone::Link)),
+        (None, Some(path)) if folder_package(p) => d = d.fact(Fact::new(path.clone(), Tone::Muted)),
+        _ => {}
+    }
+    let slug = o.slug.clone();
+    let id = p.package_id.clone();
+    if checked {
+        match running {
+            Some(run) => {
+                d = d.fact(Fact::labelled(
+                    "warning",
+                    format!("one upload at a time: {} has not finished", run.job.what()),
+                    Tone::Warning,
+                ))
+            }
+            None => {
+                d = d.choice(
+                    "Upload",
+                    Then::Call(Action::UploadPreview {
+                        slug: slug.clone(),
+                        package_id: id.clone(),
+                    }),
+                )
+            }
+        }
+        return d
+            .choice(
+                "Mark sent by hand",
+                Then::Call(Action::SentPreview {
+                    slug,
+                    package_id: id,
+                }),
+            )
+            .choice("No", Then::Nothing);
+    }
+    match link {
+        Some(l) => d
+            .choice("Copy link", Then::Copy(l.to_string()))
+            .choice("No", Then::Nothing),
+        None => d.choice("OK", Then::Nothing),
+    }
+}
+
+pub fn detail_artifact_dialog(r: &OrderRow, a: &gig_core::models::Artifact, zone: &Zone) -> Dialog {
+    let o = &r.order;
+    let link = artifact_link(a);
+    let question = match link {
+        Some(_) => "Copy its link?",
+        None if folder_artifact(a) => "A Folder Copy has no link.",
+        None => "It has no link to copy.",
+    };
+    let mut facts = Vec::new();
+    if let Some(d) = crate::data::day_part(&a.uploaded_at, zone) {
+        facts.push(format!("uploaded {d}"));
+    }
+    if let Some(u) = &a.uploader {
+        facts.push(u.clone());
+    }
+    let mut d = Dialog::new("Delivery artifact", question)
+        .target(&o.slug, &o.title)
+        .fact(Fact::new(
+            a.local_path
+                .clone()
+                .unwrap_or_else(|| crate::views::detail::artifact_name(a)),
+            Tone::Text,
+        ));
+    if !facts.is_empty() {
+        d = d.fact(Fact::new(facts.join(" \u{b7} "), Tone::Muted));
+    }
+    match (link, &a.remote_url) {
+        (Some(l), _) => d = d.fact(Fact::new(l, Tone::Link)),
+        (None, Some(path)) => d = d.fact(Fact::new(path.clone(), Tone::Muted)),
+        _ => {}
+    }
+    match link {
+        Some(l) => d
+            .choice("Copy link", Then::Copy(l.to_string()))
+            .choice("No", Then::Nothing),
+        None => d.choice("OK", Then::Nothing),
+    }
+}
+
+fn offered(delivery: &Delivery) -> Result<Vec<String>> {
+    require_uploader(&delivery.uploader, upload::uploader_options(delivery))
+}
+
+// A dialog with nothing to choose but No would hide why: no uploader at
+// all gives the error a real run gives for an unset one, before any
+// dialog.
+fn require_uploader(default: &str, names: Vec<String>) -> Result<Vec<String>> {
+    if names.is_empty() {
+        UploaderName::parse(default)?;
+    }
+    Ok(names)
+}
+
+// Leaving a filled field checks it, so a refused value shows before
+// submit; Esc on a changed form asks first, as typing is work to lose.
+pub fn form_key(ui: &mut UiState, key: crossterm::event::KeyEvent) -> Effect {
+    let Some(form) = ui.form.as_mut() else {
         return Effect::None;
     };
-    let left = match &*popup {
-        Popup::Form(form) => Some(form.focus),
-        _ => None,
-    };
-    let out = popup.handle_key(key);
-    // Leaving the slug field checks it, so the error shows before submit
-    // (section 12.3). An empty slug is only reported on submit.
-    if let (Some(from), Some(Popup::Form(form))) = (left, ui.popup.as_ref()) {
-        let is_slug = form.fields.get(from).is_some_and(|f| f.label == "slug");
-        if form.focus != from && is_slug && !form.fields[from].value().trim().is_empty() {
-            let mut form = form.clone();
-            validate(ui, &mut form);
-            ui.popup = Some(Popup::Form(form));
-        }
+    let from = form.focus;
+    let out = form.key(key);
+    if form.focus != from {
+        check_left(ui, from);
     }
     match out {
-        PopupKey::None => Effect::None,
-        PopupKey::Close => {
-            // Closing a refusal brings back the form that was refused, with
-            // everything typed; closing anything else forgets it.
-            let refused = matches!(ui.popup, Some(Popup::Message { error: true, .. }));
-            ui.popup = None;
-            let form = ui.last_form.take();
-            if refused {
-                ui.popup = form.map(Popup::Form);
+        FormKey::None => Effect::None,
+        FormKey::Editor(i) => Effect::EditField(i),
+        FormKey::Close => {
+            match ui.form.take() {
+                Some(form) if form.changed() => ui.open_dialog(discard_dialog(form)),
+                _ => ui.last_form = None,
             }
             Effect::None
         }
-        PopupKey::EditField(i) => Effect::EditField(i),
-        PopupKey::Confirmed => match ui.popup.take() {
-            Some(Popup::Confirm { then, .. }) => then,
-            _ => Effect::None,
-        },
-        PopupKey::Submit => match ui.popup.take() {
-            Some(Popup::Form(form)) => {
-                let kept = form.clone();
-                let effect = submit(ui, form);
-                // Kept until the call succeeds (see `perform`).
+        FormKey::Submit => {
+            let Some(form) = ui.form.take() else {
+                return Effect::None;
+            };
+            let kept = form.clone();
+            let effect = submit(ui, form);
+            // Kept until the call succeeds (see `perform`).
+            if matches!(effect, Effect::Call(_)) {
                 ui.last_form = Some(kept);
-                effect
             }
-            Some(Popup::Pick(pick)) => picked(ui, pick),
-            other => {
-                ui.popup = other;
-                Effect::None
-            }
-        },
+            effect
+        }
     }
 }
 
 /// A click on form field `i` (a locked field keeps the focus where it
-/// is). Leaving a filled slug field checks it, as Tab does.
+/// is). Leaving a filled field checks it, as Tab does.
 pub fn focus_field(ui: &mut UiState, i: usize) {
-    let Some(Popup::Form(form)) = ui.popup.as_mut() else {
+    let Some(form) = ui.form.as_mut() else {
         return;
     };
-    if form.fields.get(i).is_none_or(|f| f.locked) || form.focus == i {
-        return;
-    }
     let from = form.focus;
-    form.focus = i;
-    let is_slug = form.fields.get(from).is_some_and(|f| f.label == "slug");
-    if is_slug && !form.fields[from].value().trim().is_empty() {
-        let mut form = form.clone();
-        validate(ui, &mut form);
-        ui.popup = Some(Popup::Form(form));
+    form.focus_on(i);
+    if form.focus != from {
+        check_left(ui, from);
     }
 }
 
-/// Checks that need no database round trip: the slug of a new order or
-/// draft is valid and free. Each problem is set on its field; true when
-/// there is none.
-fn validate(ui: &UiState, form: &mut Form) -> bool {
-    let taken: Vec<&str> = match form.kind {
-        FormKind::NewOrder => ui
-            .data
-            .orders
-            .iter()
-            .map(|r| r.order.slug.as_str())
-            .collect(),
-        FormKind::NewDraft => ui.data.drafts.iter().map(|d| d.slug.as_str()).collect(),
-        _ => return true,
+// An empty field is only reported on submit: tabbing past it is not an
+// answer yet.
+fn check_left(ui: &mut UiState, from: usize) {
+    let Some(form) = ui.form.as_ref() else {
+        return;
     };
-    let Some(field) = form.field_mut("slug") else {
-        return true;
+    let Some(field) = form.fields.get(from) else {
+        return;
     };
+    if field.value().trim().is_empty() {
+        return;
+    }
+    let error = check(ui, &form.kind, field)
+        .err()
+        .map(|e| field_message(&e));
+    if let Some(f) = ui.form.as_mut().and_then(|f| f.fields.get_mut(from)) {
+        f.error = error;
+    }
+}
+
+// gig-core's messages name the counts by these, not by the form's labels.
+const COUNTS: [(&str, &str); 4] = [
+    ("decisions", "decisions"),
+    ("repeat qs", "repeat_questions"),
+    ("cleanups", "cleanups"),
+    ("report reworks", "report_reworks"),
+];
+
+fn core_name(label: &str) -> Option<&'static str> {
+    COUNTS.iter().find(|(l, _)| *l == label).map(|(_, n)| *n)
+}
+
+// gig-core's own parsers (and the snapshot's slugs), so a value gig-core
+// would refuse is caught before anything is written.
+fn check(ui: &UiState, kind: &FormKind, field: &Field) -> Result<()> {
     if field.locked {
-        return true;
+        return Ok(());
     }
-    let slug = field.value().trim().to_string();
-    field.error = if slug.is_empty() {
-        Some("slug is required".into())
-    } else if gig_core::services::validate_slug(&slug).is_err() {
-        Some("lowercase letters, digits, - _ . only".into())
-    } else if taken.contains(&slug.as_str()) {
-        Some("slug already exists".into())
-    } else {
-        None
-    };
-    field.error.is_none()
+    let value = field.value();
+    let v = value.trim();
+    match (kind, field.label.as_str()) {
+        (FormKind::NewOrder | FormKind::NewDraft, "slug") => {
+            validate_slug(v)?;
+            if slug_taken(ui, kind, v) {
+                return Err(Error::InvalidInput("slug already exists".into()));
+            }
+        }
+        (FormKind::Price { .. }, "amount") => {
+            not_negative("price", parse_amount(v)?)?;
+        }
+        (_, "amount") if !v.is_empty() => {
+            not_negative("amount", parse_amount(v)?)?;
+        }
+        (_, "price") if !v.is_empty() => {
+            not_negative("price", parse_amount(v)?)?;
+        }
+        (_, "price delta") if !v.is_empty() => {
+            parse_amount(v)?;
+        }
+        (FormKind::NewOrder, "title") if v.is_empty() => {
+            return Err(Error::InvalidInput("title is empty".into()));
+        }
+        (FormKind::Cancel { .. } | FormKind::Price { .. }, "reason") if v.is_empty() => {
+            return Err(Error::InvalidInput("reason is empty".into()));
+        }
+        (FormKind::Paid { .. }, "date") if !v.is_empty() => {
+            clock::parse_date(v)?;
+        }
+        (FormKind::Scorecard { .. }, label) => {
+            if let Some(name) = core_name(label) {
+                count(name, v)?;
+            }
+        }
+        (FormKind::Artifact { .. }, "path") if v.is_empty() => {
+            return Err(Error::InvalidInput("path is empty".into()));
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
-/// A submitted form: a call, or (for cancel) the typed-`y` confirmation.
+// gig-core's own words, so the field shows what the CLI would say.
+fn not_negative(what: &str, minor: i64) -> Result<()> {
+    if minor < 0 {
+        return Err(Error::InvalidInput(format!("{what} must not be negative")));
+    }
+    Ok(())
+}
+
+fn slug_taken(ui: &UiState, kind: &FormKind, slug: &str) -> bool {
+    match kind {
+        FormKind::NewOrder => ui.data.orders.iter().any(|r| r.order.slug == slug),
+        FormKind::NewDraft => ui.data.drafts.iter().any(|d| d.slug == slug),
+        _ => false,
+    }
+}
+
+// Without the `invalid input:` gig-core's display adds: the result line
+// keeps the code, and the field has few cells.
+pub fn field_message(e: &Error) -> String {
+    match e {
+        Error::InvalidInput(m) => m.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Every field checked, each problem set on its field; the first one
+/// back for the result line.
+fn validate(ui: &UiState, form: &mut Form) -> Option<Error> {
+    let mut first = None;
+    for i in 0..form.fields.len() {
+        let result = check(ui, &form.kind, &form.fields[i]);
+        let f = &mut form.fields[i];
+        f.error = result.as_ref().err().map(field_message);
+        if let (Err(e), None) = (result, &first) {
+            first = Some((i, e));
+        }
+    }
+    let (i, e) = first?;
+    form.focus_on(i);
+    Some(e)
+}
+
+/// A submitted form: a call, or (for cancel) the dialog that confirms it.
+/// A value gig-core's parsers refuse stops it here, under its field.
 fn submit(ui: &mut UiState, mut form: Form) -> Effect {
-    if !validate(ui, &mut form) {
-        let which = form
-            .fields
-            .iter()
-            .find_map(|f| f.error.as_ref().map(|e| format!("{}: {e}", f.label)))
-            .unwrap_or_default();
-        ui.toast = Some(crate::app::Toast::error(which));
-        ui.popup = Some(Popup::Form(form));
+    if let Some(e) = validate(ui, &mut form) {
+        ui.result = Some(ResultLine::refusal(&e));
+        ui.form = Some(form);
         return Effect::None;
     }
-    let f = |label: &str| form.get(label).to_string();
+    let f = |label: &str| form.get(label);
     let action = match &form.kind {
         FormKind::Paid { slug } => Action::Paid {
             slug: slug.clone(),
@@ -501,6 +815,10 @@ fn submit(ui: &mut UiState, mut form: Form) -> Effect {
             description: f("description"),
             delta: f("price delta"),
         },
+        FormKind::Note { slug } => Action::Note {
+            slug: slug.clone(),
+            text: f("text"),
+        },
         FormKind::Scorecard { slug } => Action::Scorecard {
             slug: slug.clone(),
             decisions: f("decisions"),
@@ -511,29 +829,32 @@ fn submit(ui: &mut UiState, mut form: Form) -> Effect {
             note: f("note"),
         },
         FormKind::Cancel { slug } => {
-            ui.popup = Some(Popup::confirm_danger(
-                format!("cancel {slug}"),
-                vec![
-                    format!("Cancel order {slug}?"),
-                    format!("reason: {}", form.get("reason")),
-                    "The project directory stays; archive it later.".into(),
-                ],
-                Effect::Call(Action::Cancel {
-                    slug: slug.clone(),
-                    reason: f("reason"),
-                }),
-            ));
+            let title = ui
+                .data
+                .orders
+                .iter()
+                .find(|r| r.order.slug == *slug)
+                .map_or(String::new(), |r| r.order.title.clone());
+            let d = cancel_dialog(slug, &title, &form.get("reason"));
+            // The dialog's Cancel the order may still be refused: the reason
+            // form comes back then, as typed.
+            ui.last_form = Some(form);
+            ui.open_dialog(d);
             return Effect::None;
         }
-        FormKind::MarkSent { slug, package_id } => Action::SentPreview(MarkSent {
+        FormKind::SentNote {
+            slug,
+            package_id,
+            channel,
+        } => Action::MarkSent(MarkSent {
             slug: slug.clone(),
             package_id: package_id.clone(),
-            channel: f("channel"),
+            channel: channel.clone(),
             note: f("note"),
         }),
         FormKind::Artifact { slug } => Action::ArtifactPreview {
             slug: slug.clone(),
-            path: resolve_artifact_path(ui, slug, form.get("path")),
+            path: resolve_artifact_path(ui, slug, &form.get("path")),
         },
         FormKind::NewOrder => Action::NewOrder(NewOrder {
             slug: f("slug"),
@@ -579,70 +900,202 @@ fn resolve_artifact_path(ui: &UiState, slug: &str, typed: &str) -> String {
     }
 }
 
-/// Text back from $EDITOR for field `index` of the open form.
-pub fn set_edited_field(ui: &mut UiState, index: usize, text: String) {
-    if let Some(Popup::Form(form)) = ui.popup.as_mut() {
+/// Text back from $EDITOR for field `index` of the docked form.
+pub fn set_edited_field(ui: &mut UiState, index: usize, text: &str) {
+    if let Some(form) = ui.form.as_mut() {
         form.set_text(index, text);
     }
 }
 
-/// Current text of field `index` of the open form, for $EDITOR.
+/// Current text of field `index` of the docked form, for $EDITOR.
 pub fn field_text(ui: &UiState, index: usize) -> String {
-    match &ui.popup {
-        Some(Popup::Form(form)) => form
-            .fields
-            .get(index)
-            .map_or(String::new(), |f| f.value().to_string()),
-        _ => String::new(),
+    ui.form
+        .as_ref()
+        .and_then(|f| f.fields.get(index))
+        .map_or_else(String::new, Field::value)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reply {
+    Done(String),
+    // Boxed: a dialog is ten times the size of a result line.
+    Dialog(Box<Dialog>),
+    Created(Box<Created>),
+}
+
+// What `/new` scaffolded: a result line, then the new order's Detail with
+// the files (TUI-SPEC section 5), since a list of paths is something to
+// read rather than a result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Created {
+    pub order_id: i64,
+    pub slug: String,
+    // Relative to the project directory when inside it.
+    pub files: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+impl Created {
+    pub fn from_core(c: &orders::OrderCreated) -> Self {
+        let dev = c.order.dev_path.as_deref().map(std::path::Path::new);
+        let files = c
+            .created_files
+            .iter()
+            .map(|f| {
+                dev.and_then(|d| f.strip_prefix(d).ok())
+                    .unwrap_or(f)
+                    .display()
+                    .to_string()
+            })
+            .collect();
+        Self {
+            order_id: c.order.id,
+            slug: c.order.slug.clone(),
+            files,
+            warnings: c.warnings.clone(),
+        }
+    }
+
+    // The next step first, so a cut line keeps it; Detail lists every
+    // file.
+    pub fn result_line(&self) -> ResultLine {
+        let mut text = format!("registered {} \u{b7} next step: grill", self.slug);
+        if !self.files.is_empty() {
+            text.push_str(&format!(" \u{b7} created {}", self.files.join(", ")));
+        }
+        for w in &self.warnings {
+            text.push_str(&format!(" \u{b7} {w}"));
+        }
+        if self.warnings.is_empty() {
+            ResultLine::done(text)
+        } else {
+            ResultLine::warning(text)
+        }
     }
 }
 
-/// Run `action` and put the outcome in a popup: the result, or the refusal
-/// verbatim. The caller refreshes the snapshot afterwards either way.
+// The field travels with the error so the reopened form can show the
+// message where the refused value is.
+#[derive(Debug)]
+pub struct Refusal {
+    pub error: Error,
+    pub field: Option<&'static str>,
+}
+
+impl From<Error> for Refusal {
+    fn from(error: Error) -> Self {
+        Self { error, field: None }
+    }
+}
+
+// A parse of one field alone: its refusal can only be about that field.
+fn at(label: &'static str) -> impl Fn(Error) -> Refusal {
+    move |error| Refusal {
+        error,
+        field: Some(label),
+    }
+}
+
+// gig-core's service refusals carry no field, but word their messages
+// after the input (`reason is empty`, `score must be 1..5`).
+fn naming(fields: &'static [(&'static str, &'static str)]) -> impl Fn(Error) -> Refusal {
+    move |error| {
+        let text = error.to_string();
+        let field = fields
+            .iter()
+            .find(|(needle, _)| text.contains(needle))
+            .map(|(_, label)| *label);
+        Refusal { error, field }
+    }
+}
+
+/// Run `action` and show the outcome: a result line, a dialog, or a new
+/// order's Detail,
+/// or the refusal verbatim as a red result line with the refused form
+/// back, as typed, the message under the field it refused. The caller
+/// refreshes the snapshot afterwards either way.
 pub fn perform(ctx: &Ctx, ui: &mut UiState, action: &Action) {
+    // Dialogs opened before the upload started can still offer these.
+    let lifecycle = match action {
+        Action::Start { slug }
+        | Action::Paid { slug, .. }
+        | Action::Cancel { slug, .. }
+        | Action::SentPreview { slug, .. } => Some(slug.as_str()),
+        Action::MarkSent(m) => Some(m.slug.as_str()),
+        _ => None,
+    };
+    if let Some(refusal) = upload::busy_with(ui.upload.as_ref(), lifecycle) {
+        ui.result = Some(refusal);
+        return;
+    }
     match run(ctx, action) {
-        Ok(Some(p)) => {
-            ui.popup = Some(p);
+        Ok(Reply::Done(text)) => {
+            ui.result = Some(ResultLine::done(text));
             ui.last_form = None;
         }
-        Ok(None) => ui.last_form = None,
-        // `last_form` stays: closing the refusal reopens the form.
-        Err(e) => ui.popup = Some(Popup::error(&e)),
+        Ok(Reply::Created(c)) => {
+            ui.result = Some(c.result_line());
+            ui.last_form = None;
+            ui.show_created(*c);
+        }
+        Ok(Reply::Dialog(d)) => {
+            ui.open_dialog(*d);
+            ui.last_form = None;
+        }
+        Err(r) => {
+            ui.result = Some(ResultLine::refusal(&r.error));
+            let Some(mut form) = ui.last_form.take() else {
+                return;
+            };
+            if let Some(label) = r.field {
+                form.refuse(label, field_message(&r.error));
+            }
+            open(ui, form);
+        }
     }
+}
+
+fn order_title(ctx: &Ctx, slug: &str) -> Result<String> {
+    Ok(repo_orders::resolve(&ctx.conn, slug)?.title)
 }
 
 /// The gig-core call behind `action`, with the same arguments the CLI passes.
-/// Returns a popup when the result has something to show.
-pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
+pub fn run(ctx: &Ctx, action: &Action) -> std::result::Result<Reply, Refusal> {
     match action {
         Action::Start { slug } => {
             let o = orders::start(ctx, Some(slug))?;
-            Ok(Some(done(
-                format!("start {slug}"),
-                vec![format!("started {slug}: now {}", o.status)],
-            )))
+            Ok(Reply::Done(format!("started {slug}: now {}", o.status)))
         }
         Action::Paid { slug, date, amount } => {
-            let amount = opt_amount(amount)?;
-            let o = orders::paid(ctx, Some(slug), non_empty(date), amount, None, None)?;
-            let mut lines = vec![format!("{slug} is {}", o.status)];
+            let date = non_empty(date);
+            if let Some(d) = date {
+                clock::parse_date(d).map_err(at("date"))?;
+            }
+            let amount = opt_amount(amount).map_err(at("amount"))?;
+            let o = orders::paid(ctx, Some(slug), date, amount, None, None)
+                .map_err(naming(&[("amount must", "amount")]))?;
+            let mut parts = vec![format!("{slug} is {}", o.status)];
             if let Some(p) = &o.paid_at {
-                lines.push(format!("paid: {p}"));
+                parts.push(format!("paid {p}"));
             }
             if let Some(w) = &o.warranty_until {
-                lines.push(format!("warranty until {w}"));
+                parts.push(format!("warranty until {w}"));
             }
-            Ok(Some(done(format!("paid {slug}"), lines)))
+            Ok(Reply::Done(parts.join(" \u{b7} ")))
         }
         Action::Price {
             slug,
             amount,
             reason,
         } => {
-            let o = orders::price(ctx, Some(slug), parse_amount(amount)?, reason.trim())?;
-            Ok(Some(done(
-                format!("price {slug}"),
-                vec![format!("{slug} price is now {}", minor_text(o.price_minor))],
+            let amount = parse_amount(amount).map_err(at("amount"))?;
+            let o = orders::price(ctx, Some(slug), amount, reason.trim()).map_err(naming(&[
+                ("price must", "amount"),
+                ("reason is empty", "reason"),
+            ]))?;
+            Ok(Reply::Done(format!(
+                "{slug} price is now {}",
+                minor_text(o.price_minor)
             )))
         }
         Action::Change {
@@ -650,22 +1103,20 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
             description,
             delta,
         } => {
-            let delta = opt_amount(delta)?.unwrap_or(0);
-            let shown = orders::change(ctx, Some(slug), description, delta)?;
-            Ok(Some(done(
-                format!("change {slug}"),
-                vec![
-                    format!("recorded a requirement change for {slug}"),
-                    format!("price: {}", minor_text(shown.order.price_minor)),
-                ],
+            let delta = opt_amount(delta).map_err(at("price delta"))?.unwrap_or(0);
+            let shown = orders::change(ctx, Some(slug), description, delta).map_err(naming(&[
+                ("description is empty", "description"),
+                ("has no price to change", "price delta"),
+                ("price must", "price delta"),
+            ]))?;
+            Ok(Reply::Done(format!(
+                "recorded a requirement change for {slug} \u{b7} price {}",
+                minor_text(shown.order.price_minor)
             )))
         }
         Action::Note { slug, text } => {
-            orders::note(ctx, Some(slug), text)?;
-            Ok(Some(done(
-                format!("note {slug}"),
-                vec![format!("added a note to {slug}")],
-            )))
+            orders::note(ctx, Some(slug), text).map_err(naming(&[("note is empty", "text")]))?;
+            Ok(Reply::Done(format!("added a note to {slug}")))
         }
         Action::Scorecard {
             slug,
@@ -676,29 +1127,29 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
             score,
             note,
         } => {
-            orders::scorecard(
-                ctx,
-                Some(slug),
-                &orders::ScorecardInput {
-                    decisions: count("decisions", decisions)?,
-                    repeat_questions: count("repeat_questions", repeat_questions)?,
-                    cleanups: count("cleanups", cleanups)?,
-                    report_reworks: count("report_reworks", report_reworks)?,
-                    score: count("score", score)?,
-                    note: non_empty(note).map(str::to_string),
-                },
-            )?;
-            Ok(Some(done(
-                format!("scorecard {slug}"),
-                vec![format!("saved the scorecard of {slug}")],
-            )))
+            let input = orders::ScorecardInput {
+                decisions: count("decisions", decisions).map_err(at("decisions"))?,
+                repeat_questions: count("repeat_questions", repeat_questions)
+                    .map_err(at("repeat qs"))?,
+                cleanups: count("cleanups", cleanups).map_err(at("cleanups"))?,
+                report_reworks: count("report_reworks", report_reworks)
+                    .map_err(at("report reworks"))?,
+                score: count("score", score).map_err(at("score"))?,
+                note: non_empty(note).map(str::to_string),
+            };
+            // The score is a 1..5 select, so its refusal cannot come back.
+            orders::scorecard(ctx, Some(slug), &input).map_err(naming(&[
+                ("decisions must", "decisions"),
+                ("repeat_questions must", "repeat qs"),
+                ("cleanups must", "cleanups"),
+                ("report_reworks must", "report reworks"),
+            ]))?;
+            Ok(Reply::Done(format!("saved the scorecard of {slug}")))
         }
         Action::Cancel { slug, reason } => {
-            let r = orders::cancel(ctx, Some(slug), reason, true)?;
-            Ok(Some(done(
-                format!("cancel {slug}"),
-                vec![format!("{slug} is {}", r.order.status)],
-            )))
+            let r = orders::cancel(ctx, Some(slug), reason, true)
+                .map_err(naming(&[("reason is empty", "reason")]))?;
+            Ok(Reply::Done(format!("{slug} is {}", r.order.status)))
         }
         Action::ArchivePreview { slug } => {
             let report = archive::archive(
@@ -712,7 +1163,7 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
                     full: false,
                 },
             )?;
-            Ok(Some(archive_popup(&report)))
+            Ok(Reply::Dialog(Box::new(archive_dialog(&report))))
         }
         Action::UploadPreview { slug, package_id } => {
             let dry = packages::upload(
@@ -722,64 +1173,31 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
                 false,
                 &DryRunUploader::default(),
             )?;
-            let kind = dry.package.kind;
-            let mut lines = vec![
-                format!("Upload package {package_id} of {slug}?"),
-                format!("kind: {kind}"),
-                format!(
-                    "size: {} ({} bytes)",
-                    upload::human_size(dry.size),
-                    dry.size
-                ),
-                format!(
-                    "order: {} -> {}",
-                    dry.order_status,
-                    upload::state_after(dry.order_status, kind)
-                ),
-            ];
-            lines.extend(dry.warnings.iter().map(|w| format!("warning: {w}")));
-            lines.push("The link is copied to the clipboard when done.".into());
-            Ok(Some(Popup::confirm(
-                format!("upload {package_id}"),
-                lines,
-                Effect::Upload(UploadJob::new(
-                    UploadKind::Package {
-                        slug: slug.clone(),
-                        package_id: package_id.clone(),
-                    },
-                    &ctx.config.delivery,
-                )),
-            )))
+            let uploaders = offered(&ctx.config.delivery)?;
+            let s = Sending {
+                slug: slug.clone(),
+                title: order_title(ctx, slug)?,
+                package_id: package_id.clone(),
+                kind: dry.package.kind,
+                size: dry.size,
+                status: dry.order_status,
+                warnings: dry.warnings,
+            };
+            Ok(Reply::Dialog(Box::new(upload_dialog(&s, &uploaders))))
         }
-        Action::SentPreview(m) => {
-            let channel = Channel::parse(&m.channel)?;
-            let note = non_empty(&m.note);
-            let dry = packages::sent(ctx, Some(&m.slug), &m.package_id, channel, note, false)?;
-            let kind = dry.package.kind;
-            let mut lines = vec![
-                format!(
-                    "Record {} of {} as sent via {channel}?",
-                    m.package_id, m.slug
-                ),
-                format!("kind: {kind}"),
-                format!(
-                    "size: {} ({} bytes)",
-                    upload::human_size(dry.size),
-                    dry.size
-                ),
-                format!(
-                    "order: {} -> {}",
-                    dry.order_status,
-                    upload::state_after(dry.order_status, kind)
-                ),
-                format!("note: {}", note.unwrap_or("(none)")),
-            ];
-            lines.extend(dry.warnings.iter().map(|w| format!("warning: {w}")));
-            Ok(Some(Popup::confirm(
-                format!("mark sent {}", m.package_id),
-                lines,
-                Effect::Call(Action::MarkSent(m.clone())),
-            )))
+        Action::SentPreview { slug, package_id } => {
+            // The channel is asked next; any hand channel checks the same.
+            let dry = packages::sent(ctx, Some(slug), package_id, Channel::Phone, None, false)?;
+            let s = Sending {
+                slug: slug.clone(),
+                title: order_title(ctx, slug)?,
+                package_id: package_id.clone(),
+                kind: dry.package.kind,
+                size: dry.size,
+                status: dry.order_status,
+                warnings: dry.warnings,
+            };
+            Ok(Reply::Dialog(Box::new(sent_dialog(&s))))
         }
         Action::MarkSent(m) => {
             let channel = Channel::parse(&m.channel)?;
@@ -791,44 +1209,34 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
                 non_empty(&m.note),
                 true,
             )?;
-            Ok(Some(Popup::message(
-                format!("sent {}", m.package_id),
-                vec![
-                    format!("recorded {} as sent via {channel}", m.package_id),
-                    format!("order: {}", r.order_status),
-                ],
+            Ok(Reply::Done(format!(
+                "recorded {} as sent via {channel} \u{b7} order {}",
+                m.package_id, r.order_status
             )))
         }
         Action::ArtifactPreview { slug, path } => {
             if path.trim().is_empty() {
-                return Err(Error::InvalidInput("path is empty".into()));
+                return Err(at("path")(Error::InvalidInput("path is empty".into())));
             }
             let file = upload::expand_home(path);
-            let dry = artifacts::upload(ctx, Some(slug), &file, false, &DryRunUploader::default())?;
-            Ok(Some(Popup::confirm(
-                format!("upload artifact {slug}"),
-                vec![
-                    format!("Upload {} for {slug}?", dry.local_path),
-                    format!(
-                        "size: {} ({} bytes)",
-                        upload::human_size(dry.size),
-                        dry.size
-                    ),
-                    "The order status does not change.".into(),
-                    "The link is copied to the clipboard when done.".into(),
-                ],
-                Effect::Upload(UploadJob::new(
-                    UploadKind::Artifact {
-                        slug: slug.clone(),
-                        path: dry.local_path.into(),
-                    },
-                    &ctx.config.delivery,
-                )),
-            )))
+            // Everything but the order's own state is about the file.
+            let dry = artifacts::upload(ctx, Some(slug), &file, false, &DryRunUploader::default())
+                .map_err(|e| {
+                    let field = (!matches!(e, Error::InvalidState(_))).then_some("path");
+                    Refusal { error: e, field }
+                })?;
+            let uploaders = offered(&ctx.config.delivery)?;
+            Ok(Reply::Dialog(Box::new(artifact_dialog(
+                slug,
+                &order_title(ctx, slug)?,
+                &dry.local_path,
+                dry.size,
+                &uploaders,
+            ))))
         }
         Action::NewOrder(n) => {
-            let price_minor = opt_amount(&n.price)?;
-            let project_type = ProjectType::parse(&n.project_type)?;
+            let price_minor = opt_amount(&n.price).map_err(at("price"))?;
+            let project_type = ProjectType::parse(&n.project_type).map_err(at("type"))?;
             let created = orders::new(
                 ctx,
                 &orders::NewOrderInput {
@@ -847,8 +1255,16 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
                     adopt_status: None,
                     no_scaffold: false,
                 },
-            )?;
-            Ok(Some(new_order_popup(&created)))
+            )
+            .map_err(naming(&[
+                ("invalid slug", "slug"),
+                ("already exists", "slug"),
+                ("not found: draft ", "slug"),
+                ("invalid state: draft ", "slug"),
+                ("price must", "price"),
+                ("title is empty", "title"),
+            ]))?;
+            Ok(Reply::Created(Box::new(Created::from_core(&created))))
         }
         Action::NewDraft {
             slug,
@@ -858,7 +1274,7 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
         } => {
             let project_type = match project_type.trim() {
                 "" | NO_TYPE => None,
-                t => Some(ProjectType::parse(t)?),
+                t => Some(ProjectType::parse(t).map_err(at("type"))?),
             };
             let created = drafts::new(
                 ctx,
@@ -866,38 +1282,35 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
                 non_empty(title),
                 non_empty(material),
                 project_type,
-            )?;
-            Ok(Some(Popup::message(
-                format!("draft {}", created.draft.slug),
-                vec![
-                    format!("created draft {}", created.draft.slug),
-                    format!("notes: {}", created.notes_path.display()),
-                ],
+            )
+            .map_err(naming(&[
+                ("invalid slug", "slug"),
+                ("already exists", "slug"),
+            ]))?;
+            Ok(Reply::Done(format!(
+                "created draft {} \u{b7} notes {}",
+                created.draft.slug,
+                created.notes_path.display()
             )))
         }
     }
 }
 
-/// Result popup of a write, so no write goes unacknowledged.
-fn done(title: String, lines: Vec<String>) -> Popup {
-    Popup::done(title, lines)
-}
-
 impl Action {
-    /// Text of the busy popup drawn before a call that can take a while on
+    /// Text of the spinner row drawn before a call that can take a while on
     /// the UI thread (hashing a package, walking a project, scaffolding);
     /// `None` for quick database writes.
     pub fn busy_text(&self) -> Option<&'static str> {
         match self {
-            Action::UploadPreview { .. } | Action::SentPreview(_) | Action::MarkSent(_) => {
-                Some("checking the package...")
+            Action::UploadPreview { .. } | Action::SentPreview { .. } | Action::MarkSent(_) => {
+                Some("checking the package\u{2026}")
             }
-            Action::ArtifactPreview { .. } => Some("reading the file..."),
+            Action::ArtifactPreview { .. } => Some("reading the file\u{2026}"),
             Action::ArchivePreview { .. } => {
-                Some("checking the project (dirty files, large files)...")
+                Some("checking the project (dirty files, large files)\u{2026}")
             }
-            Action::NewOrder(_) => Some("creating the project directory..."),
-            Action::NewDraft { .. } => Some("creating the draft..."),
+            Action::NewOrder(_) => Some("creating the project directory\u{2026}"),
+            Action::NewDraft { .. } => Some("creating the draft\u{2026}"),
             _ => None,
         }
     }
@@ -918,96 +1331,62 @@ fn count(name: &str, s: &str) -> Result<i64> {
         .map_err(|_| Error::InvalidInput(format!("{name} must be a whole number, got {s:?}")))
 }
 
-/// Result of `N`: what was created, then the next step (spec 2.1).
-fn new_order_popup(c: &orders::OrderCreated) -> Popup {
-    let mut lines = vec![format!("registered {} ({})", c.order.slug, c.order.status)];
-    if let Some(dev) = &c.order.dev_path {
-        lines.push(format!("directory: {dev}"));
-    }
-    if !c.created_files.is_empty() {
-        lines.push("created files:".into());
-        lines.extend(c.created_files.iter().map(|p| format!("  {}", p.display())));
-    }
-    for w in &c.warnings {
-        lines.push(format!("warning: {w}"));
-    }
-    lines.push(String::new());
-    lines.push(
-        "Next step: grill. Have the agent grill the requirements in the project directory.".into(),
-    );
-    Popup::message(format!("new order {}", c.order.slug), lines)
-}
-
-/// A section title that says when the report listed only some of the items.
-fn listed(title: &str, shown: usize, total: usize) -> String {
-    if total > shown {
-        format!("{title} ({shown} of {total})")
-    } else {
-        title.to_string()
-    }
-}
-
-/// `A`: the dry-run report; the TUI never archives (spec 2.1, 7).
-fn archive_popup(r: &archive::ArchiveReport) -> Popup {
-    let mut lines = Vec::new();
-    match (&r.source, &r.destination) {
-        (Some(s), Some(d)) => lines.push(format!("{s} -> {d}")),
-        (Some(s), None) => lines.push(format!("{s} (purge)")),
-        _ => {}
-    }
-    section(&mut lines, "blockers", &r.blockers);
-    section(
-        &mut lines,
-        &listed("dirty files", r.git_dirty.len(), r.git_dirty_total),
-        &r.git_dirty,
-    );
-    let large: Vec<String> = r
-        .large_files
-        .iter()
-        .map(|f| format!("{} ({:.1} MB)", f.path, f.bytes as f64 / 1_048_576.0))
-        .collect();
-    section(
-        &mut lines,
-        &listed("large files", large.len(), r.large_files_total),
-        &large,
-    );
-    section(&mut lines, "unsent packages", &r.unsent_packages);
-    if r.missing_scorecard {
-        lines.push("scorecard: missing".into());
-    }
-    if !r.warnings.is_empty() {
-        section(&mut lines, "warnings", &r.warnings);
-    }
-    lines.push(String::new());
-    lines.push("Preview only. Have the agent archive this order.".into());
-    Popup::message(format!("archive preview {}", r.order.slug), lines)
-}
-
-fn section(lines: &mut Vec<String>, name: &str, items: &[String]) {
-    if items.is_empty() {
-        lines.push(format!("{name}: none"));
-    } else {
-        lines.push(format!("{name}:"));
-        lines.extend(items.iter().map(|i| format!("  - {i}")));
-    }
-}
-
 /// Newest link among the order's packages and artifacts: the short link when
-/// there is one, else the full url.
+/// there is one, else the full url. A Folder Copy has no link (CONTEXT.md):
+/// its record holds the copy's path, which is never copied for one.
 pub fn latest_link(row: &OrderRow) -> Option<String> {
-    let packages = row.packages.iter().filter_map(|p| {
-        let link = p.short_url.clone().or_else(|| p.remote_url.clone())?;
-        let at = p.sent_at.clone().unwrap_or_else(|| p.updated_at.clone());
-        Some((at, link))
-    });
-    let artifacts = row.artifacts.iter().filter_map(|a| {
-        let link = a.short_url.clone().or_else(|| a.remote_url.clone())?;
-        Some((a.uploaded_at.clone(), link))
-    });
+    let packages = row
+        .packages
+        .iter()
+        .filter(|p| !folder_package(p))
+        .filter_map(|p| {
+            let link = p.short_url.clone().or_else(|| p.remote_url.clone())?;
+            let at = p.sent_at.clone().unwrap_or_else(|| p.updated_at.clone());
+            Some((at, link))
+        });
+    let artifacts = row
+        .artifacts
+        .iter()
+        .filter(|a| !folder_artifact(a))
+        .filter_map(|a| {
+            let link = a.short_url.clone().or_else(|| a.remote_url.clone())?;
+            Some((a.uploaded_at.clone(), link))
+        });
     packages
         .chain(artifacts)
         .max_by(|a, b| a.0.cmp(&b.0))
         .map(|(_, link)| link)
+}
+
+// A package sent by a Folder Copy: its channel says so, and its uploader
+// names the folder.
+pub fn folder_package(p: &gig_core::models::Package) -> bool {
+    p.channel == Some(Channel::Folder) || is_folder_uploader(p.uploader.as_deref())
+}
+
+// An artifact has no channel; only its uploader tells a Folder Copy.
+pub fn folder_artifact(a: &gig_core::models::Artifact) -> bool {
+    is_folder_uploader(a.uploader.as_deref())
+}
+
+fn is_folder_uploader(name: Option<&str>) -> bool {
+    name.is_some_and(|n| matches!(UploaderName::parse(n), Ok(UploaderName::Folder(_))))
+}
+
+// The link a package or artifact gives the client: the Short Link, else
+// the URL (a Pan Share's carries its code).
+pub fn package_link(p: &gig_core::models::Package) -> Option<&str> {
+    if folder_package(p) {
+        return None;
+    }
+    p.short_url.as_deref().or(p.remote_url.as_deref())
+}
+
+pub fn artifact_link(a: &gig_core::models::Artifact) -> Option<&str> {
+    if folder_artifact(a) {
+        return None;
+    }
+    a.short_url.as_deref().or(a.remote_url.as_deref())
 }
 
 fn minor_text(m: Option<i64>) -> String {
@@ -1017,7 +1396,7 @@ fn minor_text(m: Option<i64>) -> String {
 pub fn paid_form(row: &OrderRow, today: &str) -> Form {
     let o = &row.order;
     Form::new(
-        format!("paid {}", o.slug),
+        format!("Record payment \u{b7} {}", o.slug),
         FormKind::Paid {
             slug: o.slug.clone(),
         },
@@ -1031,7 +1410,7 @@ pub fn paid_form(row: &OrderRow, today: &str) -> Form {
 pub fn price_form(row: &OrderRow) -> Form {
     let o = &row.order;
     Form::new(
-        format!("price {}", o.slug),
+        format!("Change the price \u{b7} {}", o.slug),
         FormKind::Price {
             slug: o.slug.clone(),
         },
@@ -1045,14 +1424,25 @@ pub fn price_form(row: &OrderRow) -> Form {
 pub fn change_form(row: &OrderRow) -> Form {
     let o = &row.order;
     Form::new(
-        format!("requirement change {}", o.slug),
+        format!("Requirement change \u{b7} {}", o.slug),
         FormKind::Change {
             slug: o.slug.clone(),
         },
         vec![
-            Field::editor("description", ""),
+            Field::lines("description", ""),
             Field::text("price delta", "0"),
         ],
+    )
+}
+
+pub fn note_form(row: &OrderRow) -> Form {
+    let o = &row.order;
+    Form::new(
+        format!("Add a note \u{b7} {}", o.slug),
+        FormKind::Note {
+            slug: o.slug.clone(),
+        },
+        vec![Field::lines("text", "")],
     )
 }
 
@@ -1062,7 +1452,7 @@ pub fn scorecard_form(row: &OrderRow) -> Form {
     let n = |v: Option<i64>| v.unwrap_or(0).to_string();
     let score = s.and_then(|s| s.score).unwrap_or(3).to_string();
     Form::new(
-        format!("scorecard {}", o.slug),
+        format!("Scorecard \u{b7} {}", o.slug),
         FormKind::Scorecard {
             slug: o.slug.clone(),
         },
@@ -1080,7 +1470,7 @@ pub fn scorecard_form(row: &OrderRow) -> Form {
 pub fn cancel_form(row: &OrderRow) -> Form {
     let o = &row.order;
     Form::new(
-        format!("cancel {}", o.slug),
+        format!("Cancel order \u{b7} {}", o.slug),
         FormKind::Cancel {
             slug: o.slug.clone(),
         },
@@ -1088,25 +1478,24 @@ pub fn cancel_form(row: &OrderRow) -> Form {
     )
 }
 
-/// `m` after the pick. Channel oss is `u`'s job, so it is not offered.
-pub fn mark_sent_form(slug: &str, package_id: &str) -> Form {
+// An empty note records none, so the note costs one Enter when there is
+// nothing to say.
+pub fn sent_note_form(slug: &str, package_id: &str, channel: &str) -> Form {
     Form::new(
-        format!("mark sent {package_id}"),
-        FormKind::MarkSent {
+        format!("Sent by {channel} \u{b7} {package_id}"),
+        FormKind::SentNote {
             slug: slug.to_string(),
             package_id: package_id.to_string(),
+            channel: channel.to_string(),
         },
-        vec![
-            Field::select("channel", &["phone", "other"], "phone"),
-            Field::text("note", ""),
-        ],
+        vec![Field::text("note", "")],
     )
 }
 
-/// `U`: one typed path (no $EDITOR); `~/` is expanded.
+/// `U`: one typed path; `~/` is expanded.
 pub fn artifact_form(slug: &str) -> Form {
     Form::new(
-        format!("upload artifact {slug}"),
+        format!("Upload an artifact \u{b7} {slug}"),
         FormKind::Artifact {
             slug: slug.to_string(),
         },
@@ -1128,8 +1517,8 @@ pub fn new_order_form(draft: Option<&Draft>) -> Form {
         (slug, from_draft)
     };
     let title = match draft {
-        Some(d) => format!("promote draft {}", d.slug),
-        None => "new order".to_string(),
+        Some(d) => format!("Promote quote draft \u{b7} {}", d.slug),
+        None => "New order".to_string(),
     };
     Form::new(
         title,
@@ -1149,7 +1538,7 @@ pub fn new_order_form(draft: Option<&Draft>) -> Form {
                     .unwrap_or_default(),
             ),
             Field::text("platform", ""),
-            Field::editor("client words", ""),
+            Field::lines("client words", ""),
             from_draft,
         ],
     )
@@ -1159,7 +1548,7 @@ pub fn new_draft_form() -> Form {
     let mut types = vec![NO_TYPE];
     types.extend(project_types());
     Form::new(
-        "new draft",
+        "New quote draft",
         FormKind::NewDraft,
         vec![
             Field::text("slug", ""),
@@ -1168,4 +1557,25 @@ pub fn new_draft_form() -> Form {
             Field::select("type", &types, NO_TYPE),
         ],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_uploader_on_offer_is_refused_with_gig_cores_message() {
+        let e = require_uploader("", Vec::new()).unwrap_err();
+        assert_eq!(e.code(), "config");
+        assert!(e.to_string().contains("no uploader is set"), "{e}");
+        let some = require_uploader("", vec!["s3:a".into()]).unwrap();
+        assert_eq!(some, ["s3:a"]);
+    }
+
+    #[test]
+    fn folder_uploaders_copy_the_others_upload() {
+        assert_eq!(uploader_choice("folder:vm"), "Copy into folder:vm");
+        assert_eq!(uploader_choice("s3:r2"), "Upload with s3:r2");
+        assert_eq!(uploader_choice("baidupcs"), "Upload with baidupcs");
+    }
 }

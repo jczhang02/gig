@@ -23,6 +23,7 @@ serde_json = "1"
 toml = "0.8"
 toml_edit = "0.25"
 time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
+jiff = "1"
 thiserror = "1"
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
@@ -37,7 +38,9 @@ ureq = { version = "2", features = ["json"] }
 sha2 = "0.10"
 hex = "0.4"
 ratatui = "0.30"
+ratatui-textarea = { version = "0.9.5", default-features = false }
 crossterm = "=0.29.0"
 arboard = { version = "3.6", default-features = false }
+base64 = "0.22"
 unicode-width = "0.2"
 unicode-segmentation = "1"

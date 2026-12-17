@@ -1,20 +1,23 @@
-//! Package and artifact uploads (spec 2.1 `u`, `m`, `U`): which packages can
-//! go out, what the order becomes, and the blocking upload on a worker thread
-//! that feeds a progress bar.
+//! Package and artifact uploads (TUI-SPEC section 6): which packages can
+//! go out, what the order becomes, and the upload itself on a worker thread
+//! with its own `Ctx`, which sends its progress and its result back over a
+//! channel while the dashboard keeps taking keys.
 //!
 //! The service functions build their own `UploadOpts`, so the progress
 //! callback rides in on gig-core's decorating `WithProgress` uploader.
 
 use crate::data::OrderRow;
-use gig_core::config::Delivery;
+use crate::dock::ResultLine;
+use gig_core::config::{Config, Delivery, Paths};
 use gig_core::delivery::{uploader_choices, Progress, Uploader, UploaderName, WithProgress};
 use gig_core::models::{OrderStatus, Package, PackageKind, PackageStatus};
 use gig_core::services::{artifacts, packages, Ctx};
 use gig_core::{Error, Result};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::Arc;
-use std::thread;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 /// What a confirmed upload sends.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,72 +28,69 @@ pub enum UploadKind {
     Artifact { slug: String, path: PathBuf },
 }
 
-/// One upload the app runs after a confirmed popup, and the uploader it
-/// runs through.
+/// One upload the app runs after an uploader was chosen in a dialog, and
+/// the uploader it runs through.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UploadJob {
     pub kind: UploadKind,
-    /// The uploader `y` builds (`delivery::uploader_by_name`): the
-    /// configured default at first, "" when that is unset (which the build
-    /// refuses).
+    /// The uploader the app builds (`delivery::uploader_by_name`).
     pub uploader: String,
-    /// What `Tab` in the confirmation switches among
-    /// (`delivery::uploader_choices`).
-    pub choices: Vec<UploaderName>,
+}
+
+// The configured default first, so option 1 is what the config asks for;
+// then the rest of what gig-core offers, once each.
+pub fn uploader_options(delivery: &Delivery) -> Vec<String> {
+    let default = delivery.uploader.trim();
+    let first = (!default.is_empty()).then(|| default.to_string());
+    let rest = uploader_choices(delivery)
+        .into_iter()
+        .map(|c| c.to_string())
+        .filter(|c| c != default);
+    first.into_iter().chain(rest).collect()
 }
 
 impl UploadJob {
-    /// `kind` through the default uploader of `delivery`, switchable among
-    /// its configured uploaders.
-    pub fn new(kind: UploadKind, delivery: &Delivery) -> Self {
+    pub fn new(kind: UploadKind, uploader: &str) -> Self {
         Self {
             kind,
-            uploader: delivery.uploader.clone(),
-            choices: uploader_choices(delivery),
+            uploader: uploader.to_string(),
         }
     }
 
-    /// The uploader as the confirmation shows it: "none" when unset.
-    pub fn uploader_shown(&self) -> &str {
-        match self.uploader.as_str() {
-            "" => "none",
-            name => name,
-        }
-    }
-
-    /// True when `Tab` would show another uploader.
-    pub fn can_switch(&self) -> bool {
-        self.choices.iter().any(|c| c.to_string() != self.uploader)
-    }
-
-    /// `Tab` in the confirmation: the uploader after the current one in
-    /// the choices, wrapping; the first when the current one is not there.
-    pub fn next_uploader(&mut self) {
-        let at = self
-            .choices
-            .iter()
-            .position(|c| c.to_string() == self.uploader);
-        let next = at.map_or(0, |i| i + 1) % self.choices.len().max(1);
-        if let Some(name) = self.choices.get(next) {
-            self.uploader = name.to_string();
-        }
-    }
-
-    pub fn title(&self) -> String {
+    pub fn slug(&self) -> &str {
         match &self.kind {
-            UploadKind::Package { package_id, .. } => format!("uploading {package_id}"),
-            UploadKind::Artifact { path, .. } => format!(
-                "uploading {}",
-                path.file_name().map_or_else(
-                    || path.display().to_string(),
-                    |n| n.to_string_lossy().into()
-                )
+            UploadKind::Package { slug, .. } | UploadKind::Artifact { slug, .. } => slug,
+        }
+    }
+
+    pub fn what(&self) -> String {
+        match &self.kind {
+            UploadKind::Package { package_id, .. } => package_id.clone(),
+            UploadKind::Artifact { path, .. } => path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into(),
             ),
         }
     }
+
+    pub fn folder_copy(&self) -> bool {
+        is_folder(&self.uploader)
+    }
+
+    // A Folder Copy says so, as its dialog option does.
+    pub fn label(&self) -> String {
+        if self.folder_copy() {
+            return format!("Copying {} into {}", self.what(), self.uploader);
+        }
+        format!("Uploading {}", self.what())
+    }
 }
 
-/// A finished upload, for the result popup.
+fn is_folder(uploader: &str) -> bool {
+    matches!(UploaderName::parse(uploader), Ok(UploaderName::Folder(_)))
+}
+
+/// A finished upload, for its result line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Uploaded {
     /// Package id or file name.
@@ -98,57 +98,121 @@ pub struct Uploaded {
     /// Order status after the upload; `None` for artifacts, which never
     /// change it.
     pub order_status: Option<OrderStatus>,
-    pub size: u64,
-    pub url: Option<String>,
-    pub short_url: Option<String>,
-    pub expires_at: Option<String>,
+    // The Short Link over the URL, since the client gets the stable one;
+    // a Folder Copy has no link at all (CONTEXT.md), only its path.
+    pub link: Option<String>,
     /// The Pan Share extraction code, when the uploader returned one (the
     /// link already carries it).
     pub pwd: Option<String>,
-    pub warnings: Vec<String>,
+    pub copied_to: Option<String>,
+    // gig-core kept a send recorded while the upload ran (TUI-SPEC 6).
+    pub not_recorded: Option<String>,
 }
 
 impl Uploaded {
-    /// The link to hand the client: the short one when there is one.
-    pub fn link(&self) -> Option<&str> {
-        self.short_url.as_deref().or(self.url.as_deref())
-    }
-
-    /// Result popup body; the app adds the clipboard outcome.
-    pub fn lines(&self) -> Vec<String> {
-        let mut lines = vec![format!(
-            "uploaded {} ({})",
-            self.what,
-            human_size(self.size)
-        )];
-        if let Some(s) = self.order_status {
-            lines.push(format!("order: {s}"));
-        }
-        if let Some(e) = &self.expires_at {
-            lines.push(format!("link expires: {e}"));
-        }
-        for w in &self.warnings {
-            lines.push(format!("warning: {w}"));
-        }
-        if self.link().is_none() {
-            lines.push("no link returned".into());
-        }
-        lines
-    }
-
-    /// The link block under [`lines`](Self::lines): a blank row, the link
-    /// without its scheme, then the extraction code when there is one.
-    /// Empty without a link.
-    pub fn link_lines(&self) -> Vec<String> {
-        let Some(link) = self.link() else {
-            return Vec::new();
+    fn new(
+        what: String,
+        order_status: Option<OrderStatus>,
+        folder: bool,
+        url: Option<String>,
+        short_url: Option<String>,
+        pwd: Option<String>,
+    ) -> Self {
+        let (link, copied_to) = if folder {
+            (None, url)
+        } else {
+            (short_url.or(url), None)
         };
-        let mut lines = vec![String::new(), crate::text::strip_scheme(link).to_string()];
-        if let Some(pwd) = &self.pwd {
-            lines.push(format!("pwd: {pwd}"));
+        Self {
+            what,
+            order_status,
+            link,
+            pwd,
+            copied_to,
+            not_recorded: None,
         }
-        lines
     }
+}
+
+// The parts come in the order a short row keeps them: what went out,
+// where the link went, a Pan Share's code, the order's new status; the
+// link follows, drawn as a link. `copied` is `None` when there was no link
+// to copy (a Folder Copy, whose place in the share comes last instead).
+pub fn result_line(
+    job: &UploadJob,
+    done: &Uploaded,
+    copied: Option<std::io::Result<crate::clipboard::Copied>>,
+) -> ResultLine {
+    let mut parts = vec![match &done.copied_to {
+        Some(_) => format!("copied {} into {}", done.what, job.uploader),
+        None => format!("uploaded {}", done.what),
+    }];
+    // The reason is left out so the link keeps its room on the row.
+    let not_copied = matches!(copied, Some(Err(_)));
+    match copied {
+        Some(Ok(how)) => parts.push(how.words().into()),
+        Some(Err(_)) => parts.push("not copied".into()),
+        None => {}
+    }
+    if let Some(pwd) = &done.pwd {
+        parts.push(format!("code {pwd}"));
+    }
+    if let Some(s) = done.order_status {
+        parts.push(format!("order {}", crate::views::status_word(s)));
+    }
+    if done.link.is_none() && done.copied_to.is_none() {
+        parts.push("no link returned".into());
+    }
+    if let Some(path) = &done.copied_to {
+        parts.push(in_share(path));
+    }
+    if let Some(why) = &done.not_recorded {
+        parts = vec![why.clone()];
+    }
+    let text = parts.join(" \u{b7} ");
+    let line = if not_copied || done.not_recorded.is_some() {
+        ResultLine::warning(text)
+    } else {
+        ResultLine::done(text)
+    };
+    match &done.link {
+        Some(link) => line.with_link(link.clone()),
+        None => line,
+    }
+}
+
+// A Folder Copy lands at `<share>/<order slug>/<file>` (CONTEXT.md), and
+// the line already names the share: the last two parts say the rest, and
+// a cut line keeps the file name.
+fn in_share(path: &str) -> String {
+    let parts: Vec<&str> = Path::new(path)
+        .components()
+        .rev()
+        .take(2)
+        .filter_map(|c| c.as_os_str().to_str())
+        .collect();
+    match parts.as_slice() {
+        [file, dir] if *dir != "/" => format!("{dir}/{file}"),
+        _ => path.to_string(),
+    }
+}
+
+pub fn refuse_second(running: &Running) -> ResultLine {
+    ResultLine::refused(format!(
+        "one upload at a time: {} has not finished",
+        running.job.what()
+    ))
+}
+
+// A refusal when `slug` is the order whose upload is running.
+pub fn busy_with(running: Option<&Running>, slug: Option<&str>) -> Option<ResultLine> {
+    let running = running?;
+    (Some(running.job.slug()) == slug).then(|| {
+        ResultLine::refused(format!(
+            "{} is uploading; wait for it to finish",
+            running.job.what()
+        ))
+    })
 }
 
 /// Packages of the order that can go out: checked and not yet sent.
@@ -172,19 +236,49 @@ pub fn state_after(status: OrderStatus, kind: PackageKind) -> OrderStatus {
     }
 }
 
-/// `1.2 MB` style sizes for popups.
-pub fn human_size(bytes: u64) -> String {
+/// `1.2 MB` style sizes for dialogs.
+// The binary unit `bytes` reads in: its divisor and name; `None` under
+// 1 KB, which is printed in whole bytes.
+fn size_unit(bytes: u64) -> Option<(f64, &'static str)> {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
     if bytes < 1024 {
-        return format!("{bytes} B");
+        return None;
     }
-    let mut v = bytes as f64 / 1024.0;
+    let mut scale = 1024.0;
     let mut unit = 0;
-    while v >= 1024.0 && unit < UNITS.len() - 1 {
-        v /= 1024.0;
+    while bytes as f64 / scale >= 1024.0 && unit < UNITS.len() - 1 {
+        scale *= 1024.0;
         unit += 1;
     }
-    format!("{v:.1} {}", UNITS[unit])
+    Some((scale, UNITS[unit]))
+}
+
+pub fn human_size(bytes: u64) -> String {
+    match size_unit(bytes) {
+        None => format!("{bytes} B"),
+        Some((scale, unit)) => format!("{:.1} {unit}", bytes as f64 / scale),
+    }
+}
+
+// Both numbers in the total's unit, so they read as a fraction:
+// `34.2 / 80.0 MB`.
+pub fn bytes_of(sent: u64, total: u64) -> String {
+    match size_unit(total) {
+        None => format!("{} / {total} B", sent.min(total)),
+        Some((scale, unit)) => {
+            let (s, t) = (sent.min(total) as f64 / scale, total as f64 / scale);
+            format!("{s:.1} / {t:.1} {unit}")
+        }
+    }
+}
+
+pub fn elapsed(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m {:02}s", s / 60, s % 60),
+        _ => format!("{}h {:02}m", s / 3600, s % 3600 / 60),
+    }
 }
 
 /// Expand a leading `~/` in a typed path.
@@ -200,116 +294,171 @@ pub fn expand_home(typed: &str) -> PathBuf {
     }
 }
 
-/// Bytes sent and total, written by the uploader's callback on the worker
-/// thread and read by the drawing thread. Total 0 means no report yet.
-#[derive(Debug, Default)]
-pub struct Meter {
-    sent: AtomicU64,
-    total: AtomicU64,
+// `total` 0 means the uploader has not reported yet: a single S3 PUT
+// reports only at the end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Running {
+    pub job: UploadJob,
+    pub since: Instant,
+    pub sent: u64,
+    pub total: u64,
 }
 
-impl Meter {
-    pub fn callback(self: &Arc<Self>) -> Progress {
-        let meter = Arc::clone(self);
-        Arc::new(move |sent, total| {
-            meter.total.store(total, Ordering::Relaxed);
-            meter.sent.store(sent, Ordering::Relaxed);
-        })
+impl Running {
+    pub fn new(job: UploadJob, since: Instant) -> Self {
+        Self {
+            job,
+            since,
+            sent: 0,
+            total: 0,
+        }
     }
 
-    /// `(sent, total)`.
-    pub fn get(&self) -> (u64, u64) {
-        (
-            self.sent.load(Ordering::Relaxed),
-            self.total.load(Ordering::Relaxed),
-        )
+    pub fn stats(&self, now: Instant) -> String {
+        let took = elapsed(now.saturating_duration_since(self.since));
+        if self.total == 0 {
+            return took;
+        }
+        format!("{took} \u{b7} {}", bytes_of(self.sent, self.total))
+    }
+}
+
+#[derive(Debug)]
+pub enum Msg {
+    Progress { sent: u64, total: u64 },
+    Done(Result<Uploaded>),
+}
+
+// Dropping it detaches the thread: quitting during an upload ends the
+// process, and the upload with it.
+pub struct Worker {
+    pub job: UploadJob,
+    rx: Receiver<Msg>,
+    _thread: JoinHandle<()>,
+}
+
+// The worker opens its own connection: a connection may move between
+// threads but not be shared, and the UI thread keeps reading and writing
+// through its own meanwhile.
+pub fn spawn(
+    paths: Paths,
+    config: Config,
+    job: UploadJob,
+    uploader: Box<dyn Uploader>,
+) -> Result<Worker> {
+    let (tx, rx) = mpsc::channel();
+    // A message left by an earlier worker must not be reported for this one.
+    let _ = crate::terminal::take_worker_panic();
+    let kept = job.clone();
+    let thread = thread::Builder::new()
+        .name(crate::terminal::WORKER_THREAD.into())
+        .spawn(move || {
+            let sink = tx.clone();
+            let progress: Progress = Arc::new(move |sent, total| {
+                let _ = sink.send(Msg::Progress { sent, total });
+            });
+            let run = std::panic::AssertUnwindSafe(|| {
+                let ctx = Ctx {
+                    conn: gig_core::db::open(&paths.db_file)?,
+                    paths,
+                    config,
+                };
+                run_job(&ctx, &job, uploader.as_ref(), progress)
+            });
+            let result = std::panic::catch_unwind(run).unwrap_or_else(|payload| {
+                let what = crate::terminal::take_worker_panic()
+                    .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_default();
+                Err(Error::Upload(format!("upload worker panicked: {what}")))
+            });
+            let _ = tx.send(Msg::Done(result));
+        })
+        .map_err(|e| Error::Upload(format!("cannot start the upload worker: {e}")))?;
+    Ok(Worker {
+        job: kept,
+        rx,
+        _thread: thread,
+    })
+}
+
+fn gone() -> Msg {
+    Msg::Done(Err(Error::Upload(
+        "the upload worker stopped without a result".into(),
+    )))
+}
+
+impl Worker {
+    pub fn drain(&self) -> Vec<Msg> {
+        let mut out = Vec::new();
+        loop {
+            match self.rx.try_recv() {
+                Ok(m) => out.push(m),
+                Err(TryRecvError::Empty) => return out,
+                Err(TryRecvError::Disconnected) => {
+                    if !out.iter().any(|m| matches!(m, Msg::Done(_))) {
+                        out.push(gone());
+                    }
+                    return out;
+                }
+            }
+        }
+    }
+
+    // For tests, which have no frames to pace them.
+    pub fn wait(&self, timeout: Duration) -> Option<Msg> {
+        match self.rx.recv_timeout(timeout) {
+            Ok(m) => Some(m),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(gone()),
+        }
     }
 }
 
 /// Run `job` on this thread through the same service call as the CLI.
-pub fn run_job(
+fn run_job(
     ctx: &Ctx,
     job: &UploadJob,
     uploader: &dyn Uploader,
-    progress: Option<Progress>,
+    progress: Progress,
 ) -> Result<Uploaded> {
-    let wrapped;
-    let uploader: &dyn Uploader = match progress {
-        Some(progress) => {
-            wrapped = WithProgress::new(uploader, progress);
-            &wrapped
-        }
-        None => uploader,
-    };
+    let folder = is_folder(uploader.name());
+    let wrapped = WithProgress::new(uploader, progress);
+    let uploader: &dyn Uploader = &wrapped;
     match &job.kind {
         UploadKind::Package { slug, package_id } => {
             let r = packages::upload(ctx, Some(slug), package_id, true, uploader)?;
             Ok(Uploaded {
-                what: package_id.clone(),
-                order_status: Some(r.order_status),
-                size: r.size,
-                url: r.url,
-                short_url: r.short_url,
-                expires_at: r.expires_at,
-                pwd: r.pwd,
-                warnings: r.warnings,
+                not_recorded: r.not_recorded,
+                ..Uploaded::new(
+                    package_id.clone(),
+                    Some(r.order_status),
+                    folder,
+                    r.url,
+                    r.short_url,
+                    r.pwd,
+                )
             })
         }
         UploadKind::Artifact { slug, path } => {
             let r = artifacts::upload(ctx, Some(slug), path, true, uploader)?;
-            Ok(Uploaded {
-                what: path
-                    .file_name()
-                    .map_or_else(|| r.local_path.clone(), |n| n.to_string_lossy().into()),
-                order_status: None,
-                size: r.size,
-                url: r.url,
-                short_url: r.short_url,
-                expires_at: r.artifact.and_then(|a| a.expires_at),
-                pwd: r.pwd,
-                warnings: Vec::new(),
-            })
+            Ok(Uploaded::new(
+                job.what(),
+                None,
+                folder,
+                r.url,
+                r.short_url,
+                r.pwd,
+            ))
         }
     }
-}
-
-/// Run `job` on a worker thread and call `tick` with `(sent, total)` until
-/// it finishes. `tick` paces the loop (the app draws and waits for input
-/// there). The worker borrows the database handle for the duration, which is
-/// why this takes `&mut Ctx`: a connection may move between threads but not
-/// be shared.
-pub fn run_on_worker(
-    ctx: &mut Ctx,
-    job: &UploadJob,
-    uploader: &dyn Uploader,
-    mut tick: impl FnMut(u64, u64),
-) -> Result<Uploaded> {
-    let meter = Arc::new(Meter::default());
-    let progress = meter.callback();
-    // A message left by an earlier worker must not be reported for this one.
-    let _ = crate::terminal::take_worker_panic();
-    thread::scope(|s| {
-        let worker = thread::Builder::new()
-            .name(crate::terminal::WORKER_THREAD.into())
-            .spawn_scoped(s, move || run_job(ctx, job, uploader, Some(progress)))
-            .map_err(|e| Error::Upload(format!("cannot start the upload worker: {e}")))?;
-        while !worker.is_finished() {
-            let (sent, total) = meter.get();
-            tick(sent, total);
-        }
-        worker.join().unwrap_or_else(|payload| {
-            let what = crate::terminal::take_worker_panic()
-                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_default();
-            Err(Error::Upload(format!("upload worker panicked: {what}")))
-        })
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clipboard::Copied;
+    use crate::dock::ResultKind;
 
     #[test]
     fn resulting_states() {
@@ -329,27 +478,201 @@ mod tests {
     }
 
     #[test]
-    fn meter_records_the_last_report() {
-        let m = Arc::new(Meter::default());
-        assert_eq!(m.get(), (0, 0));
-        let cb = m.callback();
-        cb(8, 20);
-        cb(16, 20);
-        assert_eq!(m.get(), (16, 20));
+    fn progress_reads_as_a_fraction_in_the_totals_unit() {
+        const MB: u64 = 1024 * 1024;
+        assert_eq!(bytes_of(34 * MB + MB / 5, 80 * MB), "34.2 / 80.0 MB");
+        assert_eq!(bytes_of(512 * 1024, 3 * MB), "0.5 / 3.0 MB");
+        assert_eq!(bytes_of(300, 900), "300 / 900 B");
+        assert_eq!(bytes_of(2048, 4096), "2.0 / 4.0 KB");
+        assert_eq!(bytes_of(5 * 1024 * MB, 12 * 1024 * MB), "5.0 / 12.0 GB");
+        // A report past the total never reads as more than all of it.
+        assert_eq!(bytes_of(901, 900), "900 / 900 B");
     }
 
     #[test]
-    fn job_titles() {
-        let job = |kind| UploadJob::new(kind, &Delivery::default());
-        let p = job(UploadKind::Package {
-            slug: "a".into(),
-            package_id: "a-v1".into(),
-        });
-        assert_eq!(p.title(), "uploading a-v1");
-        let a = job(UploadKind::Artifact {
-            slug: "a".into(),
-            path: "/tmp/x/report.pdf".into(),
-        });
-        assert_eq!(a.title(), "uploading report.pdf");
+    fn elapsed_time() {
+        let s = Duration::from_secs;
+        assert_eq!(elapsed(s(0)), "0s");
+        assert_eq!(elapsed(s(12)), "12s");
+        assert_eq!(elapsed(s(187)), "3m 07s");
+        assert_eq!(elapsed(s(3720)), "1h 02m");
+    }
+
+    fn package(uploader: &str) -> UploadJob {
+        UploadJob::new(
+            UploadKind::Package {
+                slug: "soil".into(),
+                package_id: "soil-v1".into(),
+            },
+            uploader,
+        )
+    }
+
+    #[test]
+    fn labels_name_the_package_or_file_and_a_folder_copy() {
+        assert_eq!(package("s3:r2").label(), "Uploading soil-v1");
+        assert_eq!(package("baidupcs").label(), "Uploading soil-v1");
+        assert_eq!(
+            package("folder:vm").label(),
+            "Copying soil-v1 into folder:vm"
+        );
+        let art = UploadJob::new(
+            UploadKind::Artifact {
+                slug: "soil".into(),
+                path: "/tmp/x/report.pdf".into(),
+            },
+            "s3:a",
+        );
+        assert_eq!(art.label(), "Uploading report.pdf");
+        assert_eq!(art.slug(), "soil");
+        assert!(package("folder:vm").folder_copy() && !art.folder_copy());
+    }
+
+    #[test]
+    fn the_spinner_stats_wait_for_the_first_report() {
+        let t0 = Instant::now();
+        let mut r = Running::new(package("s3:r2"), t0);
+        let now = t0 + Duration::from_secs(12);
+        assert_eq!(r.stats(now), "12s");
+        r.sent = 512;
+        r.total = 1024;
+        assert_eq!(r.stats(now), "12s \u{b7} 0.5 / 1.0 KB");
+    }
+
+    fn uploaded(link: Option<&str>, pwd: Option<&str>, copy: Option<&str>) -> Uploaded {
+        Uploaded {
+            what: "soil-v1".into(),
+            order_status: Some(OrderStatus::Delivered),
+            link: link.map(Into::into),
+            pwd: pwd.map(Into::into),
+            copied_to: copy.map(Into::into),
+            not_recorded: None,
+        }
+    }
+
+    #[test]
+    fn a_short_link_is_copied_and_shown_as_a_link() {
+        let done = uploaded(Some("https://go.test/abc"), None, None);
+        let r = result_line(&package("s3:r2"), &done, Some(Ok(Copied::Clipboard)));
+        assert_eq!(r.kind, ResultKind::Done);
+        assert_eq!(
+            r.text,
+            "uploaded soil-v1 \u{b7} copied \u{b7} order delivered"
+        );
+        assert_eq!(r.link.as_deref(), Some("https://go.test/abc"));
+        let r = result_line(&package("s3:r2"), &done, Some(Ok(Copied::Osc52)));
+        assert_eq!(
+            r.text,
+            "uploaded soil-v1 \u{b7} copied via OSC 52 \u{b7} order delivered"
+        );
+    }
+
+    #[test]
+    fn a_pan_share_names_its_code() {
+        let link = "https://pan.baidu.com/s/1abc?pwd=x7k2";
+        let done = uploaded(Some(link), Some("x7k2"), None);
+        let r = result_line(&package("baidupcs"), &done, Some(Ok(Copied::Clipboard)));
+        assert_eq!(
+            r.text,
+            "uploaded soil-v1 \u{b7} copied \u{b7} code x7k2 \u{b7} order delivered"
+        );
+        assert_eq!(r.link.as_deref(), Some(link));
+    }
+
+    #[test]
+    fn a_link_not_copied_is_an_amber_line_that_still_shows_it() {
+        let done = uploaded(Some("https://go.test/abc"), None, None);
+        let failed = Err(std::io::Error::other("closed"));
+        let r = result_line(&package("s3:r2"), &done, Some(failed));
+        assert_eq!(r.kind, ResultKind::Warning);
+        assert_eq!(
+            r.text,
+            "uploaded soil-v1 \u{b7} not copied \u{b7} order delivered"
+        );
+        assert_eq!(r.link.as_deref(), Some("https://go.test/abc"));
+    }
+
+    #[test]
+    fn a_folder_copy_shows_its_path_and_copies_nothing() {
+        let done = uploaded(None, None, Some("/mnt/vm/soil/soil-v1.zip"));
+        let r = result_line(&package("folder:vm"), &done, None);
+        assert_eq!(r.kind, ResultKind::Done);
+        assert_eq!(
+            r.text,
+            "copied soil-v1 into folder:vm \u{b7} order delivered \u{b7} soil/soil-v1.zip"
+        );
+        assert_eq!(r.link, None);
+        // An artifact leaves the order as it was, so no status is named.
+        let mut art = done.clone();
+        art.order_status = None;
+        let r = result_line(&package("folder:vm"), &art, None);
+        assert!(!r.text.contains("order"), "{}", r.text);
+        // A path without a directory of its own is shown whole.
+        assert_eq!(in_share("/a.zip"), "/a.zip");
+        assert_eq!(in_share("a.zip"), "a.zip");
+        // An uploader that returned nothing at all says so.
+        let none = uploaded(None, None, None);
+        let r = result_line(&package("s3:r2"), &none, None);
+        assert!(r.text.ends_with("no link returned"), "{}", r.text);
+    }
+
+    #[test]
+    fn a_folder_upload_keeps_its_path_out_of_the_link() {
+        let up = |folder| {
+            Uploaded::new(
+                "a".into(),
+                None,
+                folder,
+                Some("/mnt/vm/a/a.zip".into()),
+                None,
+                None,
+            )
+        };
+        assert_eq!(up(true).link, None);
+        assert_eq!(up(true).copied_to.as_deref(), Some("/mnt/vm/a/a.zip"));
+        assert_eq!(up(false).link.as_deref(), Some("/mnt/vm/a/a.zip"));
+        let short = Uploaded::new(
+            "a".into(),
+            None,
+            false,
+            Some("https://s3.test/a".into()),
+            Some("https://go.test/a".into()),
+            None,
+        );
+        assert_eq!(short.link.as_deref(), Some("https://go.test/a"));
+    }
+
+    #[test]
+    fn a_second_upload_is_refused_in_red() {
+        let r = refuse_second(&Running::new(package("s3:r2"), Instant::now()));
+        assert_eq!(r.kind, ResultKind::Refused);
+        assert_eq!(r.text, "one upload at a time: soil-v1 has not finished");
+    }
+
+    #[test]
+    fn the_default_uploader_comes_first_then_the_others_once() {
+        use gig_core::config::{Folder, S3};
+        let mut d = Delivery::default();
+        // A configured binary is offered whether or not it resolves, so
+        // the order does not depend on this machine's PATH.
+        d.baidupcs.bin = "/nonexistent/baidupcs-go".into();
+        for name in ["a", "b"] {
+            d.s3.insert(name.into(), S3::default());
+        }
+        d.folder.insert("vm".into(), Folder::default());
+        assert_eq!(
+            uploader_options(&d),
+            ["baidupcs", "s3:a", "s3:b", "folder:vm"]
+        );
+        d.uploader = "s3:b".into();
+        assert_eq!(
+            uploader_options(&d),
+            ["s3:b", "baidupcs", "s3:a", "folder:vm"]
+        );
+        // A default that names nothing configured is still offered first;
+        // building it refuses with gig-core's message.
+        d.uploader = "s3:gone".into();
+        assert_eq!(uploader_options(&d)[0], "s3:gone");
+        assert_eq!(uploader_options(&d).len(), 5);
     }
 }

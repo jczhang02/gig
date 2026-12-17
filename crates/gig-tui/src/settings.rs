@@ -1,4 +1,4 @@
-//! The `,` Settings overlay (TUI-SPEC section 8.1): one row per entry of
+//! The `,` Settings overlay (TUI-SPEC section 8): one row per entry of
 //! gig-core's settings schema, grouped by section, edited in place. The
 //! overlay only holds what it shows; `App::write_setting` writes through
 //! gig-core and updates the running dashboard.
@@ -10,7 +10,6 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use gig_core::config::schema::{self, Entry, Kind, SelectSource};
 use gig_core::config::Config;
 use ratatui::layout::Rect;
-use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
@@ -52,8 +51,8 @@ pub enum Cmd {
     Close,
     Quit,
     Help,
-    /// Open the theme picker (the `tui.theme` row, or `T`).
-    Pick,
+    /// Open the theme picker: `T` (`None`), or a theme row writing its key.
+    Pick(Option<&'static str>),
     /// `r`: reload the data and check the theme files, as in the views.
     Refresh,
     /// Validate and write `raw` at `key` through gig-core.
@@ -73,19 +72,8 @@ pub fn file_config(path: &Path) -> gig_core::Result<Config> {
     }
 }
 
-/// `key`'s value in `cfg` as the raw string a row shows and edits. An unset
-/// theme shows the theme it resolves to.
+/// `key`'s value in `cfg` as the raw string a row shows and edits.
 pub fn raw_value(cfg: &Config, key: &str) -> String {
-    if key == "tui.theme" {
-        return cfg.tui.theme.clone().unwrap_or_else(|| {
-            let name = if cfg.tui.light {
-                Theme::LIGHT_NAME
-            } else {
-                Theme::DEFAULT_NAME
-            };
-            name.to_string()
-        });
-    }
     match cfg.get(key) {
         Ok(toml::Value::String(s)) => s,
         Ok(toml::Value::Float(f)) => format_number(f),
@@ -145,10 +133,8 @@ pub fn one_line(msg: &str) -> String {
     }
 }
 
-/// `~/...` for paths under `$HOME`.
-pub fn display_path(path: &Path) -> String {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
+pub fn display_path(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|h| path.strip_prefix(h).ok()) {
         Some(rest) if !rest.as_os_str().is_empty() => format!("~/{}", rest.display()),
         _ => path.display().to_string(),
     }
@@ -157,8 +143,13 @@ pub fn display_path(path: &Path) -> String {
 impl Settings {
     /// The overlay over `file` (the file's config, or why it failed) and
     /// `running` (the dashboard's effective config).
-    pub fn new(file: gig_core::Result<Config>, running: &Config, path: &Path) -> Self {
-        let shown = display_path(path);
+    pub fn new(
+        file: gig_core::Result<Config>,
+        running: &Config,
+        path: &Path,
+        home: Option<&Path>,
+    ) -> Self {
+        let shown = display_path(path, home);
         let n = schema::ENTRIES.len();
         let mut s = Self {
             cursor: 0,
@@ -294,7 +285,7 @@ impl Settings {
             KeyCode::Esc | KeyCode::Char(',') => return Cmd::Close,
             KeyCode::Char('q') => return Cmd::Quit,
             KeyCode::Char('?') => return Cmd::Help,
-            KeyCode::Char('T') => return Cmd::Pick,
+            KeyCode::Char('T') => return Cmd::Pick(None),
             KeyCode::Char('r') => return Cmd::Refresh,
             KeyCode::Up | KeyCode::Char('k') => self.move_to(i.saturating_sub(1)),
             KeyCode::Down | KeyCode::Char('j') => self.move_to((i + 1).min(last)),
@@ -308,7 +299,9 @@ impl Settings {
                         raw: (!on).to_string(),
                     };
                 }
-                Kind::Select(SelectSource::Theme) => return Cmd::Pick,
+                Kind::Select(SelectSource::Theme | SelectSource::ThemeOrAuto) => {
+                    return Cmd::Pick(Some(e.key))
+                }
                 Kind::Select(SelectSource::Static(options)) => {
                     return Cmd::Write {
                         key: e.key,
@@ -373,7 +366,7 @@ fn step(kind: Kind, current: &str, up: bool) -> Option<String> {
     }
 }
 
-/// Key hints for the footer while the overlay is open.
+/// Key hints for the input box placeholder while the overlay is open.
 pub fn footer_keys(s: &Settings) -> Vec<(&'static str, &'static str)> {
     if s.edit.is_some() {
         return vec![("Enter", "save"), ("Esc", "cancel")];
@@ -394,6 +387,10 @@ const VALUE_MIN: usize = 6;
 
 /// Label column width.
 const LABEL_W: usize = 14;
+
+// The focused row's bar at the left edge, as a focused form field has it
+// (TUI-DESIGN 13.4).
+const FOCUS_BAR: &str = "\u{258c}";
 /// The label column is dropped below this body width.
 const LABEL_MIN_BODY: usize = 70;
 
@@ -405,7 +402,7 @@ struct Drawn {
     heading: Option<&'static str>,
 }
 
-/// The overlay in the view body (the banner, message row and footer stay).
+/// The overlay in the view body (the header and the dock stay).
 pub fn render(frame: &mut Frame, area: Rect, cx: &RenderCx, s: &Settings) {
     let t = cx.theme;
     // A table, not a page: past this measure extra width stays margin.
@@ -471,7 +468,7 @@ pub fn render(frame: &mut Frame, area: Rect, cx: &RenderCx, s: &Settings) {
         let selected = i == s.cursor;
         let marker = || {
             if selected {
-                Span::styled(crate::views::SELECTED_MARK, t.accent())
+                Span::styled(FOCUS_BAR, t.accent())
             } else {
                 Span::raw(" ")
             }
@@ -751,10 +748,7 @@ fn value_spans(
             Span::styled(text::truncate(raw, w.saturating_sub(4)), t.text()),
             Span::styled(" \u{203a}", t.muted()),
         ],
-        _ if raw.is_empty() => vec![Span::styled(
-            "not set",
-            t.dim().add_modifier(Modifier::ITALIC),
-        )],
+        _ if raw.is_empty() => vec![Span::styled("not set", t.dim())],
         _ => vec![Span::styled(text::truncate(raw, w), t.text())],
     };
     (spans, None)
@@ -770,7 +764,7 @@ mod tests {
 
     fn open() -> Settings {
         let cfg = Config::default();
-        Settings::new(Ok(cfg.clone()), &cfg, Path::new("/x/config.toml"))
+        Settings::new(Ok(cfg.clone()), &cfg, Path::new("/x/config.toml"), None)
     }
 
     #[test]
@@ -778,10 +772,13 @@ mod tests {
         let file = Config::default();
         let mut running = file.clone();
         running.tui.icons = false;
-        running.tui.theme = Some("nord".into());
-        let s = Settings::new(Ok(file), &running, Path::new("/x/config.toml"));
+        running.tui.theme = "nord".into();
+        let s = Settings::new(Ok(file), &running, Path::new("/x/config.toml"), None);
         let i = |k| Settings::index(k).unwrap();
-        assert_eq!(s.values[i("tui.theme")], "gig-dark");
+        assert_eq!(s.values[i("tui.theme")], "auto");
+        assert_eq!(s.values[i("tui.theme_dark")], "gig-dark");
+        assert_eq!(s.values[i("tui.theme_light")], "gig-light");
+        assert_eq!(s.session[i("tui.theme_dark")], None);
         assert_eq!(s.values[i("tui.icons")], "true");
         assert_eq!(s.values[i("tui.refresh_seconds")], "2");
         assert_eq!(s.values[i("general.default_cut_ratio")], "0.6");
@@ -793,8 +790,19 @@ mod tests {
     #[test]
     fn keys_by_kind() {
         let mut s = open();
-        // Theme row: Enter opens the picker.
-        assert_eq!(s.key(key(KeyCode::Enter)), Cmd::Pick);
+        // Theme rows: Enter opens the picker for that key.
+        assert_eq!(s.key(key(KeyCode::Enter)), Cmd::Pick(Some("tui.theme")));
+        s.key(key(KeyCode::Down));
+        assert_eq!(
+            s.key(key(KeyCode::Enter)),
+            Cmd::Pick(Some("tui.theme_dark"))
+        );
+        s.key(key(KeyCode::Down));
+        assert_eq!(
+            s.key(key(KeyCode::Enter)),
+            Cmd::Pick(Some("tui.theme_light"))
+        );
+        assert_eq!(s.key(key(KeyCode::Char('T'))), Cmd::Pick(None));
         // Icons: Space flips.
         s.key(key(KeyCode::Down));
         assert_eq!(
@@ -859,10 +867,11 @@ mod tests {
     fn r_refreshes_and_a_refusal_goes_when_the_cursor_leaves() {
         let mut s = open();
         assert_eq!(s.key(key(KeyCode::Char('r'))), Cmd::Refresh);
-        s.cursor = 2;
+        let refresh = Settings::index("tui.refresh_seconds").unwrap();
+        s.cursor = refresh;
         s.refused("tui.refresh_seconds", "must be 0 to 60".into());
         s.key(key(KeyCode::Down));
-        assert_eq!(s.errors[2], None);
+        assert_eq!(s.errors[refresh], None);
         // While typing, `r` is text.
         s.key(key(KeyCode::Up));
         s.key(key(KeyCode::Enter));

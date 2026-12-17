@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-mod edit;
+pub(crate) mod edit;
 pub mod schema;
 
 pub const DB_FILE_NAME: &str = "gig-v2.db";
@@ -27,8 +27,9 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// `GIG_HOME` puts everything under one directory (tests, portable setups).
-    /// Otherwise the XDG base directories apply.
+    // GIG_HOME puts everything under one directory (tests, portable
+    // setups), and General::default moves the project roots with it, so a
+    // sandbox never writes under $HOME.
     pub fn from_env() -> Result<Self> {
         if let Some(root) = std::env::var_os("GIG_HOME").filter(|v| !v.is_empty()) {
             let root = PathBuf::from(root);
@@ -132,14 +133,33 @@ pub struct General {
 
 impl Default for General {
     fn default() -> Self {
-        let home = std::env::var_os("HOME")
+        // GIG_HOME is a sandbox (tests, a portable setup): the project roots
+        // move with it, so a sandboxed `gig new` never writes under $HOME.
+        let sandbox = std::env::var_os("GIG_HOME")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/"));
+            .filter(|p| p.is_absolute());
+        let (dev_root, archive_root, templates_dir) = match sandbox {
+            Some(root) => (
+                root.join("dev"),
+                root.join("archive"),
+                root.join("templates"),
+            ),
+            None => {
+                let home = std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("/"));
+                (
+                    home.join("dev/partjobs"),
+                    home.join("Documents/archive/work"),
+                    home.join(".agents/skills/partjob/templates"),
+                )
+            }
+        };
         Self {
-            dev_root: home.join("dev/partjobs"),
-            archive_root: home.join("Documents/archive/work"),
+            dev_root,
+            archive_root,
             drafts_dir: PathBuf::new(),
-            templates_dir: home.join(".agents/skills/partjob/templates"),
+            templates_dir,
             default_cut_ratio: 0.6,
             default_currency: "CNY".into(),
             warranty_days: 15,
@@ -234,12 +254,17 @@ pub struct S3 {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Tui {
-    /// Theme name: a built-in or a file in `Paths::themes_dir()`. Unset means
-    /// `gig-dark`, or `gig-light` when `light` is true.
+    /// `auto` follows the terminal's background: `theme_dark` on a dark one,
+    /// `theme_light` on a light one. Any other value pins one theme, a
+    /// built-in or a file in `Paths::themes_dir()`.
+    pub theme: String,
+    pub theme_dark: String,
+    pub theme_light: String,
+    /// Removed in favour of `theme = "auto"`. Still accepted, because the
+    /// table refuses unknown keys and an old config.toml must keep loading;
+    /// nothing reads its value, the dashboard only names it in a warning.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub theme: Option<String>,
-    /// Alias of `theme = "gig-light"` when `theme` is unset.
-    pub light: bool,
+    pub light: Option<bool>,
     /// Nerd Font glyphs next to the text labels.
     pub icons: bool,
     /// Auto-refresh period; 0 disables the timer.
@@ -248,11 +273,15 @@ pub struct Tui {
     pub mouse: bool,
 }
 
+pub const THEME_AUTO: &str = "auto";
+
 impl Default for Tui {
     fn default() -> Self {
         Self {
-            theme: None,
-            light: false,
+            theme: THEME_AUTO.into(),
+            theme_dark: "gig-dark".into(),
+            theme_light: "gig-light".into(),
+            light: None,
             icons: true,
             refresh_seconds: 2,
             mouse: true,
@@ -261,8 +290,8 @@ impl Default for Tui {
 }
 
 impl Tui {
-    /// Apply `GIG_TUI_THEME`, `GIG_TUI_LIGHT`, `GIG_TUI_ICONS`,
-    /// `GIG_TUI_REFRESH_SECONDS` and `GIG_TUI_MOUSE`.
+    /// Apply `GIG_TUI_THEME`, `GIG_TUI_THEME_DARK`, `GIG_TUI_THEME_LIGHT`,
+    /// `GIG_TUI_ICONS`, `GIG_TUI_REFRESH_SECONDS` and `GIG_TUI_MOUSE`.
     /// Called by `gig tui` only, after its flags, for the env > flags > file
     /// precedence; `Config::load` leaves these variables alone.
     pub fn apply_env_overrides(&mut self) -> Result<()> {
@@ -271,10 +300,13 @@ impl Tui {
 
     pub fn apply_overrides(&mut self, env: impl Fn(&str) -> Option<String>) -> Result<()> {
         if let Some(v) = env("GIG_TUI_THEME") {
-            self.theme = Some(v);
+            self.theme = v;
         }
-        if let Some(v) = env("GIG_TUI_LIGHT") {
-            self.light = parse_bool("GIG_TUI_LIGHT", &v)?;
+        if let Some(v) = env("GIG_TUI_THEME_DARK") {
+            self.theme_dark = v;
+        }
+        if let Some(v) = env("GIG_TUI_THEME_LIGHT") {
+            self.theme_light = v;
         }
         if let Some(v) = env("GIG_TUI_ICONS") {
             self.icons = parse_bool("GIG_TUI_ICONS", &v)?;
@@ -413,6 +445,12 @@ impl Config {
             return Err(Error::Secrets(format!(
                 "{key} belongs in secrets.toml, not config"
             )));
+        }
+        if key == "tui.light" {
+            return Err(Error::InvalidInput(
+                "tui.light was removed; set tui.theme = auto, with tui.theme_light and tui.theme_dark"
+                    .into(),
+            ));
         }
         if schema::entry(key).is_some() {
             return schema::validate(key, raw);
@@ -612,6 +650,15 @@ endpoint = "https://x"
     }
 
     #[test]
+    fn a_bad_tui_key_does_not_offer_the_removed_light() {
+        let err = Config::parse("[tui]\nbogus = 1\n").unwrap_err().to_string();
+        assert!(err.contains("unknown field `bogus`"), "{err}");
+        assert!(err.contains("`theme_light`"), "{err}");
+        assert!(!err.contains("`light`"), "{err}");
+        assert!(Config::parse("[tui]\nlight = true\n").is_ok());
+    }
+
+    #[test]
     fn a_config_with_the_removed_bdpan_table_is_refused_naming_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
@@ -651,13 +698,20 @@ endpoint = "https://x"
     fn tui_section_defaults_and_parses() {
         let cfg = Config::parse("").unwrap();
         assert_eq!(cfg.tui, Tui::default());
-        assert!(!cfg.tui.light);
+        assert_eq!(cfg.tui.theme, "auto");
+        assert_eq!(cfg.tui.theme_dark, "gig-dark");
+        assert_eq!(cfg.tui.theme_light, "gig-light");
+        assert_eq!(cfg.tui.light, None);
         assert!(cfg.tui.icons);
         assert_eq!(cfg.tui.refresh_seconds, 2);
 
-        let cfg =
-            Config::parse("[tui]\nlight = true\nicons = false\nrefresh_seconds = 0\n").unwrap();
-        assert!(cfg.tui.light);
+        let cfg = Config::parse(
+            "[tui]\ntheme_dark = \"nord\"\ntheme_light = \"catppuccin-latte\"\nicons = false\nrefresh_seconds = 0\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.tui.theme, "auto");
+        assert_eq!(cfg.tui.theme_dark, "nord");
+        assert_eq!(cfg.tui.theme_light, "catppuccin-latte");
         assert!(!cfg.tui.icons);
         assert_eq!(cfg.tui.refresh_seconds, 0);
 
@@ -668,10 +722,30 @@ endpoint = "https://x"
     }
 
     #[test]
+    fn an_old_config_with_light_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[tui]\nlight = true\ntheme = \"nord\"\n").unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.tui.light, Some(true));
+        assert_eq!(cfg.tui.theme, "nord");
+        assert_eq!(cfg.tui.theme_light, "gig-light", "light selects nothing");
+        // Kept through a save, so gig never drops a key it did not write.
+        cfg.save(&path).unwrap();
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("light = true\n"));
+        // Absent, it stays out of `config show`.
+        let shown = toml::Value::try_from(Config::default()).unwrap();
+        assert!(shown["tui"].get("light").is_none());
+        assert_eq!(shown["tui"]["theme"].as_str(), Some("auto"));
+    }
+
+    #[test]
     fn tui_section_refuses_unknown_fields() {
         assert!(Config::parse("[tui]\ncolour = \"dark\"\n").is_err());
         let cfg = Config::parse("[tui]\ntheme = \"nord\"\n").unwrap();
-        assert_eq!(cfg.tui.theme.as_deref(), Some("nord"));
+        assert_eq!(cfg.tui.theme, "nord");
         assert!(Config::parse("[tui]\nrefresh_seconds = -1\n").is_err());
     }
 
@@ -679,7 +753,8 @@ endpoint = "https://x"
     fn tui_env_overrides() {
         let vars: BTreeMap<&str, &str> = [
             ("GIG_TUI_THEME", "nord"),
-            ("GIG_TUI_LIGHT", "1"),
+            ("GIG_TUI_THEME_DARK", "dracula"),
+            ("GIG_TUI_THEME_LIGHT", "catppuccin-latte"),
             ("GIG_TUI_ICONS", "false"),
             ("GIG_TUI_REFRESH_SECONDS", "10"),
             ("GIG_TUI_MOUSE", "off"),
@@ -691,17 +766,21 @@ endpoint = "https://x"
         assert_eq!(
             tui,
             Tui {
-                theme: Some("nord".into()),
-                light: true,
+                theme: "nord".into(),
+                theme_dark: "dracula".into(),
+                theme_light: "catppuccin-latte".into(),
+                light: None,
                 icons: false,
                 refresh_seconds: 10,
                 mouse: false,
             }
         );
 
-        // Unset variables leave the values alone.
+        // Unset variables leave the values alone; the removed GIG_TUI_LIGHT
+        // is not read.
         let mut tui = Tui::default();
-        tui.apply_overrides(|_| None).unwrap();
+        tui.apply_overrides(|k| (k == "GIG_TUI_LIGHT").then(|| "1".to_string()))
+            .unwrap();
         assert_eq!(tui, Tui::default());
 
         let mut tui = Tui::default();
@@ -719,13 +798,18 @@ endpoint = "https://x"
     fn tui_keys_work_with_config_set() {
         let mut cfg = Config::default();
         cfg.set("tui.refresh_seconds", "7").unwrap();
-        cfg.set("tui.light", "true").unwrap();
         assert_eq!(cfg.tui.refresh_seconds, 7);
-        assert!(cfg.tui.light);
-        // Unset theme stays out of `config get tui`, so its JSON is unchanged.
-        assert!(cfg.get("tui.theme").is_err());
+        assert_eq!(cfg.get("tui.theme").unwrap().as_str(), Some("auto"));
         cfg.set("tui.theme", "dracula").unwrap();
-        assert_eq!(cfg.tui.theme.as_deref(), Some("dracula"));
+        assert_eq!(cfg.tui.theme, "dracula");
+        cfg.set("tui.theme", "auto").unwrap();
+        assert_eq!(cfg.tui.theme, "auto");
+        cfg.set("tui.theme_light", "nord").unwrap();
+        assert_eq!(cfg.tui.theme_light, "nord");
+        assert_eq!(
+            cfg.set("tui.theme_dark", "auto").unwrap_err().code(),
+            "invalid_input"
+        );
     }
 
     #[test]
@@ -835,5 +919,16 @@ dev_root = \"/tmp/p\"   # custom order: after warranty_days
             p.secrets_file,
             PathBuf::from("/tmp/gigtest/config/secrets.toml")
         );
+    }
+
+    #[test]
+    fn a_malformed_v1_config_never_prints_a_secret() {
+        let text = "[delivery.s3.main]\nsecret_key = \"FAKE-SECRET-VALUE-123\nbucket = \"b\"\n";
+        let e = Config::parse(text).unwrap_err();
+        assert_eq!(e.code(), "config");
+        let shown = e.to_string();
+        assert!(!shown.contains("FAKE-SECRET"), "{shown}");
+        assert!(shown.contains("line 2"), "{shown}");
+        assert!(!shown.contains('\n'), "{shown}");
     }
 }

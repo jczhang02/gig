@@ -336,8 +336,13 @@ mod tests {
         let dest = root.path().join("archive/gone");
         std::fs::create_dir_all(root.path().join("archive")).unwrap();
         std::fs::rename(root.path().join("dev/gone"), &dest).unwrap();
-        repo_orders::set_text(&ctx.conn, o.id, "archive_path", Some(&dest.to_string_lossy()))
-            .unwrap();
+        repo_orders::set_text(
+            &ctx.conn,
+            o.id,
+            "archive_path",
+            Some(&dest.to_string_lossy()),
+        )
+        .unwrap();
         repo_orders::set_status(&ctx.conn, o.id, OrderStatus::Archived).unwrap();
         // The archive cleanup removed the candidate zip; the row still points at it.
         std::fs::remove_file(dest.join("delivery/pk1.zip")).unwrap();
@@ -347,7 +352,11 @@ mod tests {
                 .filter(|p| p.message.contains("zip missing"))
                 .count()
         };
-        assert_eq!(zip_missing(&run(&ctx, false).unwrap()), 0, "never sent: expected loss");
+        assert_eq!(
+            zip_missing(&run(&ctx, false).unwrap()),
+            0,
+            "never sent: expected loss"
+        );
         let pkg = packages::find(&ctx.conn, o.id, "pk1").unwrap().unwrap();
         packages::mark_sent(
             &ctx.conn,
@@ -362,7 +371,11 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(zip_missing(&run(&ctx, false).unwrap()), 1, "what the client got must stay");
+        assert_eq!(
+            zip_missing(&run(&ctx, false).unwrap()),
+            1,
+            "what the client got must stay"
+        );
     }
 
     #[test]

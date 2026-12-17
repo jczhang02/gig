@@ -8,6 +8,12 @@ staged=$(git diff --cached --name-only)
 code=$(printf '%s\n' "$staged" | grep -E '^(crates/|Cargo\.)' || true)
 skill=$(printf '%s\n' "$staged" | grep -E '^skill/' || true)
 if [ -n "$code" ]; then
+  # Comments state only why; no new doc comments (clippy has no lint for it).
+  docs=$(git diff --cached -U0 -- 'crates/*.rs' | grep -nE '^\+[[:space:]]*//[/!]' || true)
+  if [ -n "$docs" ]; then
+    printf 'pre-commit: new doc comments; write a // comment that says why, or none:\n%s\n' "$docs" >&2
+    exit 1
+  fi
   cargo test --workspace --quiet
 fi
 if [ -n "$code$skill" ]; then

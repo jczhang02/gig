@@ -231,9 +231,32 @@ pub fn strip_scheme(link: &str) -> &str {
         .unwrap_or(link)
 }
 
+// A group may mix currencies, and a sum across them is no amount at all.
+// By currency code, not by row, so a re-sort never swaps them. The
+// dashboard's headings and `gig ls` both use it, so they agree.
+pub fn totals_by_currency<'a>(
+    prices: impl IntoIterator<Item = (&'a str, i64)>,
+) -> Vec<(String, i64)> {
+    let mut out = std::collections::BTreeMap::<String, i64>::new();
+    for (currency, minor) in prices {
+        *out.entry(currency.to_string()).or_default() += minor;
+    }
+    out.into_iter().collect()
+}
+
 /// Control characters shown as spaces.
 pub fn flatten(s: &str) -> String {
     s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+// Stored text printed to a terminal: control characters (ESC, BEL, an
+// OSC sequence) become spaces, and bidi overrides and invisible marks go,
+// so a stored field can neither drive the terminal nor reorder a line.
+pub fn printable(s: &str) -> String {
+    s.chars()
+        .filter(|c| !matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'))
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
 }

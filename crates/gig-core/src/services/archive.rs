@@ -255,9 +255,12 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+// --no-optional-locks: a plain status refreshes .git/index under
+// index.lock, which can make an agent's concurrent commit fail.
 fn git_status(dir: &Path) -> Vec<String> {
     let out = super::git()
-        .args(["-C", &dir.to_string_lossy(), "status", "--porcelain"])
+        .args(["--no-optional-locks", "-C", &dir.to_string_lossy()])
+        .args(["status", "--porcelain"])
         .output();
     match out {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
@@ -490,8 +493,15 @@ pub(crate) mod tests {
             let f = std::fs::File::create(dev.join(format!("big{i:02}.bin"))).unwrap();
             f.set_len(LARGE_FILE_BYTES + i * 1024).unwrap();
         }
-        let r = archive(&ctx, Some("big"), &ArchiveOptions { no_scorecard: true, ..opts(false) })
-            .unwrap();
+        let r = archive(
+            &ctx,
+            Some("big"),
+            &ArchiveOptions {
+                no_scorecard: true,
+                ..opts(false)
+            },
+        )
+        .unwrap();
         assert_eq!(r.large_files.len(), LIST_LIMIT);
         assert_eq!(r.large_files_total, 12);
         assert_eq!(r.large_files[0].path, "big11.bin", "largest first");
@@ -500,7 +510,11 @@ pub(crate) mod tests {
         let r = archive(
             &ctx,
             Some("big"),
-            &ArchiveOptions { no_scorecard: true, full: true, ..opts(false) },
+            &ArchiveOptions {
+                no_scorecard: true,
+                full: true,
+                ..opts(false)
+            },
         )
         .unwrap();
         assert_eq!(r.large_files.len(), 12);
@@ -526,5 +540,32 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(r.order.status, OrderStatus::Archived);
+    }
+
+    #[test]
+    fn the_dirty_file_check_never_writes_the_git_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| {
+            let ok = crate::services::git()
+                .args(["-C", &dir.path().to_string_lossy()])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        run(&["init", "-q"]);
+        std::fs::write(dir.path().join("f"), "one").unwrap();
+        run(&["add", "f"]);
+        // A newer mtime on an indexed file makes a plain status refresh the
+        // index, which takes index.lock.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(dir.path().join("f"), "one").unwrap();
+        let index = dir.path().join(".git/index");
+        let before = std::fs::metadata(&index).unwrap().modified().unwrap();
+        assert_eq!(git_status(dir.path()), ["A  f"]);
+        let after = std::fs::metadata(&index).unwrap().modified().unwrap();
+        assert_eq!(before, after);
     }
 }

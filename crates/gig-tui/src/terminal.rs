@@ -2,10 +2,11 @@
 //! that restores the terminal before the panic message is printed.
 //!
 //! The hook is process-wide, but only a panic on the thread that owns the
-//! terminal restores it. A panic on the upload worker is caught by the join
-//! and shown in a popup while the TUI keeps running, so the hook must leave
-//! the terminal alone there; it records the message instead of printing it
-//! over the alternate screen (`take_worker_panic`).
+//! terminal restores it. A panic on the upload worker is caught there and
+//! sent back as the upload's failure, shown in the activity line while the
+//! TUI keeps running, so the hook must leave the terminal alone there; it
+//! records the message instead of printing it over the alternate screen
+//! (`take_worker_panic`).
 //!
 //! Mouse capture (TUI-SPEC 8.2) is on while the dashboard owns the terminal
 //! and `tui.mouse` (or `M`) says so. Every way out (quit, error, panic,
@@ -58,9 +59,10 @@ static ENTERED: AtomicBool = AtomicBool::new(false);
 /// Mouse capture is wanted: set by `set_mouse`, kept across `$EDITOR`.
 static MOUSE: AtomicBool = AtomicBool::new(false);
 
-/// Raw mode plus alternate screen. Installs the panic hook on first use.
 pub fn enter() -> io::Result<Term> {
     install_panic_hook();
+    #[cfg(unix)]
+    SIGNALS.call_once(watch_signals);
     enable_raw_mode()?;
     // Bracketed paste: a paste arrives as one event, not as keystrokes that
     // would run actions (`s`, `x`) or submit a form on a newline.
@@ -107,19 +109,58 @@ impl Command for DisableMouse {
 /// keys typed ahead) is thrown away so it never reaches the next reader of
 /// the terminal. The first error is returned.
 pub fn leave() -> io::Result<()> {
+    leave_on(&mut io::stdout(), true)
+}
+
+// A second leave (the panic hook's, then the Guard's) sends nothing: a
+// second `?1049l` outside the alternate screen moves the cursor back to
+// where the dashboard started, and the shell then overwrites what was
+// printed since (the panic message).
+fn leave_on(out: &mut impl Write, drain: bool) -> io::Result<()> {
     let was_entered = ENTERED.swap(false, Ordering::SeqCst);
-    let out = execute!(
-        io::stdout(),
+    if !was_entered {
+        return disable_raw_mode();
+    }
+    let written = execute!(
+        out,
         DisableMouse,
         DisableBracketedPaste,
         LeaveAlternateScreen,
         Show
     );
-    if was_entered {
+    if drain {
         discard_input();
     }
     let raw = disable_raw_mode();
-    out.and(raw)
+    written.and(raw)
+}
+
+#[cfg(unix)]
+static SIGNALS: Once = Once::new();
+
+// SIGTERM and friends end the process without unwinding, so the Guard
+// never runs: the terminal is given back here, then the process exits as
+// the signal would have ended it. Raw mode turns Ctrl+C into a key, so a
+// SIGINT only comes from outside (kill). The UI thread may be inside
+// crossterm's poll, which holds its reader, so input is flushed with
+// tcflush instead of drained through crossterm.
+#[cfg(unix)]
+fn watch_signals() {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+    let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT, SIGQUIT])
+    else {
+        return;
+    };
+    let _ = thread::Builder::new()
+        .name("gig-signals".into())
+        .spawn(move || {
+            if let Some(sig) = signals.forever().next() {
+                let _ = leave_on(&mut io::stdout(), false);
+                // SAFETY: tcflush only reads its two integer arguments.
+                unsafe { libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH) };
+                std::process::exit(128 + sig);
+            }
+        });
 }
 
 /// Drop what is queued on stdin: crossterm's own buffer, then the tty's.
@@ -248,6 +289,57 @@ pub fn suspend_while<T>(term: &mut Term, f: impl FnOnce() -> T) -> io::Result<T>
     Ok(out)
 }
 
+// Only while the dashboard holds the terminal in raw mode and crossterm is
+// not reading input: crossterm would take the reply as keys.
+pub fn background() -> Option<crate::theme::Appearance> {
+    let tty = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .ok()?;
+    crate::theme::detect_background(&tty, crate::theme::BACKGROUND_TIMEOUT)
+}
+
+// A background reply that arrives after `background` stopped waiting is
+// parsed by crossterm as keys: `ESC ]` as Alt+], then the colour's text
+// (`11;rgb:1e1e/…`, where `1`, `r` and `e` are commands) up to the
+// terminator, `ESC \` (Alt+\) or BEL (Ctrl+G). Those keys are dropped; a
+// reply is a burst, so a pause ends it too.
+#[derive(Debug, Default)]
+pub struct LateReply {
+    until: Option<std::time::Instant>,
+}
+
+const REPLY_BURST: Duration = Duration::from_millis(200);
+
+impl LateReply {
+    pub fn swallow(&mut self, key: &crossterm::event::KeyEvent, now: std::time::Instant) -> bool {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if alt && key.code == KeyCode::Char(']') {
+            self.until = now.checked_add(REPLY_BURST);
+            return true;
+        }
+        match self.until {
+            Some(t) if now < t => {
+                let end = (alt && key.code == KeyCode::Char('\\'))
+                    || (ctrl && key.code == KeyCode::Char('g'));
+                self.until = if end {
+                    None
+                } else {
+                    now.checked_add(REPLY_BURST)
+                };
+                true
+            }
+            _ => {
+                self.until = None;
+                false
+            }
+        }
+    }
+}
+
 /// Restores the terminal when dropped, covering early returns and errors.
 pub struct Guard;
 
@@ -262,7 +354,17 @@ pub fn take_worker_panic() -> Option<String> {
     WORKER_PANIC.lock().ok()?.take()
 }
 
-fn install_panic_hook() {
+// The payload alone: the hook's Display adds `panicked at <file>:<line>`,
+// which pushes the message off a narrow result line.
+fn panic_message(info: &std::panic::PanicHookInfo<'_>) -> String {
+    info.payload_as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| info.to_string())
+}
+
+// Public for its own test binary: the hook is process-wide and silences
+// other threads' panics, which a shared test binary needs to see.
+pub fn install_panic_hook() {
     let _ = UI_THREAD.set(thread::current().id());
     PANIC_HOOK.call_once(|| {
         let previous = std::panic::take_hook();
@@ -273,9 +375,46 @@ fn install_panic_hook() {
                 previous(info);
             } else if thread::current().name() == Some(WORKER_THREAD) {
                 if let Ok(mut slot) = WORKER_PANIC.lock() {
-                    *slot = Some(info.to_string());
+                    *slot = Some(panic_message(info));
                 }
             }
         }));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaving_when_not_entered_sends_nothing() {
+        assert!(!ENTERED.load(Ordering::SeqCst), "tests never enter");
+        let mut out = Vec::new();
+        let _ = leave_on(&mut out, false);
+        assert!(out.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn a_late_background_reply_never_acts_as_keys() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let key = |c: char, m: KeyModifiers| KeyEvent::new(KeyCode::Char(c), m);
+        let none = KeyModifiers::NONE;
+        let start = std::time::Instant::now();
+        let mut late = LateReply::default();
+        let mut reply = vec![key(']', KeyModifiers::ALT)];
+        reply.extend("11;rgb:1e1e/1e1e/2e2e".chars().map(|c| key(c, none)));
+        reply.push(key('\\', KeyModifiers::ALT));
+        for k in &reply {
+            assert!(late.swallow(k, start), "{k:?}");
+        }
+        assert!(!late.swallow(&key('q', none), start));
+        // BEL ends one too.
+        assert!(late.swallow(&key(']', KeyModifiers::ALT), start));
+        assert!(late.swallow(&key('1', none), start));
+        assert!(late.swallow(&key('g', KeyModifiers::CONTROL), start));
+        assert!(!late.swallow(&key('e', none), start));
+        // A reply cut short ends with a pause.
+        assert!(late.swallow(&key(']', KeyModifiers::ALT), start));
+        assert!(!late.swallow(&key('r', none), start + Duration::from_secs(1)));
+    }
 }

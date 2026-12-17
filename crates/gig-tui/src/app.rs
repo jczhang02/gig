@@ -1,58 +1,63 @@
 //! Application state, global key routing (spec section 2), and the event loop.
 
-use crate::actions::{self, Action, Effect};
-use crate::data::{JobCache, OrderRow, Snapshot};
+use crate::actions::{self, Action, Created, Effect};
+use crate::clipboard::Clipboard;
+use crate::commands::{self, Subject};
+use crate::data::{Entry, EntryKey, JobCache, OrderRow, Snapshot};
+use crate::dialog::{Dialog, Then};
+use crate::dock::{Busy, Focus, InputMode, Panel, ResultLine};
+use crate::form::Form;
 use crate::icons::Icons;
 use crate::mouse::{self, Click, Hits, Pane, Target};
 use crate::picker::{PickCmd, Picker};
-use crate::popup::{Form, Popup, Scroll};
 use crate::settings::{self, Cmd, Settings};
 use crate::terminal::{self, Term};
-use crate::theme::{ColorMode, Theme};
+use crate::theme::{Appearance, ColorMode, Theme};
 use crate::themes::{Catalog, Stamps};
-use crate::ui::{self, WidthClass};
+use crate::ui;
 use crate::upload::{self, UploadJob};
+use crate::views::detail::{self, Page};
 use crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
 };
-use gig_core::config::{Config, Tui};
-use gig_core::delivery::uploader_by_name;
+use gig_core::config::schema::{self, Kind, SelectSource};
+use gig_core::config::{Config, Tui, THEME_AUTO};
+use gig_core::delivery::{uploader_by_name, Uploader};
 use gig_core::models::Draft;
 use gig_core::services::Ctx;
 use gig_core::Result;
 use std::time::{Duration, Instant};
 
+// Quote drafts are the last group of Orders (TUI-SPEC 3.1), so there is
+// no Drafts view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum View {
     Orders,
-    Drafts,
     Money,
     History,
 }
 
 impl View {
-    pub const ALL: [View; 4] = [View::Orders, View::Drafts, View::Money, View::History];
+    pub const ALL: [View; 3] = [View::Orders, View::Money, View::History];
 
     pub fn index(self) -> usize {
         match self {
             View::Orders => 0,
-            View::Drafts => 1,
-            View::Money => 2,
-            View::History => 3,
+            View::Money => 1,
+            View::History => 2,
         }
     }
 
-    pub fn title(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
-            View::Orders => "Orders",
-            View::Drafts => "Drafts",
-            View::Money => "Money",
-            View::History => "History",
+            View::Orders => "orders",
+            View::Money => "money",
+            View::History => "history",
         }
     }
 
-    /// `1`..`4`.
+    /// `1`..`3`.
     pub fn from_digit(c: char) -> Option<View> {
         let n = c.to_digit(10)? as usize;
         n.checked_sub(1).and_then(|i| View::ALL.get(i).copied())
@@ -67,70 +72,6 @@ impl View {
     }
 }
 
-/// Per-view list filter typed after `/`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Filter {
-    pub text: String,
-    /// True while the hint line is taking input.
-    pub editing: bool,
-}
-
-/// Tone of a toast on the message row (TUI-DESIGN.md section 7.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tone {
-    /// `text`; clears after `TOAST_TTL` or on the next key.
-    Info,
-    /// `warranty`; clears on the next key.
-    Warn,
-    /// `unpaid`; clears on the next key.
-    Error,
-}
-
-/// One message on the right of the message row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Toast {
-    pub text: String,
-    pub tone: Tone,
-    /// When an info toast clears by itself.
-    pub until: Option<Instant>,
-}
-
-/// How long an info toast stays.
-pub const TOAST_TTL: Duration = Duration::from_secs(3);
-
-impl Toast {
-    pub fn info(text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            tone: Tone::Info,
-            until: Instant::now().checked_add(TOAST_TTL),
-        }
-    }
-
-    pub fn warn(text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            tone: Tone::Warn,
-            until: None,
-        }
-    }
-
-    pub fn error(text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            tone: Tone::Error,
-            until: None,
-        }
-    }
-}
-
-/// The NOTES.md tail shown by `Enter` in Drafts at Medium and Wide.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NotesPane {
-    pub draft_id: i64,
-    pub lines: Vec<String>,
-}
-
 /// Case-insensitive substring match of `filter` in any of `fields`; an
 /// empty filter matches everything.
 pub fn matches_filter(filter: &str, fields: &[&str]) -> bool {
@@ -138,51 +79,85 @@ pub fn matches_filter(filter: &str, fields: &[&str]) -> bool {
     needle.is_empty() || fields.iter().any(|f| f.to_lowercase().contains(&needle))
 }
 
+// TUI-SPEC section 4: slug, title, platform.
+fn order_matches(filter: &str, r: &OrderRow) -> bool {
+    let o = &r.order;
+    matches_filter(
+        filter,
+        &[&o.slug, &o.title, o.platform.as_deref().unwrap_or("")],
+    )
+}
+
 /// Everything the renderer needs. Kept apart from `Ctx` so drawing can be
 /// tested without a database.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiState {
     pub view: View,
-    pub filters: [Filter; 4],
-    pub help_open: bool,
-    /// Scroll of the help popup when it is taller than the terminal.
-    pub help_scroll: Scroll,
-    /// Full-screen detail (narrow terminals, and History `Enter`).
+    pub focus: Focus,
+    // Per view, so each list keeps its own filter (TUI-SPEC section 4).
+    pub filters: [String; 3],
+    pub command: String,
+    /// Full-screen Detail (`Enter` on an order or a quote draft).
     pub detail_open: bool,
-    /// Last refresh error, shown on the message row until the next success.
+    // Detail's scroll and the item `↑` `↓` focus; back to the top whenever
+    // Detail opens on another row.
+    pub detail: Page,
+    // The files `/new` scaffolded, shown in that order's Detail until it
+    // is left.
+    pub created: Option<Created>,
+    /// Last refresh error, shown in the activity line until the next success.
     pub error: Option<String>,
-    /// Message row toast: a copied link, a theme change, a warning.
-    pub toast: Option<Toast>,
-    /// Drafts `Enter` at Medium and Wide: the NOTES.md tail pane.
-    pub notes_pane: Option<NotesPane>,
+    pub result: Option<ResultLine>,
+    pub busy: Option<Busy>,
+    // The upload on the worker thread, as the spinner row and the quit
+    // dialog show it; `App` holds the thread itself.
+    pub upload: Option<upload::Running>,
+    pub refreshed_at: Option<Instant>,
+    pub theme_auto: bool,
+    pub mouse_on: bool,
     pub data: Snapshot,
-    /// Open action popup (form, confirmation, result, refusal). Takes every
-    /// key while open.
-    pub popup: Option<Popup>,
+    // A numbered dialog docked in place of the input box; it takes every
+    // key while open.
+    pub dialog: Option<Dialog>,
+    // A form docked in place of the input box (TUI-DESIGN 13.4); it takes
+    // every key while open. A dialog that asks about it (discard) holds it
+    // until answered, so the two never show at once.
+    pub form: Option<Form>,
+    pub menu_row: usize,
+    // Rows of the shortcuts panel scrolled off when the dock is too short
+    // for it.
+    pub shortcuts_offset: usize,
+    // Rows hidden below the first screen and rows shown, as the last frame
+    // of the panel found them; zero hidden means arrows close it.
+    pub shortcuts_fit: std::cell::Cell<(usize, usize)>,
     /// Selected order id in the Orders and History lists. An id rather than a
     /// row index so the selection survives re-sorting on refresh; `None` or a
     /// vanished id means the first row.
     pub selected: Option<i64>,
-    /// Selected draft id in the Drafts view, same rules as `selected`.
+    /// The quote draft selected in Orders. While it is in the list it is
+    /// the selection there, over `selected`; selecting an order clears it.
     pub selected_draft: Option<i64>,
-    /// `a` in Orders: include archived and cancelled orders.
-    pub show_closed: bool,
-    /// Scroll of the order detail (pane or full screen): PgUp/PgDn/Home/End.
-    /// Back to the top whenever the selection or the view changes.
-    pub detail_scroll: Scroll,
+    // `selected` of the views not shown, by view index, so moving in
+    // History never moves the Orders selection.
+    pub kept: [Option<i64>; 3],
     /// The last submitted form while its call is pending or was refused:
     /// closing the refusal brings it back with everything typed.
     pub last_form: Option<Form>,
     /// `,`: the full-screen Settings overlay (TUI-SPEC 8.1).
     pub settings: Option<Settings>,
-    /// `T` or the theme row: the theme picker, previewing as it moves.
+    /// `T` or the theme row: the theme picker, docked, previewing as it
+    /// moves.
     pub picker: Option<Picker>,
     /// Money: the chart month (`YYYY-MM`) whose paid orders are listed
-    /// under the chart (a bar click). A label, not a slot, so it stays put
-    /// when the 12-month window moves on.
+    /// under the chart (a bar click, `←` `→`). A label, not a slot, so it
+    /// stays put when the 12-month window moves on.
     pub money_month: Option<String>,
     /// What the last frame drew where, for mouse events (TUI-SPEC 8.2).
     pub hits: Hits,
+    // Set by each frame: the last one showed only the size notice, so
+    // nothing but q may act (TUI-DESIGN 6.1); a key typed there would
+    // answer a dialog no one can see.
+    pub too_small: std::cell::Cell<bool>,
     /// The last click, to spot a double-click.
     pub last_click: Option<Click>,
 }
@@ -191,24 +166,34 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             view: View::Orders,
+            focus: Focus::List,
             filters: Default::default(),
-            help_open: false,
-            help_scroll: Scroll::default(),
+            command: String::new(),
             detail_open: false,
+            detail: Page::default(),
+            created: None,
             error: None,
-            toast: None,
-            notes_pane: None,
+            result: None,
+            busy: None,
+            upload: None,
+            refreshed_at: None,
+            theme_auto: false,
+            mouse_on: true,
             data: Snapshot::default(),
-            popup: None,
+            dialog: None,
+            form: None,
+            menu_row: 0,
+            shortcuts_offset: 0,
+            shortcuts_fit: std::cell::Cell::new((0, 0)),
             selected: None,
             selected_draft: None,
-            show_closed: false,
-            detail_scroll: Scroll::default(),
+            kept: [None; 3],
             last_form: None,
             settings: None,
             picker: None,
             money_month: None,
             hits: Hits::default(),
+            too_small: std::cell::Cell::new(false),
             last_click: None,
         }
     }
@@ -219,18 +204,21 @@ impl Default for UiState {
 pub enum Outcome {
     None,
     Quit,
+    // Option 2 of the quit dialog: quit although an upload runs.
+    QuitAnyway,
     /// Reload the snapshot. Returned by `r`, and by every action handler once
     /// its gig-core call has returned (success or refusal), so the lists
     /// show the new state (spec section 4).
     Refresh,
-    /// An action key or popup key: carry out the effect (`App::apply`).
+    /// An action key: carry out the effect (`App::apply`).
     Act(Effect),
     /// Ctrl+L: clear the terminal and draw everything again.
     Redraw,
     /// `,`: open Settings (the app reads config.toml for it).
     OpenSettings,
-    /// `T`, or Enter on the theme row: open the theme picker.
-    OpenPicker,
+    /// `T` (`None`), or Enter on a theme row (its key): open the theme
+    /// picker writing that key.
+    OpenPicker(Option<&'static str>),
     /// A settings change to validate and write through gig-core.
     WriteSetting {
         key: &'static str,
@@ -245,111 +233,359 @@ pub enum Outcome {
 }
 
 impl UiState {
-    pub fn filter(&self) -> &Filter {
+    pub fn filter(&self) -> &str {
         &self.filters[self.view.index()]
     }
 
-    fn filter_mut(&mut self) -> &mut Filter {
+    fn filter_mut(&mut self) -> &mut String {
         &mut self.filters[self.view.index()]
     }
 
-    fn switch(&mut self, view: View) {
+    pub(crate) fn switch(&mut self, view: View) {
         if self.view != view {
-            self.filter_mut().editing = false;
+            if self.focus == Focus::Input(InputMode::Filter) {
+                self.focus = Focus::List;
+            }
+            self.kept[self.view.index()] = self.selected;
             self.view = view;
-            self.detail_open = false;
-            self.notes_pane = None;
-            self.detail_scroll.offset = 0;
+            self.selected = self.kept[view.index()];
+            self.close_detail();
         }
     }
 
-    /// The order list the selection moves in: History in History, else the
-    /// Orders list (with closed orders when `show_closed`).
-    /// The views draw exactly this list, filtered by the view's `/` text, so
-    /// actions always target a visible row.
+    // A filter shows the first matching row when the selected one is
+    // filtered out; that shown row becomes the selection, so clearing the
+    // filter keeps the order the user was looking at (and acting on).
+    fn pin_selection(&mut self) {
+        let shown = match self.view {
+            View::Orders => self.selected_entry().map(|e| e.key()),
+            View::History => self.selected_order().map(|r| EntryKey::Order(r.order.id)),
+            View::Money => None,
+        };
+        if let Some(k) = shown {
+            self.select(k);
+        }
+    }
+
+    pub fn open_detail(&mut self) {
+        // A double-click can open Detail while the filter box has the
+        // focus; Detail's keys are order keys, so leave the box and keep
+        // the filter, as Enter does.
+        if self.focus == Focus::Input(InputMode::Filter) {
+            self.focus = Focus::List;
+        }
+        self.detail_open = true;
+        self.detail.reset();
+    }
+
+    pub fn close_detail(&mut self) {
+        self.detail_open = false;
+        self.detail.reset();
+        self.created = None;
+    }
+
+    // The view whose rows can be typed into the input box to filter them.
+    pub fn has_list(&self) -> bool {
+        self.view != View::Money && !self.detail_open && self.settings.is_none()
+    }
+
+    /// The orders of the current view's list: History in History, else
+    /// the active orders, filtered by the view's text, so actions always
+    /// target a visible row. Orders also lists quote drafts (`entries`).
     pub fn order_list(&self) -> Vec<&OrderRow> {
         let list = if self.view == View::History {
             self.data.history()
         } else {
-            self.data.active_orders(self.show_closed)
+            self.data.active_orders()
         };
-        let f = &self.filter().text;
-        list.into_iter()
-            .filter(|r| {
-                let o = &r.order;
-                matches_filter(f, &[&o.slug, &o.title, o.platform.as_deref().unwrap_or("")])
+        let f = self.filter();
+        list.into_iter().filter(|r| order_matches(f, r)).collect()
+    }
+
+    pub fn entries(&self) -> Vec<Entry<'_>> {
+        let f = &self.filters[View::Orders.index()];
+        self.data
+            .orders_list()
+            .into_iter()
+            .filter(|e| match e {
+                Entry::Order(r) => order_matches(f, r),
+                Entry::Draft(d) => matches_filter(f, &[&d.slug, d.title.as_deref().unwrap_or("")]),
             })
             .collect()
     }
 
-    /// The order actions apply to: the selected one, else the first row.
-    pub fn selected_order(&self) -> Option<&OrderRow> {
-        let list = self.order_list();
-        self.selected
-            .and_then(|id| list.iter().find(|r| r.order.id == id))
-            .or(list.first())
-            .copied()
-    }
-
-    /// The Drafts view list: open drafts matching the Drafts filter.
-    pub fn draft_list(&self) -> Vec<&Draft> {
-        let f = &self.filters[View::Drafts.index()].text;
-        self.data
-            .open_drafts()
-            .filter(|d| matches_filter(f, &[&d.slug, d.title.as_deref().unwrap_or("")]))
-            .collect()
-    }
-
-    /// The open draft `P` promotes: the selected one, else the first.
-    pub fn selected_draft(&self) -> Option<&Draft> {
-        let list = self.draft_list();
-        self.selected_draft
-            .and_then(|id| list.iter().find(|d| d.id == id))
-            .or(list.first())
-            .copied()
-    }
-
-    /// Select order `id` at start-up (spec 1: inside a project directory the
-    /// TUI preselects that order). A closed order turns the `a` toggle on so
-    /// the selection is visible rather than falling back to the first row.
-    pub fn preselect(&mut self, id: i64) {
-        if let Some(row) = self.data.order(id) {
-            if row.group == crate::data::Group::Closed {
-                self.show_closed = true;
+    pub fn selected_entry(&self) -> Option<Entry<'_>> {
+        let list = self.entries();
+        let wanted = self
+            .selected_draft
+            .map(EntryKey::Draft)
+            .into_iter()
+            .chain(self.selected.map(EntryKey::Order));
+        for key in wanted {
+            if let Some(e) = list.iter().find(|e| e.key() == key) {
+                return Some(*e);
             }
-            self.selected = Some(id);
-            self.detail_scroll.offset = 0;
+        }
+        list.first().copied()
+    }
+
+    /// The order actions apply to: the selected row of the view, else its
+    /// first row. `None` in Orders while a quote draft is selected.
+    pub fn selected_order(&self) -> Option<&OrderRow> {
+        match self.view {
+            View::Orders => match self.selected_entry()? {
+                Entry::Order(r) => Some(r),
+                Entry::Draft(_) => None,
+            },
+            View::History => {
+                let list = self.order_list();
+                self.selected
+                    .and_then(|id| list.iter().find(|r| r.order.id == id))
+                    .or(list.first())
+                    .copied()
+            }
+            View::Money => self.selected_money().and_then(|id| self.data.order(id)),
         }
     }
 
-    /// New snapshot. When the selected order left the list (cancelled,
-    /// archived), the selection moves to its nearest neighbour that is
-    /// still there instead of jumping to the first row.
+    /// The quote draft `P` promotes and `Enter` shows: the selected row of
+    /// Orders when it is a draft.
+    pub fn selected_draft(&self) -> Option<&Draft> {
+        if self.view != View::Orders {
+            return None;
+        }
+        match self.selected_entry()? {
+            Entry::Draft(d) => Some(d),
+            Entry::Order(_) => None,
+        }
+    }
+
+    // Money's lists are the month drill-down and the outstanding table, so
+    // its commands act on the order selected there; Detail acts on the row
+    // it was opened on.
+    pub fn subject(&self) -> Subject<'_> {
+        if self.settings.is_some() {
+            return Subject::None;
+        }
+        if self.view == View::Orders {
+            return match self.selected_entry() {
+                Some(Entry::Order(r)) => Subject::Order(r),
+                Some(Entry::Draft(d)) => Subject::Draft(d),
+                None => Subject::None,
+            };
+        }
+        self.selected_order().map_or(Subject::None, Subject::Order)
+    }
+
+    pub fn detail_items(&self) -> Vec<detail::Item> {
+        if !self.detail_open {
+            return Vec::new();
+        }
+        self.subject()
+            .order()
+            .map(detail::items)
+            .unwrap_or_default()
+    }
+
+    // `Enter` on Detail's focused item: a package or an artifact opens its
+    // dialog, a link is copied.
+    fn detail_enter(&mut self) -> Outcome {
+        let items = self.detail_items();
+        let Some(item) = items.get(self.detail.focus.min(items.len().saturating_sub(1))) else {
+            return Outcome::None;
+        };
+        let Some(r) = self.subject().order() else {
+            return Outcome::None;
+        };
+        let zone = &self.data.zone;
+        let d = match item {
+            detail::Item::Link(url) => return Outcome::Act(Effect::Copy(url.clone())),
+            detail::Item::Package(id) => r
+                .packages
+                .iter()
+                .find(|p| &p.package_id == id)
+                .map(|p| actions::detail_package_dialog(r, p, self.upload.as_ref(), zone)),
+            detail::Item::Artifact(id) => r
+                .artifacts
+                .iter()
+                .find(|a| a.id == *id)
+                .map(|a| actions::detail_artifact_dialog(r, a, zone)),
+        };
+        if let Some(d) = d {
+            self.open_dialog(d);
+        }
+        Outcome::None
+    }
+
+    // After `/new`: the new order's Detail, with the files it got.
+    pub fn show_created(&mut self, c: Created) {
+        self.switch(View::Orders);
+        self.filters[View::Orders.index()].clear();
+        self.select(EntryKey::Order(c.order_id));
+        self.open_detail();
+        self.created = Some(c);
+    }
+
+    pub fn open_dialog(&mut self, d: Dialog) {
+        self.form = None;
+        self.focus = Focus::List;
+        self.command.clear();
+        self.dialog = Some(d);
+    }
+
+    fn choose(&mut self, i: usize) -> Outcome {
+        let Some(d) = self.dialog.take() else {
+            return Outcome::None;
+        };
+        let Some(c) = d.choices.into_iter().nth(i) else {
+            return Outcome::None;
+        };
+        match c.then {
+            Then::Nothing => {
+                self.last_form = None;
+                Outcome::None
+            }
+            // One upload at a time (TUI-SPEC section 6), whichever dialog
+            // leads to it.
+            Then::Call(Action::UploadPreview { .. } | Action::ArtifactPreview { .. })
+                if self.upload.is_some() =>
+            {
+                if let Some(running) = &self.upload {
+                    self.result = Some(upload::refuse_second(running));
+                }
+                Outcome::None
+            }
+            Then::Call(action) => Outcome::Act(Effect::Call(action)),
+            Then::Copy(link) => Outcome::Act(Effect::Copy(link)),
+            Then::Form(form) => {
+                actions::open(self, form);
+                Outcome::None
+            }
+            Then::Upload(job) => Outcome::Act(Effect::Upload(job)),
+            Then::Quit => Outcome::QuitAnyway,
+        }
+    }
+
+    // Quitting ends the process, and an upload on the worker thread with
+    // it, so a quit asks first while one runs (TUI-SPEC section 6). The
+    // open form goes into the dialog and comes back with Wait.
+    fn hold_quit(&mut self, out: Outcome) -> Outcome {
+        if out != Outcome::Quit {
+            return out;
+        }
+        let Some(running) = &self.upload else {
+            return out;
+        };
+        if self.dialog.as_ref().is_some_and(Dialog::quits) {
+            return Outcome::None;
+        }
+        let title = self
+            .data
+            .orders
+            .iter()
+            .find(|r| r.order.slug == running.job.slug())
+            .map(|r| r.order.title.clone());
+        let d = actions::quit_dialog(running, title.as_deref(), self.form.take());
+        // The picker floats over the dock and would hide the dialog;
+        // closing it keeps the theme in use, as its Esc does.
+        self.picker = None;
+        self.open_dialog(d);
+        Outcome::None
+    }
+
+    // A quit dialog asking about the upload answers itself with Wait:
+    // there is nothing left to wait for.
+    pub fn end_upload(&mut self) {
+        self.upload = None;
+        if self.dialog.as_ref().is_some_and(Dialog::quits) {
+            self.choose(0);
+        }
+    }
+
+    pub fn select(&mut self, key: EntryKey) {
+        match key {
+            EntryKey::Order(id) => {
+                self.selected = Some(id);
+                self.selected_draft = None;
+            }
+            EntryKey::Draft(id) => self.selected_draft = Some(id),
+        }
+    }
+
+    /// Select order `id` at start-up (spec 1: inside a project directory the
+    /// dashboard preselects that order). A closed order is shown where it
+    /// lives, in History.
+    pub fn preselect(&mut self, id: i64) {
+        if let Some(row) = self.data.order(id) {
+            let view = if row.group == crate::data::Group::Closed {
+                View::History
+            } else {
+                View::Orders
+            };
+            self.switch(view);
+            self.select(EntryKey::Order(id));
+            self.detail.reset();
+        }
+    }
+
+    // What the selection moves through in the current view.
+    fn list_keys(&self) -> Vec<EntryKey> {
+        match self.view {
+            View::Orders => self.entries().iter().map(Entry::key).collect(),
+            View::History => self
+                .order_list()
+                .iter()
+                .map(|r| EntryKey::Order(r.order.id))
+                .collect(),
+            View::Money => self.money_ids().into_iter().map(EntryKey::Order).collect(),
+        }
+    }
+
+    fn selected_key(&self) -> Option<EntryKey> {
+        if self.view == View::Orders {
+            return self.selected_entry().map(|e| e.key());
+        }
+        self.selected.map(EntryKey::Order)
+    }
+
+    /// New snapshot. When the selected row left the list (cancelled,
+    /// archived, promoted), the selection moves to its nearest neighbour
+    /// that is still there instead of jumping to the first row.
     pub fn replace_data(&mut self, data: Snapshot) {
-        let before: Vec<i64> = self.order_list().iter().map(|r| r.order.id).collect();
+        let before = self.list_keys();
         let at = self
-            .selected
-            .and_then(|id| before.iter().position(|&x| x == id));
+            .selected_key()
+            .and_then(|k| before.iter().position(|&x| x == k));
         self.data = data;
         let Some(at) = at else { return };
-        let now: Vec<i64> = self.order_list().iter().map(|r| r.order.id).collect();
+        let now = self.list_keys();
         if now.contains(&before[at]) {
             return;
+        }
+        // Detail would go on with the neighbour under the gone order's
+        // title bar; the list shows where the selection went.
+        if self.detail_open {
+            self.close_detail();
         }
         let next = before[at + 1..]
             .iter()
             .chain(before[..at].iter().rev())
-            .find(|id| now.contains(id));
-        if let Some(&id) = next {
-            self.selected = Some(id);
+            .find(|k| now.contains(k));
+        if let Some(&k) = next {
+            self.select(k);
         }
     }
 
-    /// True when the order detail is on screen: full screen, or the right
-    /// pane of Orders at `width` columns.
-    pub fn detail_shown(&self, width: u16) -> bool {
-        self.detail_open
-            || (self.view == View::Orders && WidthClass::of(width) != WidthClass::Narrow)
+    pub fn month_ids(&self) -> Vec<i64> {
+        let Some(label) = &self.money_month else {
+            return Vec::new();
+        };
+        let months = &self.data.money.by_month;
+        months
+            .iter()
+            .find(|m| &m.label == label)
+            .map(|m| m.order_ids.clone())
+            .unwrap_or_default()
     }
 
     /// Delivered, unpaid orders of the Money view, longest waiting first.
@@ -357,18 +593,43 @@ impl UiState {
         self.data.money.owed.iter().map(|o| o.order_id).collect()
     }
 
-    /// The selected row of the Money outstanding table.
-    pub fn selected_owed(&self) -> Option<i64> {
-        let ids = self.owed_ids();
+    // The month drill-down's rows, then the outstanding table's: one list
+    // for `↑` `↓`, as the two never share an order (paid or owed).
+    pub fn money_ids(&self) -> Vec<i64> {
+        let mut ids = self.month_ids();
+        ids.extend(self.owed_ids());
+        ids
+    }
+
+    /// The selected row of Money, drill-down or outstanding table.
+    pub fn selected_money(&self) -> Option<i64> {
+        let ids = self.money_ids();
         self.selected
             .filter(|id| ids.contains(id))
             .or(ids.first().copied())
     }
 
+    // `←` `→` pick the month before or after the picked one; with none
+    // picked, both start at the current month, the last bar.
+    fn step_month(&mut self, delta: isize) {
+        let months = &self.data.money.by_month;
+        let Some(last) = months.len().checked_sub(1) else {
+            return;
+        };
+        let at = self
+            .money_month
+            .as_ref()
+            .and_then(|l| months.iter().position(|m| &m.label == l));
+        let next = match at {
+            Some(i) => (i as isize + delta).clamp(0, last as isize) as usize,
+            None => last,
+        };
+        self.money_month = Some(months[next].label.clone());
+    }
+
     /// Up/Down in the current list, clamped at both ends.
     fn move_selection(&mut self, delta: isize) {
-        self.detail_scroll.offset = 0;
-        fn step(ids: &[i64], current: Option<i64>, delta: isize) -> Option<i64> {
+        fn step<K: Copy + PartialEq>(ids: &[K], current: Option<K>, delta: isize) -> Option<K> {
             let at = current
                 .and_then(|id| ids.iter().position(|&x| x == id))
                 .unwrap_or(0) as isize;
@@ -376,64 +637,77 @@ impl UiState {
             ids.get((at + delta).clamp(0, last) as usize).copied()
         }
         match self.view {
-            View::Orders | View::History => {
+            View::Orders => {
+                let keys: Vec<EntryKey> = self.entries().iter().map(Entry::key).collect();
+                let cur = self.selected_entry().map(|e| e.key());
+                if let Some(k) = step(&keys, cur, delta) {
+                    self.select(k);
+                }
+            }
+            View::History => {
                 let ids: Vec<i64> = self.order_list().iter().map(|r| r.order.id).collect();
                 let cur = self.selected_order().map(|r| r.order.id);
-                self.selected = step(&ids, cur, delta);
-            }
-            View::Drafts => {
-                let ids: Vec<i64> = self.draft_list().iter().map(|d| d.id).collect();
-                let cur = self.selected_draft().map(|d| d.id);
-                self.selected_draft = step(&ids, cur, delta);
-                // The notes pane follows the selection.
-                if self.notes_pane.is_some() {
-                    actions::draft_notes(self, true);
+                if let Some(id) = step(&ids, cur, delta) {
+                    self.select(EntryKey::Order(id));
                 }
             }
             View::Money => {
-                let ids = self.owed_ids();
-                let cur = self.selected_owed();
-                self.selected = step(&ids, cur, delta);
+                let ids = self.money_ids();
+                let cur = self.selected_money();
+                if let Some(id) = step(&ids, cur, delta) {
+                    self.select(EntryKey::Order(id));
+                }
             }
         }
     }
 
-    /// A bracketed paste: typed into the focused text field of a form or
-    /// into the filter being edited, with newlines as spaces so it can
-    /// never submit anything. Dropped everywhere else, so pasted text cannot
-    /// run action keys.
+    /// A bracketed paste: typed into the focused text field of a form
+    /// (a multi-line field keeps the line breaks) or into the input box,
+    /// with newlines as spaces so it can never submit anything. Dropped
+    /// everywhere else, so pasted text cannot run action keys.
     pub fn handle_paste(&mut self, text: &str) {
+        if self.dialog.is_some() {
+            return;
+        }
+        if let Some(form) = &mut self.form {
+            form.paste(text);
+            return;
+        }
         let clean: String = text
             .trim_end_matches(['\r', '\n'])
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect();
-        match &mut self.popup {
-            Some(Popup::Form(form)) => form.paste(&clean),
-            Some(_) => {}
-            None if self.picker.is_some() || self.help_open => {}
-            None if self.settings.is_some() => {
+        if self.picker.is_some() {
+            return;
+        }
+        match self.focus {
+            Focus::Input(InputMode::Filter) => self.filter_mut().push_str(&clean),
+            Focus::Input(InputMode::Command) => {
+                self.command.push_str(&clean);
+                self.menu_row = 0;
+            }
+            Focus::Panel(_) => {}
+            Focus::List => {
                 if let Some(s) = &mut self.settings {
                     s.paste(&clean);
-                }
-            }
-            None => {
-                if self.filter().editing {
-                    self.filter_mut().text.push_str(&clean);
                 }
             }
         }
     }
 
-    /// Route one key press. Precedence: action popup, help popup, filter
-    /// input, global keys, list and action keys.
-    /// `width` is the terminal width, for the adaptive `Enter`.
-    pub fn handle_key(&mut self, key: KeyEvent, width: u16) -> Outcome {
+    /// Route one key press. Precedence: dialog, docked form, theme picker,
+    /// docked panel, input box, Settings, Detail, then the list's keys. A
+    /// quit during an upload asks first.
+    pub fn handle_key(&mut self, key: KeyEvent) -> Outcome {
+        let out = self.route_key(key);
+        self.hold_quit(out)
+    }
+
+    fn route_key(&mut self, key: KeyEvent) -> Outcome {
         if key.kind != KeyEventKind::Press {
             return Outcome::None;
         }
-        // Toasts last until the next key.
-        self.toast = None;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && key.code == KeyCode::Char('c') {
             return Outcome::Quit;
@@ -441,8 +715,20 @@ impl UiState {
         if ctrl && key.code == KeyCode::Char('l') {
             return Outcome::Redraw;
         }
-        if self.popup.is_some() {
-            return Outcome::Act(actions::popup_key(self, key));
+        if self.too_small.get() {
+            return match key.code {
+                KeyCode::Char('q') if key.modifiers.is_empty() => Outcome::Quit,
+                _ => Outcome::None,
+            };
+        }
+        if let Some(d) = &mut self.dialog {
+            return match d.key(key) {
+                Some(i) => self.choose(i),
+                None => Outcome::None,
+            };
+        }
+        if self.form.is_some() {
+            return Outcome::Act(actions::form_key(self, key));
         }
         if let Some(p) = &mut self.picker {
             return match p.key(key) {
@@ -452,34 +738,45 @@ impl UiState {
                     Outcome::None
                 }
                 PickCmd::Keep(name) => {
+                    let key = p.key;
                     self.picker = None;
-                    Outcome::WriteSetting {
-                        key: "tui.theme",
-                        raw: name,
-                    }
+                    Outcome::WriteSetting { key, raw: name }
                 }
                 PickCmd::Copy(name) => Outcome::CopyTheme(name),
                 PickCmd::NotBuiltin(name) => {
-                    self.toast = Some(Toast::warn(format!(
+                    self.result = Some(ResultLine::warning(format!(
                         "c copies a built-in; {name} is a theme file already"
                     )));
                     Outcome::None
                 }
             };
         }
-        if self.help_open {
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('?') => self.help_open = false,
-                KeyCode::Char('q') => return Outcome::Quit,
-                code => {
-                    self.help_scroll.key(code);
-                }
+        // A panel taller than the dock scrolls on the arrow and page keys;
+        // any other key closes it and does nothing else.
+        if let Focus::Panel(_) = self.focus {
+            let (hidden, visible) = self.shortcuts_fit.get();
+            let step = match key.code {
+                _ if hidden == 0 => None,
+                KeyCode::Down => Some(1),
+                KeyCode::Up => Some(-1),
+                KeyCode::PageDown => Some(visible.max(1) as isize),
+                KeyCode::PageUp => Some(-(visible.max(1) as isize)),
+                _ => None,
+            };
+            if let Some(step) = step {
+                let at = self.shortcuts_offset.min(hidden);
+                self.shortcuts_offset = at.saturating_add_signed(step).min(hidden);
+                return Outcome::None;
             }
+            self.shortcuts_offset = 0;
+            self.focus = Focus::List;
             return Outcome::None;
         }
+        if let Focus::Input(mode) = self.focus {
+            return self.input_key(mode, key);
+        }
         // `M` everywhere but while typing (TUI-SPEC 8.2).
-        let typing =
-            self.filter().editing || self.settings.as_ref().is_some_and(|s| s.edit.is_some());
+        let typing = self.settings.as_ref().is_some_and(|s| s.edit.is_some());
         if key.code == KeyCode::Char('M') && !typing && !ctrl {
             return Outcome::ToggleMouse;
         }
@@ -492,38 +789,13 @@ impl UiState {
                 }
                 Cmd::Quit => Outcome::Quit,
                 Cmd::Help => {
-                    self.help_open = true;
-                    self.help_scroll.offset = 0;
+                    self.focus = Focus::Panel(Panel::Shortcuts);
                     Outcome::None
                 }
-                Cmd::Pick => Outcome::OpenPicker,
+                Cmd::Pick(key) => Outcome::OpenPicker(key),
                 Cmd::Refresh => Outcome::Refresh,
                 Cmd::Write { key, raw } => Outcome::WriteSetting { key, raw },
             };
-        }
-        if self.filter().editing {
-            let f = self.filter_mut();
-            let chord = key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-            match key.code {
-                KeyCode::Esc => *f = Filter::default(),
-                KeyCode::Enter => f.editing = false,
-                KeyCode::Backspace => {
-                    f.text.pop();
-                }
-                // Readline habits: Ctrl+U clears, Ctrl+W drops a word.
-                KeyCode::Char('u') if ctrl => f.text.clear(),
-                KeyCode::Char('w') if ctrl => {
-                    let kept = f.text.trim_end().rfind(' ').map_or(0, |i| i + 1);
-                    f.text.truncate(kept);
-                }
-                // Other chords (Ctrl+H on some terminals, Alt+x) type nothing.
-                KeyCode::Char(_) if chord => {}
-                KeyCode::Char(c) => f.text.push(c),
-                _ => {}
-            }
-            return Outcome::None;
         }
         // Ctrl and Alt chords are not keys of this app (Ctrl+C is above).
         if key
@@ -533,16 +805,7 @@ impl UiState {
             return Outcome::Unhandled(key);
         }
         match key.code {
-            KeyCode::Char('q') => Outcome::Quit,
-            KeyCode::Char('?') => {
-                self.help_open = true;
-                self.help_scroll.offset = 0;
-                Outcome::None
-            }
-            KeyCode::Char('r') => Outcome::Refresh,
-            KeyCode::Char('T') => Outcome::OpenPicker,
-            KeyCode::Char(',') => Outcome::OpenSettings,
-            KeyCode::Char(c @ '1'..='4') => {
+            KeyCode::Char(c @ '1'..='3') => {
                 if let Some(v) = View::from_digit(c) {
                     self.switch(v);
                 }
@@ -556,53 +819,67 @@ impl UiState {
                 self.switch(self.view.prev());
                 Outcome::None
             }
-            // Money has no list to filter.
-            KeyCode::Char('/') if self.view != View::Money => {
-                self.filter_mut().editing = true;
+            // Money, Detail and Settings have no list to filter.
+            KeyCode::Char('f') if self.has_list() => {
+                self.focus = Focus::Input(InputMode::Filter);
+                Outcome::None
+            }
+            KeyCode::Char('/') => {
+                self.command = "/".into();
+                self.menu_row = 0;
+                self.focus = Focus::Input(InputMode::Command);
                 Outcome::None
             }
             KeyCode::Esc => {
                 if self.detail_open {
-                    self.detail_open = false;
-                    self.detail_scroll.offset = 0;
-                } else if self.notes_pane.is_some() {
-                    self.notes_pane = None;
+                    self.close_detail();
                 } else if self.view == View::Money && self.money_month.is_some() {
                     self.money_month = None;
                 } else {
-                    *self.filter_mut() = Filter::default();
+                    self.pin_selection();
+                    self.filter_mut().clear();
                 }
                 Outcome::None
             }
-            KeyCode::Enter
-                if (self.view == View::Orders && WidthClass::of(width) == WidthClass::Narrow)
-                    || self.view == View::History =>
-            {
-                self.detail_open = true;
-                self.detail_scroll.offset = 0;
+            KeyCode::Enter if self.detail_open => self.detail_enter(),
+            KeyCode::Up if self.detail_open => {
+                let n = self.detail_items().len();
+                self.detail.move_focus(-1, n);
                 Outcome::None
             }
-            // Money: the selected outstanding order, full screen.
-            KeyCode::Enter if self.view == View::Money => {
-                if let Some(id) = self.selected_owed() {
-                    self.selected = Some(id);
-                    self.detail_open = true;
-                    self.detail_scroll.offset = 0;
-                }
+            KeyCode::Down if self.detail_open => {
+                let n = self.detail_items().len();
+                self.detail.move_focus(1, n);
                 Outcome::None
             }
             KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End
-                if self.detail_shown(width) =>
+                if self.detail_open =>
             {
-                self.detail_scroll.key(key.code);
+                self.detail.key(key.code);
                 Outcome::None
             }
-            KeyCode::Enter if self.view == View::Drafts => {
-                if self.notes_pane.is_some() {
-                    self.notes_pane = None;
-                } else {
-                    actions::draft_notes(self, WidthClass::of(width) != WidthClass::Narrow);
+            // An order or a quote draft opens its Detail.
+            KeyCode::Enter if self.view != View::Money => {
+                if self.subject().order().is_some() || self.subject().draft().is_some() {
+                    self.open_detail();
                 }
+                Outcome::None
+            }
+            // Money: the selected row's order, where it lives.
+            KeyCode::Enter => {
+                if let Some(id) = self.selected_money() {
+                    self.jump(id);
+                }
+                Outcome::None
+            }
+            // Not in Detail: another month would move Detail to another
+            // order (TUI-SPEC 3.2).
+            KeyCode::Left if self.view == View::Money && !self.detail_open => {
+                self.step_month(-1);
+                Outcome::None
+            }
+            KeyCode::Right if self.view == View::Money && !self.detail_open => {
+                self.step_month(1);
                 Outcome::None
             }
             KeyCode::Up => {
@@ -613,40 +890,139 @@ impl UiState {
                 self.move_selection(1);
                 Outcome::None
             }
-            KeyCode::Char('a') if self.view == View::Orders && !self.detail_open => {
-                self.show_closed = !self.show_closed;
-                self.detail_scroll.offset = 0;
-                Outcome::None
-            }
-            _ => match actions::view_key(self, key) {
-                Some(effect) => Outcome::Act(effect),
+            KeyCode::Char(c) => match commands::by_key(c) {
+                Some(cmd) => commands::invoke(self, cmd),
                 None => Outcome::Unhandled(key),
             },
+            _ => Outcome::Unhandled(key),
         }
     }
 
+    // The input box has the focus: the text filters the list live (`f`) or
+    // names a command (`/`). Up and Down move the list while filtering, so
+    // a filtered row can be picked without leaving the box, and the menu
+    // while naming a command.
+    fn input_key(&mut self, mode: InputMode, key: KeyEvent) -> Outcome {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let chord = key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let command = mode == InputMode::Command;
+        if !command {
+            self.pin_selection();
+        }
+        let text = match mode {
+            InputMode::Filter => &mut self.filters[self.view.index()],
+            InputMode::Command => &mut self.command,
+        };
+        let before = text.len();
+        match key.code {
+            KeyCode::Esc => {
+                text.clear();
+                self.focus = Focus::List;
+            }
+            KeyCode::Enter => {
+                self.focus = Focus::List;
+                if command {
+                    let typed = std::mem::take(&mut self.command);
+                    return self.run_typed(&typed);
+                }
+            }
+            KeyCode::Backspace => {
+                text.pop();
+                // Deleting the `/` leaves command mode, as Claude Code does.
+                if command && text.is_empty() {
+                    self.focus = Focus::List;
+                }
+            }
+            // Readline habits: Ctrl+U clears, Ctrl+W drops a word.
+            KeyCode::Char('u') if ctrl => text.clear(),
+            KeyCode::Char('w') if ctrl => {
+                let kept = text.trim_end().rfind(' ').map_or(0, |i| i + 1);
+                text.truncate(kept);
+            }
+            // Other chords (Ctrl+H on some terminals, Alt+x) type nothing.
+            KeyCode::Char(_) if chord => {}
+            KeyCode::Char(c) => text.push(c),
+            KeyCode::Tab if command => {
+                if let Some(item) = self.menu_items().get(self.menu_row) {
+                    self.command = format!("/{}", item.cmd.name);
+                }
+            }
+            KeyCode::Up if command => self.menu_row = self.menu_row.saturating_sub(1),
+            KeyCode::Down if command => {
+                let last = self.menu_items().len().saturating_sub(1);
+                self.menu_row = (self.menu_row + 1).min(last);
+            }
+            KeyCode::Up => self.move_selection(-1),
+            KeyCode::Down => self.move_selection(1),
+            _ => {}
+        }
+        if command && self.command.len() != before {
+            self.menu_row = 0;
+        }
+        if command && self.focus == Focus::List {
+            self.command.clear();
+        }
+        if !command {
+            self.pin_selection();
+        }
+        Outcome::None
+    }
+
+    pub fn menu_query(&self) -> &str {
+        self.command.trim_start_matches('/')
+    }
+
+    pub fn menu_items(&self) -> Vec<commands::Item> {
+        commands::menu(self.menu_query(), self.subject())
+    }
+
+    // Enter runs the highlighted command of the menu, not only an exact
+    // name, as Claude Code does.
+    fn run_typed(&mut self, typed: &str) -> Outcome {
+        let query = typed.trim().trim_start_matches('/');
+        let items = commands::menu(query, self.subject());
+        let at = self.menu_row.min(items.len().saturating_sub(1));
+        self.menu_row = 0;
+        let Some(item) = items.get(at) else {
+            self.result = Some(ResultLine::refused(format!(
+                "unknown command /{query} \u{b7} ? lists the keys"
+            )));
+            return Outcome::None;
+        };
+        commands::invoke(self, item.cmd)
+    }
+
     /// A plain key press, as a hint button or a double-click sends it.
-    fn press(&mut self, code: KeyCode, width: u16) -> Outcome {
-        self.handle_key(KeyEvent::new(code, KeyModifiers::NONE), width)
+    fn press(&mut self, code: KeyCode) -> Outcome {
+        self.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
     }
 
     /// Route one mouse event (TUI-SPEC 8.2) against what the last frame
     /// recorded in `hits`. `now` is the event time, passed in so that
     /// double-clicks can be tested. Moves, drags, releases and the other
-    /// buttons do nothing.
-    pub fn handle_mouse(&mut self, ev: MouseEvent, now: Instant, width: u16) -> Outcome {
+    /// buttons do nothing. A quit during an upload asks first.
+    pub fn handle_mouse(&mut self, ev: MouseEvent, now: Instant) -> Outcome {
+        let out = self.route_mouse(ev, now);
+        self.hold_quit(out)
+    }
+
+    fn route_mouse(&mut self, ev: MouseEvent, now: Instant) -> Outcome {
+        if self.too_small.get() {
+            return Outcome::None;
+        }
         let map = self.hits.map();
         let (x, y) = (ev.column, ev.row);
         match ev.kind {
             MouseEventKind::ScrollUp => self.wheel(map.pane_at(x, y), -1),
             MouseEventKind::ScrollDown => self.wheel(map.pane_at(x, y), 1),
             MouseEventKind::Down(MouseButton::Left) => {
-                // A click is a key for the toast: it clears it.
-                self.toast = None;
                 if map.outside_modal(x, y) {
-                    // Outside a popup: exactly what Esc does there.
+                    // Outside the dock's open panel: exactly what Esc does
+                    // there.
                     self.last_click = None;
-                    return self.press(KeyCode::Esc, width);
+                    return self.press(KeyCode::Esc);
                 }
                 let Some(target) = map.target_at(x, y).cloned() else {
                     self.last_click = None;
@@ -658,57 +1034,73 @@ impl UiState {
                     at: now,
                     target: target.clone(),
                 });
-                self.click(target, double, width)
+                self.click(target, double)
             }
             _ => Outcome::None,
         }
     }
 
-    fn click(&mut self, target: Target, double: bool, width: u16) -> Outcome {
+    fn click(&mut self, target: Target, double: bool) -> Outcome {
         match target {
-            Target::Tab(v) => {
-                // A tab leaves Settings and the full-screen detail as well.
-                self.settings = None;
-                self.switch(v);
-            }
             // A hint is a button, not a toggle to click twice: the second
             // click of a double-click does nothing.
             Target::Key(_) if double => {}
             Target::Key(key) => {
                 let settings_typing = self.settings.as_ref().is_some_and(|s| s.edit.is_some());
                 if settings_typing && key.code == KeyCode::Char('?') {
-                    // `?` is text while typing (12.5); its button opens help.
-                    self.help_open = true;
-                    self.help_scroll.offset = 0;
+                    // `?` is text while typing (12.5); its button opens the
+                    // shortcuts.
+                    self.focus = Focus::Panel(Panel::Shortcuts);
                     return Outcome::None;
                 }
-                if self.settings.is_none() && self.filter().editing {
-                    // A button is not typed into the filter: the filter is
-                    // kept, as Enter, and the key runs.
-                    self.filter_mut().editing = false;
+                // The input box would type the key as text; the status line
+                // buttons act as their keys (TUI-SPEC 9), so leave the box
+                // as Enter does without running a half-typed command. A
+                // dialog, a form or the picker takes the key first.
+                let to_input =
+                    self.dialog.is_none() && self.form.is_none() && self.picker.is_none();
+                if to_input && matches!(self.focus, Focus::Input(_)) {
+                    if self.focus == Focus::Input(InputMode::Command) {
+                        self.command.clear();
+                    }
+                    self.focus = Focus::List;
                 }
-                return self.handle_key(key, width);
+                return self.handle_key(key);
+            }
+            // To filter where the view has a list, to type a command
+            // elsewhere (TUI-SPEC 9).
+            Target::Input => {
+                self.focus = if self.has_list() {
+                    Focus::Input(InputMode::Filter)
+                } else {
+                    self.command = "/".into();
+                    self.menu_row = 0;
+                    Focus::Input(InputMode::Command)
+                };
             }
             Target::Order(id) => {
-                if self.selected != Some(id) {
-                    self.selected = Some(id);
-                    self.detail_scroll.offset = 0;
+                if self.selected != Some(id) || self.selected_draft.is_some() {
+                    self.select(EntryKey::Order(id));
                 }
                 if double {
-                    self.detail_open = true;
-                    self.detail_scroll.offset = 0;
+                    self.open_detail();
                 }
             }
             Target::Draft(id) => {
-                self.selected_draft = Some(id);
-                if double && self.notes_pane.is_none() {
-                    actions::draft_notes(self, WidthClass::of(width) != WidthClass::Narrow);
-                } else if self.notes_pane.is_some() {
-                    // The notes pane follows the selection.
-                    actions::draft_notes(self, true);
+                self.select(EntryKey::Draft(id));
+                if double {
+                    self.open_detail();
                 }
             }
-            Target::Owed(id) | Target::Paid(id) => self.jump(id),
+            // A click focuses the item; a double-click acts as Enter on it.
+            Target::DetailItem(i) => {
+                self.detail.focus = i;
+                self.detail.follow = true;
+                if double {
+                    return self.detail_enter();
+                }
+            }
+            Target::View(view) => self.switch(view),
             // A double-click would pick the month and drop it again.
             Target::Month(_) if double => {}
             Target::Month(i) => {
@@ -731,7 +1123,7 @@ impl UiState {
                     }
                 }
                 if double {
-                    return self.press(KeyCode::Enter, width);
+                    return self.press(KeyCode::Enter);
                 }
             }
             Target::Theme(i) => {
@@ -741,39 +1133,39 @@ impl UiState {
                     }
                 }
                 if double {
-                    return self.press(KeyCode::Enter, width);
+                    return self.press(KeyCode::Enter);
                 }
             }
             Target::Field(i) => {
-                let focused = match &self.popup {
-                    Some(Popup::Form(f)) => f.focus == i,
-                    _ => return Outcome::None,
+                let Some(form) = &self.form else {
+                    return Outcome::None;
                 };
-                if !focused {
+                if form.focus != i {
                     actions::focus_field(self, i);
                     return Outcome::None;
                 }
                 // A click on the focused field works it: a toggle flips, a
-                // select moves on, an $EDITOR field opens the editor.
-                let code = match &self.popup {
-                    Some(Popup::Form(f)) => match f.fields.get(i).map(|f| &f.kind) {
-                        Some(crate::popup::FieldKind::Toggle(_))
-                        | Some(crate::popup::FieldKind::Select { .. }) => KeyCode::Char(' '),
-                        Some(crate::popup::FieldKind::Editor(_)) => KeyCode::Enter,
-                        _ => return Outcome::None,
-                    },
-                    _ => return Outcome::None,
-                };
-                return self.press(code, width);
-            }
-            Target::Item(i) => {
-                if let Some(Popup::Pick(p)) = &mut self.popup {
-                    if i < p.items.len() {
-                        p.selected = i;
-                    }
+                // select moves on. A text field keeps its cursor.
+                let works = form.fields.get(i).is_some_and(|f| {
+                    matches!(
+                        f.kind,
+                        crate::form::FieldKind::Toggle(_) | crate::form::FieldKind::Select { .. }
+                    )
+                });
+                if works {
+                    return self.press(KeyCode::Char(' '));
                 }
-                if double {
-                    return self.press(KeyCode::Enter, width);
+            }
+            // The first click already chose; the second must not choose
+            // in whatever dialog the first one opened.
+            Target::Choice(_) | Target::Command(_) if double => {}
+            Target::Choice(i) => return self.choose(i),
+            Target::Command(name) => {
+                self.command.clear();
+                self.focus = Focus::List;
+                self.menu_row = 0;
+                if let Some(cmd) = commands::by_name(name) {
+                    return commands::invoke(self, cmd);
                 }
             }
         }
@@ -788,12 +1180,11 @@ impl UiState {
         } else {
             KeyCode::Down
         };
-        let rows = delta as i32 * i32::from(mouse::WHEEL_ROWS);
+        let rows = delta * mouse::WHEEL_ROWS as isize;
         let key = KeyEvent::new(code, KeyModifiers::NONE);
         match pane {
             Some(Pane::List) => self.move_selection(delta),
-            Some(Pane::Detail) => self.detail_scroll.by(rows),
-            Some(Pane::Help) => self.help_scroll.by(rows),
+            Some(Pane::Detail) => self.detail.scroll(rows),
             Some(Pane::Settings) => {
                 if let Some(s) = self.settings.as_mut().filter(|s| s.edit.is_none()) {
                     s.key(key);
@@ -804,35 +1195,28 @@ impl UiState {
                     p.key(key);
                 }
             }
-            Some(Pane::Popup) => match &mut self.popup {
-                Some(Popup::Confirm { scroll, .. } | Popup::Message { scroll, .. }) => {
-                    scroll.by(rows)
-                }
-                Some(p @ Popup::Pick(_)) => {
-                    p.handle_key(key);
-                }
-                _ => {}
-            },
+            Some(Pane::Menu) => {
+                let last = self.menu_items().len().saturating_sub(1);
+                self.menu_row = self.menu_row.saturating_add_signed(delta).min(last);
+            }
+            // The panel clamps the offset to what is hidden as it draws.
+            Some(Pane::Shortcuts) => {
+                self.shortcuts_offset = self.shortcuts_offset.saturating_add_signed(delta);
+            }
             None => {}
         }
         Outcome::None
     }
 
     /// Show order `id` where it lives: Orders, or History once it is closed
-    /// (an outstanding row or a drill-down row was clicked). A filter that
-    /// would hide it is cleared.
+    /// (`Enter` on a Money row). A filter that would hide it is cleared.
     fn jump(&mut self, id: i64) {
-        let open = self
-            .data
-            .active_orders(false)
-            .iter()
-            .any(|r| r.order.id == id);
+        let open = self.data.active_orders().iter().any(|r| r.order.id == id);
         self.switch(if open { View::Orders } else { View::History });
         if !self.order_list().iter().any(|r| r.order.id == id) {
-            *self.filter_mut() = Filter::default();
+            self.filter_mut().clear();
         }
-        self.selected = Some(id);
-        self.detail_scroll.offset = 0;
+        self.select(EntryKey::Order(id));
     }
 }
 
@@ -846,6 +1230,9 @@ pub struct App {
     pub catalog: Catalog,
     /// How this terminal draws colour; applied to every theme.
     pub mode: ColorMode,
+    // Dark when the terminal did not answer: TUI-SPEC section 7, no reply
+    // means dark.
+    pub appearance: Appearance,
     /// The running `[tui]` settings: config, flags and env at start, then
     /// every change accepted in Settings.
     pub running: Tui,
@@ -856,11 +1243,13 @@ pub struct App {
     pub next_tick: Option<Instant>,
     /// Theme file modification times at the last check (hot reload).
     stamps: Stamps,
-    /// Created on first copy and kept: on X11 the clipboard text lives only
-    /// as long as this handle. `Err` remembers that there is no clipboard.
-    clipboard: Option<std::result::Result<arboard::Clipboard, String>>,
+    clipboard: Clipboard,
+    // The running upload's thread and channel; `ui.upload` is what it
+    // shows.
+    worker: Option<upload::Worker>,
     /// JOB.md parses kept between refreshes.
     jobs: JobCache,
+    late_reply: terminal::LateReply,
 }
 
 /// How long to wait for input when the refresh timer is off.
@@ -876,29 +1265,39 @@ enum Handled {
     Nothing,
 }
 
-/// Redraw interval of the upload progress popup.
-const UPLOAD_TICK: Duration = Duration::from_millis(80);
-
 impl App {
-    /// `theme` is the one picked from `catalog` for `settings.theme`, already
-    /// drawn in `mode`.
-    pub fn new(ctx: Ctx, settings: &Tui, theme: Theme, catalog: Catalog, mode: ColorMode) -> Self {
+    /// `theme` is the one picked from `catalog` for `settings` and
+    /// `appearance` (`crate::theme_name`), already drawn in `mode`.
+    pub fn new(
+        ctx: Ctx,
+        settings: &Tui,
+        theme: Theme,
+        catalog: Catalog,
+        mode: ColorMode,
+        appearance: Appearance,
+    ) -> Self {
         let stamps = Stamps::scan(&ctx.paths.themes_dir());
-        let mut running = settings.clone();
-        running.theme = Some(theme.name.to_string());
+        let ui = UiState {
+            theme_auto: settings.theme == THEME_AUTO,
+            mouse_on: settings.mouse,
+            ..UiState::default()
+        };
         let mut app = Self {
             ctx,
-            ui: UiState::default(),
+            ui,
             theme,
             catalog,
             mode,
-            running,
+            appearance,
+            running: settings.clone(),
             icons: Icons::new(settings.icons),
             refresh_every: None,
             next_tick: None,
             stamps,
-            clipboard: None,
+            clipboard: Clipboard::default(),
+            worker: None,
             jobs: JobCache::default(),
+            late_reply: terminal::LateReply::default(),
         };
         app.set_refresh(settings.refresh_seconds);
         app
@@ -924,7 +1323,8 @@ impl App {
 
     /// Mouse capture on or off for the running dashboard. A terminal that
     /// refuses is reported on the message row.
-    pub fn set_mouse(&mut self, on: bool) {
+    // Whether the terminal took it; a failure is already on the result line.
+    pub fn set_mouse(&mut self, on: bool) -> bool {
         self.running.mouse = on;
         self.ui.last_click = None;
         // `M` writes nothing: the Settings row shows `this session no`.
@@ -932,8 +1332,13 @@ impl App {
         if let Some(s) = &mut self.ui.settings {
             s.update_session(&running);
         }
-        if let Err(e) = terminal::set_mouse(on) {
-            self.ui.toast = Some(Toast::error(format!("mouse: {e}")));
+        self.ui.mouse_on = on;
+        match terminal::set_mouse(on) {
+            Ok(()) => true,
+            Err(e) => {
+                self.ui.result = Some(ResultLine::refused(format!("mouse: {e}")));
+                false
+            }
         }
     }
 
@@ -941,13 +1346,61 @@ impl App {
     pub fn open_settings(&mut self) {
         let path = self.ctx.paths.config_file.clone();
         let file = settings::file_config(&path);
-        self.ui.settings = Some(Settings::new(file, &self.running_config(), &path));
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        self.ui.settings = Some(Settings::new(
+            file,
+            &self.running_config(),
+            &path,
+            home.as_deref(),
+        ));
     }
 
-    /// `T` or the theme row: the picker over the current catalog.
-    pub fn open_picker(&mut self) {
-        self.ui.picker =
-            Some(Picker::new(&self.catalog, &self.theme.name, self.mode).with_in_use(&self.theme));
+    /// The theme picker over the current catalog, writing `key`; `None`
+    /// is `T`, which writes the key the theme on screen comes from: under
+    /// `auto` the slot of the terminal's appearance, else `tui.theme`
+    /// (TUI-SPEC section 7). The cursor starts on that key's theme. A key
+    /// that takes `auto` lists it first, previewing the theme `auto` shows
+    /// on this terminal.
+    pub fn open_picker(&mut self, key: Option<&'static str>) {
+        let in_use = crate::theme_key(&self.running, self.appearance);
+        let key = key.unwrap_or(in_use);
+        let auto = self.auto_theme(key);
+        if key == in_use {
+            let p = Picker::new(
+                &self.catalog,
+                &self.theme.name,
+                key,
+                self.mode,
+                auto.as_ref(),
+            );
+            self.ui.picker = Some(p.with_in_use(&self.theme));
+            return;
+        }
+        let current = settings::raw_value(&self.running_config(), key);
+        self.ui.picker = Some(Picker::new(
+            &self.catalog,
+            &current,
+            key,
+            self.mode,
+            auto.as_ref(),
+        ));
+    }
+
+    fn auto_theme(&self, key: &str) -> Option<Theme> {
+        let takes_auto =
+            schema::entry(key).is_some_and(|e| e.kind == Kind::Select(SelectSource::ThemeOrAuto));
+        if !takes_auto {
+            return None;
+        }
+        let auto = Tui {
+            theme: THEME_AUTO.to_string(),
+            ..self.running.clone()
+        };
+        Some(
+            self.catalog
+                .pick(crate::theme_name(&auto, self.appearance))
+                .0,
+        )
     }
 
     /// One settings change: gig-core validates and writes it in place; a
@@ -961,18 +1414,27 @@ impl App {
                 let msg = settings::describe(&e, &self.ctx.paths.config_file);
                 match &mut self.ui.settings {
                     Some(s) if Settings::index(key).is_some() => s.refused(key, msg),
-                    _ => self.ui.toast = Some(Toast::error(msg)),
+                    _ => self.ui.result = Some(ResultLine::refused(msg)),
                 }
                 return;
             }
         };
         let mut warning = None;
         match key {
-            "tui.theme" => {
-                let (theme, w) = self.catalog.pick(file.tui.theme.as_deref());
-                self.theme = theme.for_mode(self.mode);
-                self.running.theme = Some(self.theme.name.to_string());
-                warning = w;
+            "tui.theme" | "tui.theme_dark" | "tui.theme_light" => {
+                let (running, written) = match key {
+                    "tui.theme" => (&mut self.running.theme, &file.tui.theme),
+                    "tui.theme_dark" => (&mut self.running.theme_dark, &file.tui.theme_dark),
+                    _ => (&mut self.running.theme_light, &file.tui.theme_light),
+                };
+                running.clone_from(written);
+                self.ui.theme_auto = self.running.theme == THEME_AUTO;
+                let name = crate::theme_name(&self.running, self.appearance);
+                if name != self.theme.name {
+                    let (theme, w) = self.catalog.pick(name);
+                    self.theme = theme.for_mode(self.mode);
+                    warning = w;
+                }
             }
             "tui.icons" => {
                 self.running.icons = file.tui.icons;
@@ -982,7 +1444,9 @@ impl App {
                 self.running.refresh_seconds = file.tui.refresh_seconds;
                 self.set_refresh(file.tui.refresh_seconds);
             }
-            "tui.mouse" => self.set_mouse(file.tui.mouse),
+            "tui.mouse" => {
+                self.set_mouse(file.tui.mouse);
+            }
             _ => {
                 // `general.*`: the services read ctx.config, so new orders
                 // pick the value up at once.
@@ -997,9 +1461,9 @@ impl App {
             s.update(&file, &running);
         }
         let shown = settings::raw_value(&file, key);
-        self.ui.toast = Some(match warning {
-            Some(w) => Toast::warn(w),
-            None => Toast::info(format!("saved {key} = {shown}")),
+        self.ui.result = Some(match warning {
+            Some(w) => ResultLine::warning(w),
+            None => ResultLine::done(format!("saved {key} = {shown}")),
         });
     }
 
@@ -1010,7 +1474,7 @@ impl App {
         match crate::themes::copy_builtin(&self.ctx.paths.themes_dir(), name) {
             Ok((path, _)) => Some(path),
             Err(e) => {
-                self.ui.toast = Some(Toast::error(format!("theme copy: {e}")));
+                self.ui.result = Some(ResultLine::refused(format!("theme copy: {e}")));
                 None
             }
         }
@@ -1025,12 +1489,15 @@ impl App {
             .unwrap_or_default();
         self.reload_themes();
         if let Some(p) = &self.ui.picker {
-            self.ui.picker = Some(p.rebuilt(&self.catalog, &name, self.mode));
+            let auto = self.auto_theme(p.key);
+            self.ui.picker = Some(p.rebuilt(&self.catalog, &name, self.mode, auto.as_ref()));
         }
         if let Some(b) = self.catalog.broken.iter().find(|b| b.name == name) {
-            self.ui.toast = Some(Toast::warn(b.reason()));
+            self.ui.result = Some(ResultLine::warning(b.reason()));
         } else {
-            self.ui.toast = Some(Toast::info(format!("theme {name}  \u{b7}  Enter keeps it")));
+            self.ui.result = Some(ResultLine::done(format!(
+                "theme {name} \u{b7} enter keeps it"
+            )));
         }
     }
 
@@ -1055,19 +1522,21 @@ impl App {
         self.reload_themes();
         if !self.catalog.user.contains(&name) {
             if let Some(b) = self.catalog.broken.iter().find(|b| b.name == name) {
-                self.ui.toast = Some(Toast::warn(format!(
+                self.ui.result = Some(ResultLine::warning(format!(
                     "{}, keeping the colours loaded before",
                     b.reason()
                 )));
             } else if was_file {
                 // The file in use was deleted: a built-in of that name
                 // takes over, else the colours stay until the next start.
-                self.ui.toast = Some(match Theme::builtin(&name) {
+                self.ui.result = Some(match Theme::builtin(&name) {
                     Some(t) => {
                         self.theme = t.for_mode(self.mode);
-                        Toast::warn(format!("theme {name} file removed, using the built-in"))
+                        ResultLine::warning(format!(
+                            "theme {name} file removed, using the built-in"
+                        ))
                     }
-                    None => Toast::warn(format!(
+                    None => ResultLine::warning(format!(
                         "theme {name} file removed, keeping the colours loaded before"
                     )),
                 });
@@ -1081,10 +1550,10 @@ impl App {
             if t != self.theme {
                 self.theme = t;
                 let note = match self.theme.contrast_failure() {
-                    Some(f) => Toast::warn(format!("theme {name} reloaded: {f}")),
-                    None => Toast::info(format!("theme {name} reloaded")),
+                    Some(f) => ResultLine::warning(format!("theme {name} reloaded: {f}")),
+                    None => ResultLine::done(format!("theme {name} reloaded")),
                 };
-                self.ui.toast = Some(note);
+                self.ui.result = Some(note);
             }
         }
     }
@@ -1093,7 +1562,8 @@ impl App {
     fn rebuild_picker(&mut self) {
         if let Some(p) = &self.ui.picker {
             let at = p.highlighted().unwrap_or_default().to_string();
-            let p = p.rebuilt(&self.catalog, &at, self.mode);
+            let auto = self.auto_theme(p.key);
+            let p = p.rebuilt(&self.catalog, &at, self.mode, auto.as_ref());
             self.ui.picker = Some(if p.current == self.theme.name {
                 p.with_in_use(&self.theme)
             } else {
@@ -1108,12 +1578,15 @@ impl App {
         self.catalog = Catalog::load(&dir);
     }
 
-    /// Reload the snapshot. Errors land on the hint line; nothing is retried.
+    /// Reload the snapshot. Errors land in the activity line; nothing is
+    /// retried.
     pub fn refresh(&mut self) {
-        match Snapshot::load_cached(&self.ctx, &gig_core::clock::today(), &mut self.jobs) {
+        let zone = gig_core::clock::Zone::local();
+        match Snapshot::load_cached(&self.ctx, &zone, &zone.today(), &mut self.jobs) {
             Ok(data) => {
                 self.ui.replace_data(data);
                 self.ui.error = None;
+                self.ui.refreshed_at = Some(Instant::now());
             }
             Err(e) => self.ui.error = Some(format!("{}: {e}", e.code())),
         }
@@ -1127,11 +1600,26 @@ impl App {
             }
             redraw = true;
 
-            let toast_until = self.ui.toast.as_ref().and_then(|t| t.until);
-            let wake = match (self.next_tick, toast_until) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
+            if let Some(r) = &mut self.ui.result {
+                r.shown(Instant::now());
+            }
+            let result_until = self.ui.result.as_ref().and_then(|r| r.until);
+            let status = self
+                .ui
+                .refreshed_at
+                .map(|r| crate::dock::next_status_change(r, Instant::now()));
+            // crossterm's poll has no waker for another thread, so while an
+            // upload runs the loop wakes at each spinner frame and takes
+            // the worker's messages then.
+            let spinner = self
+                .ui
+                .upload
+                .as_ref()
+                .map(|u| crate::dock::next_spinner_frame(u.since, Instant::now()));
+            let wake = [self.next_tick, result_until, status, spinner]
+                .into_iter()
+                .flatten()
+                .min();
             let timeout = match wake {
                 Some(t) => t.saturating_duration_since(Instant::now()),
                 None => IDLE_POLL,
@@ -1160,13 +1648,22 @@ impl App {
                         break;
                     }
                 }
-                redraw = any;
+                // The spinner turns whatever the events were.
+                redraw = any || self.ui.upload.is_some();
                 // Bytes crossterm left unread in the tty would wait for the
                 // next key; make it read them now.
                 terminal::nudge();
             }
-            if toast_until.is_some_and(|t| Instant::now() >= t) {
-                self.ui.toast = None;
+            if self.poll_upload() {
+                redraw = true;
+            }
+            if self
+                .ui
+                .result
+                .as_ref()
+                .is_some_and(|r| r.expired(Instant::now()))
+            {
+                self.ui.result = None;
                 redraw = true;
             }
             if let (Some(t), Some(every)) = (self.next_tick, self.refresh_every) {
@@ -1183,10 +1680,10 @@ impl App {
     /// it asks for no redraw; resize and other events just redraw.
     fn event(&mut self, ev: Event, term: &mut Term) -> Result<Handled> {
         let outcome = match ev {
-            Event::Key(key) => {
-                let width = term.size()?.width;
-                self.ui.handle_key(key, width)
+            Event::Key(key) if self.late_reply.swallow(&key, Instant::now()) => {
+                return Ok(Handled::Nothing)
             }
+            Event::Key(key) => self.ui.handle_key(key),
             Event::Paste(text) => {
                 self.ui.handle_paste(&text);
                 Outcome::None
@@ -1201,10 +1698,7 @@ impl App {
             {
                 return Ok(Handled::Nothing);
             }
-            Event::Mouse(m) => {
-                let width = term.size()?.width;
-                self.ui.handle_mouse(m, Instant::now(), width)
-            }
+            Event::Mouse(m) => self.ui.handle_mouse(m, Instant::now()),
             _ => Outcome::None,
         };
         Ok(if self.outcome(outcome, term)? {
@@ -1223,13 +1717,12 @@ impl App {
                 self.check_themes();
             }
             Outcome::OpenSettings => self.open_settings(),
-            Outcome::OpenPicker => self.open_picker(),
+            Outcome::OpenPicker(key) => self.open_picker(key),
             Outcome::WriteSetting { key, raw } => self.write_setting(key, &raw),
             Outcome::ToggleMouse => {
                 let on = !self.running.mouse;
-                self.set_mouse(on);
-                if self.ui.toast.is_none() {
-                    self.ui.toast = Some(Toast::info(if on {
+                if self.set_mouse(on) {
+                    self.ui.result = Some(ResultLine::done(if on {
                         "mouse on"
                     } else {
                         "mouse off, the terminal selects text; M turns it on"
@@ -1244,16 +1737,21 @@ impl App {
 
     /// Carry out what a key asked for; true means quit.
     fn outcome(&mut self, outcome: Outcome, term: &mut Term) -> Result<bool> {
+        // `r` asks the terminal again (TUI-SPEC section 7); crossterm is
+        // between reads here, so the reply cannot reach it as keys.
+        if outcome == Outcome::Refresh {
+            self.redetect();
+        }
         let Some(outcome) = self.settle(outcome) else {
             return Ok(false);
         };
         match outcome {
-            Outcome::Quit => return Ok(true),
+            Outcome::Quit | Outcome::QuitAnyway => return Ok(true),
             Outcome::Redraw => terminal::full_clear(term)?,
             Outcome::Act(effect) => self.apply(effect, term)?,
             Outcome::CopyTheme(name) => {
                 if let Some(path) = self.copy_theme(&name) {
-                    match terminal::suspend_while(term, || crate::editor::edit_file(&path))? {
+                    match self.suspend(term, || crate::editor::edit_file(&path))? {
                         Ok(()) => {}
                         Err(e) if crate::editor::is_exit_failure(&e) => {}
                         Err(e) => self.editor_failed(e),
@@ -1276,140 +1774,116 @@ impl App {
             Effect::EditField(index) => {
                 let initial = actions::field_text(&self.ui, index);
                 // A failed editor (`:cq`) leaves the field as it was and
-                // keeps the half-filled form. An editor that cannot be
-                // started is reported; closing the message brings the form
-                // back.
-                match terminal::suspend_while(term, || crate::editor::edit_text(&initial))? {
-                    Ok(text) => actions::set_edited_field(&mut self.ui, index, text),
+                // keeps the half-filled form; an editor that cannot be
+                // started is reported in the activity line, the form stays.
+                // The terminal may have switched to light or dark meanwhile:
+                // `suspend` asks it again.
+                match self.suspend(term, || crate::editor::edit_text(&initial))? {
+                    Ok(text) => actions::set_edited_field(&mut self.ui, index, &text),
                     Err(e) if crate::editor::is_exit_failure(&e) => {}
-                    Err(e) => {
-                        if let Some(Popup::Form(form)) = self.ui.popup.take() {
-                            self.ui.last_form = Some(form);
-                        }
-                        self.editor_failed(e);
-                    }
-                }
-            }
-            Effect::EditNote { slug } => {
-                match terminal::suspend_while(term, || crate::editor::edit_text(""))? {
-                    // An empty note means "changed my mind".
-                    Ok(text) if text.trim().is_empty() => {}
-                    Ok(text) => self.call(&Action::Note { slug, text }, term)?,
                     Err(e) => self.editor_failed(e),
                 }
             }
             Effect::EditFile(path) => {
-                if let Err(e) = terminal::suspend_while(term, || crate::editor::edit_file(&path))? {
+                if let Err(e) = self.suspend(term, || crate::editor::edit_file(&path))? {
                     self.editor_failed(e);
                 }
                 self.refresh();
             }
             Effect::Copy(link) => {
-                let shown = crate::text::strip_scheme(&link).to_string();
-                self.ui.toast = Some(match self.copy(link) {
-                    Ok(()) => Toast::info(format!("copied {shown}")),
-                    Err(e) => Toast::error(format!("clipboard unavailable ({e}): {shown}")),
+                self.ui.result = Some(match self.copy(&link) {
+                    Ok(how) => ResultLine::done(how.words()).with_link(link),
+                    Err(_) => ResultLine::refused("not copied").with_link(link),
                 });
             }
-            Effect::Upload(job) => self.upload(&job, term)?,
+            Effect::Upload(job) => self.upload(job),
         }
         Ok(())
     }
 
-    /// Confirmed `u` or `U`: build the uploader the confirmation chose (a
-    /// secrets or config error is shown verbatim), run the upload on a worker thread
-    /// while this thread draws the progress popup, then show the link and
-    /// copy it. Keys pressed meanwhile are dropped: one upload at a time,
-    /// and there is no cancel.
-    fn upload(&mut self, job: &UploadJob, term: &mut Term) -> Result<()> {
-        let uploader = match uploader_by_name(&self.ctx.config, &self.ctx.paths, &job.uploader) {
-            Ok(u) => u,
-            Err(e) => {
-                self.ui.popup = Some(Popup::error(&e));
-                return Ok(());
+    /// Confirmed `u` or `U`: build the uploader the dialog chose (a
+    /// secrets or config error is shown verbatim at once) and start the
+    /// upload on the worker thread.
+    fn upload(&mut self, job: UploadJob) {
+        match uploader_by_name(&self.ctx.config, &self.ctx.paths, &job.uploader) {
+            Ok(uploader) => self.start_upload(job, uploader),
+            Err(e) => self.ui.result = Some(ResultLine::refusal(&e)),
+        }
+    }
+
+    // Public so tests can hand in an uploader they hold back.
+    pub fn start_upload(&mut self, job: UploadJob, uploader: Box<dyn Uploader>) {
+        if let Some(running) = &self.ui.upload {
+            self.ui.result = Some(upload::refuse_second(running));
+            return;
+        }
+        let worker = upload::spawn(
+            self.ctx.paths.clone(),
+            self.ctx.config.clone(),
+            job.clone(),
+            uploader,
+        );
+        match worker {
+            Ok(w) => {
+                self.worker = Some(w);
+                self.ui.upload = Some(upload::Running::new(job, Instant::now()));
             }
+            Err(e) => self.ui.result = Some(ResultLine::refusal(&e)),
+        }
+    }
+
+    // True when something changed, so the loop redraws.
+    pub fn poll_upload(&mut self) -> bool {
+        let Some(worker) = &self.worker else {
+            return false;
         };
-        let Self {
-            ctx,
-            ui,
-            theme,
-            icons,
-            ..
-        } = self;
-        let title = job.title();
-        let mut frame_no = 0;
-        let mut draw_error = None;
-        let result = upload::run_on_worker(ctx, job, uploader.as_ref(), |sent, total| {
-            ui.popup = Some(Popup::Progress {
-                title: title.clone(),
-                sent,
-                total,
-                frame: frame_no,
-            });
-            frame_no += 1;
-            let drawn = term.draw(|frame| {
-                let cx = ui::RenderCx {
-                    state: ui,
-                    theme,
-                    icons,
-                };
-                ui::draw(frame, &cx);
-            });
-            if let Err(e) = drawn {
-                draw_error.get_or_insert(e);
-            }
-            // Paces the loop and swallows keys typed during the upload.
-            match event::poll(UPLOAD_TICK) {
-                Ok(true) => {
-                    let _ = event::read();
-                }
-                Ok(false) => {}
-                // A broken input stream returns at once; keep the pace.
-                Err(_) => std::thread::sleep(UPLOAD_TICK),
-            }
-        });
-        self.ui.popup = None;
-        match result {
-            Ok(done) => {
-                let mut lines = done.lines();
-                lines.extend(done.link_lines());
-                if let Some(link) = done.link() {
-                    lines.push(match self.copy(link.to_string()) {
-                        Ok(()) => "copied to clipboard".into(),
-                        Err(_) => "clipboard unavailable, link shown above".into(),
-                    });
-                }
-                self.ui.popup = Some(Popup::message(format!("uploaded {}", done.what), lines));
-            }
-            Err(e) => self.ui.popup = Some(Popup::error(&e)),
+        let job = worker.job.clone();
+        let msgs = worker.drain();
+        if msgs.is_empty() {
+            return false;
         }
-        self.refresh();
-        // The upload and its database update succeeded or failed on their
-        // own; a draw error must not hide the result popup. The next draw
-        // fails too if the terminal is really gone.
-        if let Some(e) = draw_error {
-            self.ui.error = Some(format!("draw: {e}"));
+        for msg in msgs {
+            match msg {
+                upload::Msg::Progress { sent, total } => {
+                    if let Some(r) = &mut self.ui.upload {
+                        r.sent = sent;
+                        r.total = total;
+                    }
+                }
+                upload::Msg::Done(result) => self.finish_upload(&job, result),
+            }
         }
-        Ok(())
+        true
     }
 
-    /// Run a gig-core call, then refresh. Slow calls first draw a busy
-    /// popup, and keys typed while the UI thread was blocked are dropped so
-    /// they cannot act on the result popup.
+    fn finish_upload(&mut self, job: &UploadJob, result: Result<upload::Uploaded>) {
+        self.worker = None;
+        self.ui.end_upload();
+        self.ui.result = Some(match result {
+            Ok(done) => {
+                let copied = done.link.clone().map(|link| self.copy(&link));
+                upload::result_line(job, &done, copied)
+            }
+            Err(e) => ResultLine::refusal(&e),
+        });
+        self.refresh();
+    }
+
+    /// Run a gig-core call, then refresh. Slow calls first draw a spinner
+    /// in the activity line, and keys typed while the UI thread was blocked
+    /// are dropped so they cannot act on what the call opens.
     fn call(&mut self, action: &Action, term: &mut Term) -> Result<()> {
         let busy = action.busy_text();
         if let Some(text) = busy {
-            self.ui.popup = Some(Popup::Busy {
-                title: "working".into(),
+            self.ui.busy = Some(Busy {
                 text: text.into(),
+                since: Instant::now(),
             });
             self.draw(term)?;
         }
         actions::perform(&self.ctx, &mut self.ui, action);
         if busy.is_some() {
-            if let Some(Popup::Busy { .. }) = self.ui.popup {
-                self.ui.popup = None;
-            }
+            self.ui.busy = None;
             while event::poll(Duration::ZERO)? {
                 event::read()?;
             }
@@ -1434,6 +1908,7 @@ impl App {
                 state: &self.ui,
                 theme: &self.theme,
                 icons: &self.icons,
+                now: Instant::now(),
             };
             ui::draw(frame, &cx);
         })?;
@@ -1441,38 +1916,64 @@ impl App {
     }
 
     fn editor_failed(&mut self, e: std::io::Error) {
-        self.ui.popup = Some(Popup::error_text(
-            "editor",
-            format!("{}: {e}", crate::editor::command().join(" ")),
-        ));
+        self.ui.result = Some(ResultLine::refused(format!(
+            "editor {}: {e}",
+            crate::editor::command().join(" ")
+        )));
     }
 
-    /// `y` and finished uploads: the link to the clipboard. On X11 the
-    /// copied text lives in this process, which is why the handle is kept.
-    fn copy(&mut self, link: String) -> std::result::Result<(), String> {
-        let clip = self
-            .clipboard
-            .get_or_insert_with(|| arboard::Clipboard::new().map_err(|e| e.to_string()));
-        match clip {
-            Ok(c) => c.set_text(link).map_err(|e| e.to_string()),
-            Err(e) => Err(e.clone()),
+    // Every way back from `$EDITOR` asks the terminal for its background
+    // again: the system may have switched to dark or light meanwhile.
+    fn suspend<T>(&mut self, term: &mut Term, f: impl FnOnce() -> T) -> Result<T> {
+        let out = terminal::suspend_while(term, f)?;
+        self.redetect();
+        Ok(out)
+    }
+
+    // No reply keeps what the dashboard has: only the start falls back to
+    // dark (TUI-SPEC section 7).
+    fn redetect(&mut self) {
+        if let Some(a) = terminal::background() {
+            self.set_appearance(a);
         }
+    }
+
+    // Kept for a pinned theme too: choosing auto later must take the slot
+    // of the real background at once (TUI-SPEC section 7).
+    pub fn set_appearance(&mut self, appearance: Appearance) {
+        self.appearance = appearance;
+        let name = crate::theme_name(&self.running, appearance);
+        if name == self.theme.name {
+            return;
+        }
+        let (theme, warning) = self.catalog.pick(name);
+        self.theme = theme.for_mode(self.mode);
+        if let Some(w) = warning {
+            self.ui.result = Some(ResultLine::warning(w));
+        }
+    }
+
+    /// `y` and finished uploads: the link to the clipboard, else to the
+    /// terminal's through OSC 52 on the screen's own output.
+    fn copy(&mut self, link: &str) -> std::io::Result<crate::clipboard::Copied> {
+        self.clipboard.copy(link, &mut std::io::stdout())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dock::{Focus, InputMode, Panel};
 
     fn press(state: &mut UiState, code: KeyCode) -> Outcome {
-        state.handle_key(KeyEvent::new(code, KeyModifiers::NONE), 200)
+        state.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
     }
 
     #[test]
     fn digits_and_tab_switch_views() {
         let mut s = UiState::default();
         assert_eq!(s.view, View::Orders);
-        press(&mut s, KeyCode::Char('3'));
+        press(&mut s, KeyCode::Char('2'));
         assert_eq!(s.view, View::Money);
         press(&mut s, KeyCode::Tab);
         assert_eq!(s.view, View::History);
@@ -1480,70 +1981,357 @@ mod tests {
         assert_eq!(s.view, View::Orders);
         press(&mut s, KeyCode::BackTab);
         assert_eq!(s.view, View::History);
-        assert_eq!(View::from_digit('5'), None);
+        press(&mut s, KeyCode::Char('1'));
+        assert_eq!(s.view, View::Orders);
+        // Three views: no Drafts view, so `4` is no key.
+        assert_eq!(View::from_digit('3'), Some(View::History));
+        assert_eq!(View::from_digit('4'), None);
         assert_eq!(View::from_digit('0'), None);
     }
 
     #[test]
-    fn quit_refresh_and_help() {
+    fn quit_refresh_and_shortcuts() {
         let mut s = UiState::default();
         assert_eq!(press(&mut s, KeyCode::Char('q')), Outcome::Quit);
         assert_eq!(press(&mut s, KeyCode::Char('r')), Outcome::Refresh);
         press(&mut s, KeyCode::Char('?'));
-        assert!(s.help_open);
-        // Global keys are swallowed while help is open.
+        assert_eq!(s.focus, Focus::Panel(Panel::Shortcuts));
+        // Any key closes the panel and does nothing else.
         assert_eq!(press(&mut s, KeyCode::Char('2')), Outcome::None);
+        assert_eq!(s.focus, Focus::List);
         assert_eq!(s.view, View::Orders);
-        // Scroll keys move the help when it does not fit.
-        s.help_scroll.max.set(3);
-        press(&mut s, KeyCode::Down);
-        press(&mut s, KeyCode::PageDown);
-        assert_eq!(s.help_scroll.offset, 3);
-        press(&mut s, KeyCode::Esc);
-        assert!(!s.help_open);
         press(&mut s, KeyCode::Char('?'));
-        assert_eq!(s.help_scroll.offset, 0);
-        press(&mut s, KeyCode::Esc);
+        assert_eq!(press(&mut s, KeyCode::Char('q')), Outcome::None);
+        assert_eq!(s.focus, Focus::List);
         let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-        assert_eq!(s.handle_key(ctrl_c, 80), Outcome::Quit);
+        press(&mut s, KeyCode::Char('?'));
+        assert_eq!(s.handle_key(ctrl_c), Outcome::Quit);
     }
 
     #[test]
-    fn filter_input_and_esc() {
-        let mut s = UiState::default();
-        press(&mut s, KeyCode::Char('/'));
-        assert!(s.filter().editing);
+    fn f_filters_live_enter_keeps_and_esc_clears() {
+        let mut s = with_orders();
+        let all = s.order_list().len();
+        press(&mut s, KeyCode::Char('f'));
+        assert_eq!(s.focus, Focus::Input(InputMode::Filter));
         for c in "q1x".chars() {
             // Typed into the filter, not treated as quit or view keys.
             assert_eq!(press(&mut s, KeyCode::Char(c)), Outcome::None);
         }
         press(&mut s, KeyCode::Backspace);
+        assert_eq!(s.filter(), "q1");
+        assert_eq!(s.order_list().len(), 0, "filtered as typed");
+        press(&mut s, KeyCode::Backspace);
+        press(&mut s, KeyCode::Backspace);
+        press(&mut s, KeyCode::Char('o'));
+        press(&mut s, KeyCode::Char('7'));
+        assert_eq!(s.order_list().len(), 1);
+        // Up and Down still move the list while typing.
+        press(&mut s, KeyCode::Down);
+        assert_eq!(s.focus, Focus::Input(InputMode::Filter));
         press(&mut s, KeyCode::Enter);
-        assert_eq!(s.filter().text, "q1");
-        assert!(!s.filter().editing);
+        assert_eq!(s.focus, Focus::List);
+        assert_eq!(s.filter(), "o7");
         assert_eq!(s.view, View::Orders);
         // Filters are per view.
-        press(&mut s, KeyCode::Char('2'));
-        assert_eq!(s.filter().text, "");
+        press(&mut s, KeyCode::Char('3'));
+        assert_eq!(s.filter(), "");
         press(&mut s, KeyCode::Char('1'));
-        assert_eq!(s.filter().text, "q1");
+        assert_eq!(s.filter(), "o7");
+        // Esc with the list focused clears it; so does Esc while typing.
         press(&mut s, KeyCode::Esc);
-        assert_eq!(s.filter(), &Filter::default());
+        assert_eq!(s.filter(), "");
+        assert_eq!(s.order_list().len(), all);
+        press(&mut s, KeyCode::Char('f'));
+        press(&mut s, KeyCode::Char('x'));
+        press(&mut s, KeyCode::Esc);
+        assert_eq!((s.filter(), s.focus), ("", Focus::List));
+        // Money has no list: `f` does nothing there.
+        press(&mut s, KeyCode::Char('2'));
+        press(&mut s, KeyCode::Char('f'));
+        assert_eq!(s.focus, Focus::List);
+    }
+
+    fn typed(s: &mut UiState, text: &str) -> Outcome {
+        let mut out = Outcome::None;
+        for c in text.chars() {
+            out = press(s, KeyCode::Char(c));
+        }
+        out
     }
 
     #[test]
-    fn enter_opens_detail_only_when_narrow() {
-        let mut s = UiState::default();
+    fn slash_opens_the_menu_and_enter_runs_the_highlighted_command() {
+        let mut s = with_orders();
+        press(&mut s, KeyCode::Char('/'));
+        assert_eq!(s.focus, Focus::Input(InputMode::Command));
+        assert_eq!(s.command, "/");
+        assert_eq!(s.menu_items().len(), commands::ALL.len());
+        typed(&mut s, "theme");
+        assert_eq!(s.command, "/theme");
+        assert_eq!(press(&mut s, KeyCode::Enter), Outcome::OpenPicker(None));
+        assert_eq!((s.focus, s.command.as_str()), (Focus::List, ""));
+        // A command acts on the selected order as its key does: o7 is
+        // delivered, `/paid` opens its dialog.
+        s.selected = Some(7);
+        press(&mut s, KeyCode::Char('/'));
+        typed(&mut s, "pa");
+        assert_eq!(press(&mut s, KeyCode::Enter), Outcome::None);
+        assert_eq!(s.dialog.as_ref().unwrap().title, "Record payment");
+        s.dialog = None;
+        // Unknown names are refused in the activity line.
+        press(&mut s, KeyCode::Char('/'));
+        typed(&mut s, "zzz");
+        assert!(s.menu_items().is_empty());
+        assert_eq!(press(&mut s, KeyCode::Enter), Outcome::None);
+        let r = s.result.take().unwrap();
+        assert_eq!(r.kind, crate::dock::ResultKind::Refused);
+        assert!(r.text.starts_with("unknown command /zzz"), "{}", r.text);
+        // Backspace over the slash leaves the box; Esc drops the text.
+        press(&mut s, KeyCode::Char('/'));
+        press(&mut s, KeyCode::Backspace);
+        assert_eq!(s.focus, Focus::List);
+        press(&mut s, KeyCode::Char('/'));
+        press(&mut s, KeyCode::Char('q'));
+        assert_eq!(press(&mut s, KeyCode::Esc), Outcome::None);
+        assert_eq!((s.focus, s.command.as_str()), (Focus::List, ""));
+        press(&mut s, KeyCode::Char('/'));
+        typed(&mut s, "quit");
+        assert_eq!(press(&mut s, KeyCode::Enter), Outcome::Quit);
+        // A command that does not apply says why; in Money the target is
+        // the outstanding row, o7, which `/start` would revise.
+        press(&mut s, KeyCode::Char('/'));
+        typed(&mut s, "cancel");
+        press(&mut s, KeyCode::Enter);
+        let r = s.result.take().unwrap();
+        assert_eq!(r.kind, crate::dock::ResultKind::Warning);
+        assert_eq!(r.text, "/cancel needs a queued or in-progress order");
+        assert_eq!(s.dialog, None);
+    }
+
+    #[test]
+    fn the_menu_moves_completes_and_resets_as_text_changes() {
+        let mut s = with_orders();
+        s.selected = Some(7);
+        press(&mut s, KeyCode::Char('/'));
+        typed(&mut s, "p");
+        let names =
+            |s: &UiState| -> Vec<&str> { s.menu_items().iter().map(|i| i.cmd.name).collect() };
+        assert_eq!(names(&s)[..3], ["paid", "price", "promote"]);
+        press(&mut s, KeyCode::Down);
+        press(&mut s, KeyCode::Down);
+        assert_eq!(s.menu_row, 2);
+        press(&mut s, KeyCode::Up);
+        assert_eq!(s.menu_row, 1);
+        // Tab completes the highlighted name.
+        press(&mut s, KeyCode::Tab);
+        assert_eq!(s.command, "/price");
+        assert_eq!(s.menu_row, 0, "a new text starts at the top");
+        assert_eq!(names(&s)[0], "price");
+        // Down stops at the last match; typing starts at the top again.
+        for _ in 0..40 {
+            press(&mut s, KeyCode::Down);
+        }
+        assert_eq!(s.menu_row, s.menu_items().len() - 1);
+        press(&mut s, KeyCode::Backspace);
+        assert_eq!(s.menu_row, 0);
+        // Enter runs the highlighted one, not only an exact name.
+        assert_eq!(s.command, "/pric");
+        assert_eq!(press(&mut s, KeyCode::Enter), Outcome::None);
+        match &s.form {
+            Some(f) => assert_eq!(f.title, "Change the price \u{b7} o7"),
+            None => panic!("the price form, got {:?}", s.dialog),
+        }
+    }
+
+    #[test]
+    fn pastes_go_to_the_focused_input() {
+        let mut s = with_orders();
+        s.handle_paste("o7");
+        assert_eq!(s.filter(), "", "the list takes no paste");
+        press(&mut s, KeyCode::Char('f'));
+        s.handle_paste("o\n7");
+        assert_eq!(s.filter(), "o 7");
+        press(&mut s, KeyCode::Esc);
+        press(&mut s, KeyCode::Char('/'));
+        s.handle_paste("paid");
+        assert_eq!(s.command, "/paid");
+    }
+
+    #[test]
+    fn enter_opens_detail_of_an_order_and_of_a_quote_draft() {
         let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-        assert!(matches!(s.handle_key(enter, 200), Outcome::Unhandled(_)));
-        assert!(!s.detail_open);
-        s.handle_key(enter, 80);
+        let mut s = UiState::default();
+        assert_eq!(s.handle_key(enter), Outcome::None);
+        assert!(!s.detail_open, "nothing to open");
+        let mut s = with_orders();
+        s.selected = Some(6);
+        s.handle_key(enter);
         assert!(s.detail_open);
+        assert_eq!(s.subject().order().map(|r| r.order.id), Some(6));
+        // Esc goes back to the list with the same row selected.
         press(&mut s, KeyCode::Esc);
         assert!(!s.detail_open);
-        press(&mut s, KeyCode::Char('4'));
-        s.handle_key(enter, 200);
+        assert_eq!(s.selected_order().map(|r| r.order.id), Some(6));
+        press(&mut s, KeyCode::Char('3'));
+        s.handle_key(enter);
         assert!(s.detail_open);
+        // A quote draft's Detail shows its NOTES.md; `P` still promotes.
+        let mut s = with_drafts();
+        s.selected_draft = Some(21);
+        s.handle_key(enter);
+        assert!(s.detail_open);
+        assert_eq!(s.subject().draft().map(|d| d.id), Some(21));
+        assert_eq!(s.result, None);
+        press(&mut s, KeyCode::Char('P'));
+        assert_eq!(s.form.as_ref().map(|f| f.get("slug")), Some("dr-a".into()));
+    }
+
+    // Detail's packages, artifacts and links take the focus; Enter opens
+    // the item's dialog or copies the link.
+    #[test]
+    fn detail_arrows_move_over_items_and_enter_acts_on_them() {
+        use crate::data::tests::package;
+        use gig_core::models::{Channel, PackageKind};
+        let mut s = with_orders();
+        let r = s.data.orders.iter_mut().find(|r| r.order.id == 5).unwrap();
+        let mut sent = package(
+            PackageKind::Preview,
+            "o5-preview",
+            Some("2026-09-12T00:00:00Z"),
+        );
+        sent.channel = Some(Channel::Oss);
+        sent.short_url = Some("https://go.test/abc".into());
+        let mut checked = package(PackageKind::Full, "o5-v1", None);
+        checked.created_at = "2026-09-20T00:00:00Z".into();
+        r.packages = vec![sent, checked];
+        s.selected = Some(5);
+        press(&mut s, KeyCode::Enter);
+        let items = s.detail_items();
+        assert_eq!(
+            items,
+            [
+                detail::Item::Package("o5-v1".into()),
+                detail::Item::Package("o5-preview".into()),
+                detail::Item::Link("https://go.test/abc".into()),
+            ],
+            "newest package first, its link after it"
+        );
+        // The checked package offers Upload and Mark sent.
+        press(&mut s, KeyCode::Enter);
+        let d = s.dialog.take().expect("the package dialog");
+        assert_eq!(d.title, "Client package");
+        let labels: Vec<&str> = d.choices.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["Upload", "Mark sent by hand", "No"]);
+        // While an upload runs, Upload is left out and the dialog says why.
+        uploading(&mut s);
+        press(&mut s, KeyCode::Enter);
+        let d = s.dialog.take().unwrap();
+        let labels: Vec<&str> = d.choices.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["Mark sent by hand", "No"]);
+        assert!(d
+            .facts
+            .iter()
+            .any(|f| f.text().contains("one upload at a time")));
+        s.upload = None;
+        // A sent package offers its link; the link itself copies at once.
+        press(&mut s, KeyCode::Down);
+        assert_eq!(s.detail.focus, 1);
+        press(&mut s, KeyCode::Enter);
+        let d = s.dialog.as_ref().unwrap();
+        assert_eq!(d.choices[0].label, "Copy link");
+        assert_eq!(
+            press(&mut s, KeyCode::Char('1')),
+            Outcome::Act(Effect::Copy("https://go.test/abc".into()))
+        );
+        press(&mut s, KeyCode::Down);
+        press(&mut s, KeyCode::Down);
+        assert_eq!(s.detail.focus, 2, "clamped at the last item");
+        assert_eq!(
+            press(&mut s, KeyCode::Enter),
+            Outcome::Act(Effect::Copy("https://go.test/abc".into()))
+        );
+        assert_eq!(s.dialog, None);
+        // The order's single keys still work in Detail.
+        press(&mut s, KeyCode::Char('n'));
+        assert_eq!(
+            s.form.as_ref().map(|f| f.title.as_str()),
+            Some("Add a note \u{b7} o5")
+        );
+        // A package chosen for an upload is refused while one runs.
+        s.form = None;
+        s.detail.focus = 0;
+        press(&mut s, KeyCode::Enter);
+        uploading(&mut s);
+        assert_eq!(press(&mut s, KeyCode::Char('1')), Outcome::None);
+        let r = s.result.take().unwrap();
+        assert_eq!(r.text, "one upload at a time: o7-v1 has not finished");
+        // Esc leaves Detail, the order still selected.
+        press(&mut s, KeyCode::Esc);
+        assert!(!s.detail_open);
+        assert_eq!(s.selected, Some(5));
+    }
+
+    // Draft 21 is older than 22, so it sorts first.
+    fn with_drafts() -> UiState {
+        use crate::data::tests::draft;
+        let mut s = with_orders();
+        s.data.drafts = vec![
+            draft(22, "dr-b", "2026-09-20T00:00:00Z"),
+            draft(21, "dr-a", "2026-09-10T00:00:00Z"),
+        ];
+        s
+    }
+
+    #[test]
+    fn the_selection_moves_through_orders_into_drafts() {
+        let mut s = with_drafts();
+        let keys: Vec<EntryKey> = s.entries().iter().map(Entry::key).collect();
+        assert_eq!(keys.len(), 10);
+        assert_eq!(keys[8..], [EntryKey::Draft(21), EntryKey::Draft(22)]);
+        s.selected = Some(2); // the last order
+        press(&mut s, KeyCode::Down);
+        assert_eq!(s.selected_draft().map(|d| d.id), Some(21));
+        assert_eq!(s.selected_order(), None);
+        // Order keys say they need an order; `P` promotes the draft.
+        assert_eq!(press(&mut s, KeyCode::Char('p')), Outcome::None);
+        assert_eq!(s.result.take().unwrap().text, "/paid needs an order");
+        assert_eq!(press(&mut s, KeyCode::Char('P')), Outcome::None);
+        match &s.form {
+            Some(f) => assert_eq!(f.get("slug"), "dr-a"),
+            None => panic!("new order form expected, got {:?}", s.dialog),
+        }
+        s.form = None;
+        press(&mut s, KeyCode::Down);
+        press(&mut s, KeyCode::Down);
+        assert_eq!(
+            s.selected_draft().map(|d| d.id),
+            Some(22),
+            "clamped at the end"
+        );
+        press(&mut s, KeyCode::Up);
+        press(&mut s, KeyCode::Up);
+        assert_eq!((s.selected, s.selected_draft), (Some(2), None));
+        assert_eq!(s.selected_order().map(|r| r.order.id), Some(2));
+        // `P` on an order says it needs a draft; `D` opens the new draft
+        // form anywhere.
+        press(&mut s, KeyCode::Char('P'));
+        assert_eq!(
+            s.result.take().unwrap().text,
+            "/promote needs a quote draft"
+        );
+        assert_eq!(s.form, None);
+        assert_eq!(press(&mut s, KeyCode::Char('D')), Outcome::None);
+        match &s.form {
+            Some(f) => assert_eq!(f.title, "New quote draft"),
+            None => panic!("new draft form expected, got {:?}", s.dialog),
+        }
+        // The filter narrows drafts by slug and title too.
+        s.form = None;
+        s.filters[0] = "dr-b".into();
+        let keys: Vec<EntryKey> = s.entries().iter().map(Entry::key).collect();
+        assert_eq!(keys, [EntryKey::Draft(22)]);
+        assert_eq!(crate::views::filter_count(&s), "1 of 10");
     }
 
     fn with_orders() -> UiState {
@@ -1555,11 +2343,41 @@ mod tests {
     }
 
     #[test]
+    fn clearing_a_filter_keeps_the_row_it_showed() {
+        for esc_in_box in [true, false] {
+            let mut s = with_orders();
+            s.selected = Some(6);
+            press(&mut s, KeyCode::Char('f'));
+            typed(&mut s, "o5");
+            assert_eq!(s.selected_order().unwrap().order.id, 5);
+            if !esc_in_box {
+                press(&mut s, KeyCode::Enter);
+            }
+            press(&mut s, KeyCode::Esc);
+            assert_eq!(s.filter(), "");
+            assert_eq!(s.selected_order().unwrap().order.id, 5, "{esc_in_box}");
+        }
+    }
+
+    #[test]
+    fn each_view_keeps_its_own_selection() {
+        let mut s = with_orders();
+        s.selected = Some(5);
+        press(&mut s, KeyCode::Char('3'));
+        press(&mut s, KeyCode::Down);
+        let in_history = s.selected_order().unwrap().order.id;
+        press(&mut s, KeyCode::Char('1'));
+        assert_eq!(s.selected_order().unwrap().order.id, 5);
+        press(&mut s, KeyCode::Char('3'));
+        assert_eq!(s.selected_order().unwrap().order.id, in_history);
+    }
+
+    #[test]
     fn filter_narrows_the_list_actions_use() {
         let mut s = with_orders();
         let all = s.order_list().len();
         assert!(all > 2);
-        s.filters[0].text = "O7".into();
+        s.filters[0] = "O7".into();
         let ids: Vec<i64> = s.order_list().iter().map(|r| r.order.id).collect();
         assert_eq!(ids, vec![7]);
         // A selection hidden by the filter falls back to the first visible row.
@@ -1577,29 +2395,34 @@ mod tests {
         let mut s = with_orders();
         for c in ['s', 'n', 'u', 'a'] {
             let chord = KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
-            assert!(matches!(s.handle_key(chord, 200), Outcome::Unhandled(_)));
+            assert!(matches!(s.handle_key(chord), Outcome::Unhandled(_)));
             let alt = KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
-            assert!(matches!(s.handle_key(alt, 200), Outcome::Unhandled(_)));
+            assert!(matches!(s.handle_key(alt), Outcome::Unhandled(_)));
         }
-        assert!(!s.show_closed);
-        assert_eq!(s.popup, None);
+        assert_eq!(s.form, None);
+        // `a` toggled archived orders in; History holds them now.
+        assert!(matches!(
+            press(&mut s, KeyCode::Char('a')),
+            Outcome::Unhandled(_)
+        ));
         // Shift stays allowed: `N` opens the new order form.
         let shift_n = KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT);
-        assert_eq!(s.handle_key(shift_n, 200), Outcome::Act(Effect::None));
-        assert!(s.popup.is_some());
+        assert_eq!(s.handle_key(shift_n), Outcome::None);
+        assert!(s.form.is_some());
     }
 
     #[test]
-    fn preselect_shows_closed_orders() {
-        let mut s = with_orders();
+    fn preselect_shows_closed_orders_in_history() {
+        let mut s = with_drafts();
+        s.selected_draft = Some(21);
         s.preselect(5);
+        assert_eq!(s.view, View::Orders);
         assert_eq!(s.selected_order().unwrap().order.id, 5);
-        assert!(!s.show_closed);
         s.preselect(8); // archived
-        assert!(s.show_closed);
+        assert_eq!(s.view, View::History);
         assert_eq!(s.selected_order().unwrap().order.id, 8);
         s.preselect(999);
-        assert_eq!(s.selected, Some(8));
+        assert_eq!((s.view, s.selected), (View::History, Some(8)));
     }
 
     #[test]
@@ -1627,33 +2450,329 @@ mod tests {
         s.replace_data(data);
         assert_eq!(s.selected, Some(before[before.len() - 2]));
         let ctrl_l = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL);
-        assert_eq!(s.handle_key(ctrl_l, 80), Outcome::Redraw);
-    }
-
-    #[test]
-    fn t_opens_the_picker_and_money_enter_opens_the_order() {
-        let mut s = with_orders();
-        assert_eq!(press(&mut s, KeyCode::Char('T')), Outcome::OpenPicker);
-        assert_eq!(press(&mut s, KeyCode::Char(',')), Outcome::OpenSettings);
-        press(&mut s, KeyCode::Char('3'));
-        // Owed: o7 (59 days), o6 (1 day), o10 (unknown).
-        assert_eq!(s.selected_owed(), Some(7));
-        press(&mut s, KeyCode::Down);
-        assert_eq!(s.selected_owed(), Some(6));
-        press(&mut s, KeyCode::Enter);
-        assert!(s.detail_open);
-        assert_eq!(s.selected_order().unwrap().order.id, 6);
-        press(&mut s, KeyCode::Esc);
+        assert_eq!(s.handle_key(ctrl_l), Outcome::Redraw);
+        // An order that leaves the list while its Detail is open (cancelled
+        // from Detail) closes it on the neighbour.
+        s.selected = Some(ids[0]);
+        s.open_detail();
+        let mut data = s.data.clone();
+        data.orders.retain(|r| r.order.id != ids[0]);
+        s.replace_data(data);
         assert!(!s.detail_open);
-        assert_eq!(s.view, View::Money);
+        assert_eq!(s.selected, Some(ids[2]));
+        // A promoted draft leaves the list: its neighbour takes over.
+        let mut s = with_drafts();
+        s.selected_draft = Some(21);
+        let mut data = s.data.clone();
+        data.drafts.retain(|d| d.id != 21);
+        s.replace_data(data);
+        assert_eq!(s.selected_draft().map(|d| d.id), Some(22));
     }
 
     #[test]
-    fn view_keys_pass_through() {
+    fn t_opens_the_picker_and_money_enter_goes_to_the_order() {
+        let mut s = with_orders();
+        assert_eq!(press(&mut s, KeyCode::Char('T')), Outcome::OpenPicker(None));
+        assert_eq!(press(&mut s, KeyCode::Char(',')), Outcome::OpenSettings);
+        s.data.drafts = with_drafts().data.drafts;
+        s.selected_draft = Some(21);
+        press(&mut s, KeyCode::Char('2'));
+        // Owed: o7 (59 days), o6 (1 day), o10 (unknown).
+        assert_eq!(s.selected_money(), Some(7));
+        press(&mut s, KeyCode::Down);
+        assert_eq!(s.selected_money(), Some(6));
+        // Enter goes to the order where it lives, selected there.
+        press(&mut s, KeyCode::Enter);
+        assert!(!s.detail_open);
+        assert_eq!(s.view, View::Orders);
+        assert_eq!(
+            s.selected_entry().map(|e| e.key()),
+            Some(EntryKey::Order(6))
+        );
+    }
+
+    #[test]
+    fn arrows_pick_a_month_and_its_rows_come_before_the_owed_ones() {
+        let mut s = with_orders();
+        // o3 paid in September (the current month), o4 in August.
+        let orders: Vec<_> = s.data.orders.iter().map(|r| r.order.clone()).collect();
+        s.data.money = crate::data::money::Money::compute(
+            &orders,
+            "2026-09-29",
+            &gig_core::clock::Zone::utc(),
+            "CNY",
+        );
+        press(&mut s, KeyCode::Char('2'));
+        assert_eq!(s.money_month, None);
+        press(&mut s, KeyCode::Right);
+        assert_eq!(
+            s.money_month.as_deref(),
+            Some("2026-09"),
+            "the current month"
+        );
+        press(&mut s, KeyCode::Left);
+        assert_eq!(s.money_month.as_deref(), Some("2026-08"));
+        assert_eq!(s.month_ids(), [4]);
+        assert_eq!(s.money_ids(), [4, 7, 6, 10]);
+        press(&mut s, KeyCode::Up);
+        assert_eq!(s.selected_money(), Some(4));
+        assert_eq!(s.subject().order().map(|r| r.order.id), Some(4));
+        // Enter on a paid row goes to Orders, where o4 waits for its
+        // archive; an archived one would go to History.
+        press(&mut s, KeyCode::Enter);
+        assert_eq!((s.view, s.selected), (View::Orders, Some(4)));
+        press(&mut s, KeyCode::Char('2'));
+        for _ in 0..20 {
+            press(&mut s, KeyCode::Left);
+        }
+        assert_eq!(s.money_month.as_deref(), Some("2025-10"), "the oldest bar");
+        press(&mut s, KeyCode::Esc);
+        assert_eq!(s.money_month, None);
+    }
+
+    // Another month would take the Detail order out of money_ids and
+    // Detail would go on showing another order.
+    #[test]
+    fn left_and_right_in_a_detail_opened_from_money_keep_its_order() {
+        let mut s = with_orders();
+        let orders: Vec<_> = s.data.orders.iter().map(|r| r.order.clone()).collect();
+        s.data.money = crate::data::money::Money::compute(
+            &orders,
+            "2026-09-29",
+            &gig_core::clock::Zone::utc(),
+            "CNY",
+        );
+        press(&mut s, KeyCode::Char('2'));
+        press(&mut s, KeyCode::Right);
+        press(&mut s, KeyCode::Left);
+        press(&mut s, KeyCode::Up);
+        assert_eq!(s.selected_money(), Some(4));
+        s.open_detail();
+        for code in [KeyCode::Left, KeyCode::Right, KeyCode::Right, KeyCode::Left] {
+            press(&mut s, code);
+            assert!(s.detail_open);
+            assert_eq!(s.money_month.as_deref(), Some("2026-08"), "{code:?}");
+            assert_eq!(s.subject().order().map(|r| r.order.id), Some(4), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn keys_that_are_no_command_pass_through_and_commands_without_a_target_say_so() {
         let mut s = UiState::default();
         assert!(matches!(
-            press(&mut s, KeyCode::Char('s')),
+            press(&mut s, KeyCode::Char('z')),
             Outcome::Unhandled(_)
         ));
+        assert!(matches!(
+            press(&mut s, KeyCode::F(2)),
+            Outcome::Unhandled(_)
+        ));
+        assert_eq!(press(&mut s, KeyCode::Char('s')), Outcome::None);
+        assert_eq!(s.result.take().unwrap().text, "/start needs an order");
+    }
+
+    #[test]
+    fn the_target_follows_the_view() {
+        let mut s = with_drafts();
+        s.selected = Some(5);
+        assert_eq!(s.subject().order().map(|r| r.order.id), Some(5));
+        s.selected_draft = Some(21);
+        assert_eq!(s.subject().draft().map(|d| d.id), Some(21));
+        // History: its own row, archived ones included.
+        press(&mut s, KeyCode::Char('3'));
+        s.selected = Some(8);
+        assert_eq!(s.subject().order().map(|r| r.order.id), Some(8));
+        // Money: the outstanding row, whatever is selected elsewhere.
+        press(&mut s, KeyCode::Char('2'));
+        assert_eq!(s.subject().order().map(|r| r.order.id), Some(7));
+        // Detail: the order it shows; Settings: nothing.
+        s.open_detail();
+        assert_eq!(s.subject().order().map(|r| r.order.id), Some(7));
+        s.settings = Some(crate::settings::Settings::new(
+            Ok(Config::default()),
+            &Config::default(),
+            std::path::Path::new("/x/config.toml"),
+            None,
+        ));
+        assert!(matches!(s.subject(), Subject::None));
+    }
+
+    #[test]
+    fn a_dialog_takes_every_key_until_it_is_answered() {
+        let mut s = with_orders();
+        s.selected = Some(7);
+        press(&mut s, KeyCode::Char('p'));
+        assert!(s.dialog.is_some());
+        // Quit, the slash, other commands and digits past the last option
+        // are not keys of a dialog.
+        for c in ['q', '/', 'x', '4', '0'] {
+            assert_eq!(press(&mut s, KeyCode::Char(c)), Outcome::None, "{c}");
+        }
+        assert_eq!((s.view, s.focus), (View::Orders, Focus::List));
+        assert!(s.dialog.is_some());
+        // 2 opens the paid form; 3 or Esc closes.
+        press(&mut s, KeyCode::Char('2'));
+        assert_eq!(s.dialog, None);
+        assert!(s.form.is_some());
+        s.form = None;
+        press(&mut s, KeyCode::Char('p'));
+        assert_eq!(press(&mut s, KeyCode::Esc), Outcome::None);
+        assert_eq!((&s.dialog, &s.form), (&None, &None));
+        // Ctrl+C still quits.
+        press(&mut s, KeyCode::Char('p'));
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(s.handle_key(ctrl_c), Outcome::Quit);
+    }
+
+    fn uploading(s: &mut UiState) {
+        let job = UploadJob::new(
+            upload::UploadKind::Package {
+                slug: "o7".into(),
+                package_id: "o7-v1".into(),
+            },
+            "s3:r2",
+        );
+        s.upload = Some(upload::Running::new(job, Instant::now()));
+    }
+
+    fn options(s: &UiState) -> Vec<String> {
+        let d = s.dialog.as_ref().expect("a dialog");
+        d.choices.iter().map(|c| c.label.clone()).collect()
+    }
+
+    #[test]
+    fn quitting_during_an_upload_asks_first() {
+        let mut s = with_orders();
+        assert_eq!(press(&mut s, KeyCode::Char('q')), Outcome::Quit);
+        uploading(&mut s);
+        assert_eq!(press(&mut s, KeyCode::Char('q')), Outcome::None);
+        let d = s.dialog.clone().expect("the quit dialog");
+        assert_eq!(d.title, "Quit during an upload");
+        assert_eq!(d.target, Some(("o7".into(), "Order 7".into())));
+        assert_eq!(
+            options(&s),
+            ["Wait for the upload", "Quit anyway (the upload stops)"]
+        );
+        assert_eq!(d.chosen, 0, "starts on Wait");
+        // Esc waits: the dashboard runs on with the upload.
+        assert_eq!(press(&mut s, KeyCode::Esc), Outcome::None);
+        assert_eq!(s.dialog, None);
+        assert!(s.upload.is_some());
+        // Ctrl+C asks too; again, it keeps the dialog it opened.
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(s.handle_key(ctrl_c), Outcome::None);
+        assert!(s.dialog.as_ref().is_some_and(Dialog::quits));
+        assert_eq!(s.handle_key(ctrl_c), Outcome::None);
+        assert_eq!(press(&mut s, KeyCode::Char('1')), Outcome::None);
+        assert_eq!(s.dialog, None);
+        // So does /quit from the menu; 2 quits anyway.
+        press(&mut s, KeyCode::Char('/'));
+        typed(&mut s, "quit");
+        assert_eq!(press(&mut s, KeyCode::Enter), Outcome::None);
+        assert!(s.dialog.as_ref().is_some_and(Dialog::quits));
+        assert_eq!(press(&mut s, KeyCode::Char('2')), Outcome::QuitAnyway);
+    }
+
+    #[test]
+    fn a_form_open_at_the_quit_comes_back_with_wait_or_when_the_upload_ends() {
+        let mut s = with_orders();
+        s.selected = Some(7);
+        uploading(&mut s);
+        press(&mut s, KeyCode::Char('n'));
+        typed(&mut s, "half a note");
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(s.handle_key(ctrl_c), Outcome::None);
+        assert_eq!(s.form, None, "the dialog holds it");
+        press(&mut s, KeyCode::Char('1'));
+        assert_eq!(
+            s.form.as_ref().map(|f| f.get("text")),
+            Some("half a note".into())
+        );
+        // The upload ends while the dialog asks: it answers Wait itself.
+        s.handle_key(ctrl_c);
+        assert!(s.dialog.is_some());
+        s.end_upload();
+        assert_eq!((&s.dialog, &s.upload), (&None, &None));
+        assert_eq!(
+            s.form.as_ref().map(|f| f.get("text")),
+            Some("half a note".into())
+        );
+        // Another dialog stays open when an upload ends. The uploading
+        // order itself refuses /paid until then.
+        uploading(&mut s);
+        s.form = None;
+        press(&mut s, KeyCode::Char('p'));
+        assert_eq!(s.dialog, None);
+        assert_eq!(
+            s.result.take().map(|r| r.text).as_deref(),
+            Some("o7-v1 is uploading; wait for it to finish")
+        );
+        s.selected = Some(6);
+        press(&mut s, KeyCode::Char('p'));
+        s.end_upload();
+        assert_eq!(
+            s.dialog.as_ref().map(|d| d.title.as_str()),
+            Some("Record payment")
+        );
+    }
+
+    #[test]
+    fn a_second_upload_is_refused_before_its_form() {
+        let mut s = with_orders();
+        s.selected = Some(5);
+        uploading(&mut s);
+        assert_eq!(press(&mut s, KeyCode::Char('U')), Outcome::None);
+        assert_eq!(s.form, None);
+        let r = s.result.take().expect("a refusal");
+        assert_eq!(r.kind, crate::dock::ResultKind::Refused);
+        assert_eq!(r.text, "one upload at a time: o7-v1 has not finished");
+        // Without one running, the path form opens.
+        s.upload = None;
+        press(&mut s, KeyCode::Char('U'));
+        assert!(s.form.is_some());
+    }
+
+    #[test]
+    fn a_docked_form_takes_every_key_until_it_is_closed() {
+        let mut s = with_orders();
+        s.selected = Some(7);
+        press(&mut s, KeyCode::Char('n'));
+        let form = |s: &UiState| s.form.clone().expect("the note form");
+        assert_eq!(form(&s).title, "Add a note \u{b7} o7");
+        // Command keys, digits and the slash are text in the field.
+        typed(&mut s, "q1/ p");
+        assert_eq!((s.view, s.focus), (View::Orders, Focus::List));
+        assert_eq!(form(&s).get("text"), "q1/ p");
+        // Enter breaks the line in a multi-line field; a paste keeps its
+        // line breaks there.
+        press(&mut s, KeyCode::Enter);
+        s.handle_paste("second\nthird");
+        assert_eq!(form(&s).get("text"), "q1/ p\nsecond\nthird");
+        // Ctrl+E asks the app for $EDITOR on that field.
+        let ctrl_e = KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL);
+        assert_eq!(s.handle_key(ctrl_e), Outcome::Act(Effect::EditField(0)));
+        crate::actions::set_edited_field(&mut s, 0, "edited");
+        assert_eq!(form(&s).get("text"), "edited");
+        // Ctrl+S submits the note through gig-core's call.
+        let ctrl_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        assert_eq!(
+            s.handle_key(ctrl_s),
+            Outcome::Act(Effect::Call(Action::Note {
+                slug: "o7".into(),
+                text: "edited".into(),
+            }))
+        );
+        assert_eq!(s.form, None);
+        assert!(s.last_form.is_some(), "kept until the call succeeds");
+        // A changed form asks before Esc drops it; Ctrl+C still quits.
+        press(&mut s, KeyCode::Char('n'));
+        typed(&mut s, "x");
+        press(&mut s, KeyCode::Esc);
+        assert_eq!(s.dialog.as_ref().unwrap().title, "Discard changes");
+        assert_eq!(s.form, None, "the dialog holds the form");
+        press(&mut s, KeyCode::Char('2'));
+        assert_eq!(form(&s).get("text"), "x");
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(s.handle_key(ctrl_c), Outcome::Quit);
     }
 }
