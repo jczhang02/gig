@@ -9,7 +9,7 @@
 use crate::data::OrderRow;
 use crate::dock::ResultLine;
 use gig_core::config::{Config, Delivery, Paths};
-use gig_core::delivery::{uploader_choices, Progress, Uploader, UploaderName, WithProgress};
+use gig_core::delivery::{is_folder_uploader, uploader_choices, Progress, Uploader, WithProgress};
 use gig_core::models::{OrderStatus, Package, PackageKind, PackageStatus};
 use gig_core::services::{artifacts, packages, Ctx};
 use gig_core::{Error, Result};
@@ -74,7 +74,7 @@ impl UploadJob {
     }
 
     pub fn folder_copy(&self) -> bool {
-        is_folder(&self.uploader)
+        is_folder_uploader(&self.uploader)
     }
 
     // A Folder Copy says so, as its dialog option does.
@@ -84,10 +84,6 @@ impl UploadJob {
         }
         format!("Uploading {}", self.what())
     }
-}
-
-fn is_folder(uploader: &str) -> bool {
-    matches!(UploaderName::parse(uploader), Ok(UploaderName::Folder(_)))
 }
 
 /// A finished upload, for its result line.
@@ -413,7 +409,7 @@ fn run_job(
     uploader: &dyn Uploader,
     progress: Progress,
 ) -> Result<Uploaded> {
-    let folder = is_folder(uploader.name());
+    let folder = is_folder_uploader(uploader.name());
     let wrapped = WithProgress::new(uploader, progress);
     let uploader: &dyn Uploader = &wrapped;
     match &job.kind {

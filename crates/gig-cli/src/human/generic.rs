@@ -5,11 +5,10 @@
 //! display sibling exists (`price` beside `price_minor`).
 
 use super::{
-    at_spaces, cell, gap, heading, is_url, link, pairs, prose, spans_width, status_chip, tree,
-    words, Look, TREE,
+    at_spaces, cell, gap, heading, is_url, link, pairs, prose, status_chip, tree, words, Look, TREE,
 };
 use gig_core::models::OrderStatus;
-use gig_tui::text;
+use gig_tui::text::{self, spans_width};
 use ratatui::text::{Line, Span};
 use serde_json::{Map, Value};
 

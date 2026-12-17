@@ -7,7 +7,7 @@ use super::{banded, gap, tiles, DOT};
 use crate::commands::{self, Subject};
 use crate::data::{self, date_prefix, short_day, Entry, Group, OrderRow};
 use crate::mouse::{span_x, Target};
-use crate::text;
+use crate::text::{self, right, spans_width};
 use crate::theme::{Theme, OVERDUE_DAYS};
 use crate::ui::{tiles_shown, RenderCx, WidthClass};
 use gig_core::models::{Draft, OrderStatus, Package, PackageStatus};
@@ -367,7 +367,6 @@ pub fn group_hue(t: &Theme, g: Group) -> Color {
 
 // Quote drafts have no price, so their heading shows a count only.
 fn heading(cx: &RenderCx, g: Group, entries: &[Entry]) -> Line<'static> {
-    let t = cx.theme;
     let members: Vec<&Entry> = entries.iter().filter(|e| e.group() == g).collect();
     let mut summary = members.len().to_string();
     if g != Group::Drafts {
@@ -382,78 +381,95 @@ fn heading(cx: &RenderCx, g: Group, entries: &[Entry]) -> Line<'static> {
             summary.push_str(&format!(" {DOT} {} {currency}", text::money(total)));
         }
     }
+    group_heading(cx.theme, g, summary)
+}
+
+pub fn group_heading(t: &Theme, g: Group, summary: String) -> Line<'static> {
+    dot_heading(t, group_hue(t, g), g.label(), summary)
+}
+
+// `gig draft ls` heads its Promoted and Dropped drafts like a group of the
+// list, though no group of the dashboard holds them.
+pub fn dot_heading(t: &Theme, hue: Color, label: &str, summary: String) -> Line<'static> {
     Line::from(vec![
-        Span::styled("\u{25cf}", Style::new().fg(group_hue(t, g))),
+        Span::styled("\u{25cf}", Style::new().fg(hue)),
         Span::raw(" "),
-        Span::styled(g.label(), t.title()),
+        Span::styled(label.to_string(), t.title()),
         Span::raw("  "),
         Span::styled(summary, t.muted()),
     ])
 }
 
-fn chip_word(cx: &RenderCx, short: bool, e: &Entry) -> (&'static str, &'static str) {
-    match e {
-        Entry::Draft(_) => ("draft", cx.icons.draft()),
-        Entry::Order(r) => {
-            let s = r.order.status;
-            let word = match (s, short) {
-                (OrderStatus::Delivered, true) => "owed",
-                (OrderStatus::InProgress, true) => "doing",
-                (OrderStatus::Archived | OrderStatus::Cancelled, true) => "closed",
-                _ => super::status_word(s),
-            };
-            (word, cx.icons.status(s))
-        }
+pub fn chip_word(status: OrderStatus, short: bool) -> &'static str {
+    match (status, short) {
+        (OrderStatus::Delivered, true) => "owed",
+        (OrderStatus::InProgress, true) => "doing",
+        (OrderStatus::Archived | OrderStatus::Cancelled, true) => "closed",
+        _ => super::status_word(status),
     }
 }
 
 // A paid order past its warranty waits for the archive: amber means "in
 // warranty", so it takes the archived chip.
-fn chip_colours(t: &Theme, e: &Entry) -> (Color, Color) {
-    match e {
-        Entry::Draft(_) => t.chip(OrderStatus::Archived),
-        Entry::Order(r) if r.order.status == OrderStatus::Paid && r.next_action == "archive" => {
-            t.chip(OrderStatus::Archived)
-        }
-        Entry::Order(r) => t.chip(r.order.status),
+pub fn chip_colours(t: &Theme, status: OrderStatus, next_action: &str) -> (Color, Color) {
+    if status == OrderStatus::Paid && next_action == "archive" {
+        return t.chip(OrderStatus::Archived);
     }
+    t.chip(status)
 }
 
-// Under NO_COLOR a fill shows nothing, so brackets mark the chip.
-pub(crate) fn chip_span(cx: &RenderCx, e: &Entry, short: bool) -> Span<'static> {
-    let t = cx.theme;
-    let (word, icon) = chip_word(cx, short, e);
-    let label = cx.icons.label(icon, word);
-    if t.no_color() {
+// Under NO_COLOR a fill shows nothing, so brackets mark the chip. The
+// dashboard reads NO_COLOR off its theme; printed output has its own flag,
+// since it keeps the terminal's inks even in colour.
+pub fn chip_span(label: &str, colours: (Color, Color), color: bool) -> Span<'static> {
+    if !color {
         return Span::styled(format!("[{label}]"), Style::new());
     }
-    let (fg, fill) = chip_colours(t, e);
+    let (fg, fill) = colours;
     Span::styled(format!(" {label} "), Style::new().fg(fg).bg(fill))
 }
 
-pub(crate) fn chip(cx: &RenderCx, cols: &Columns, e: &Entry) -> Vec<Span<'static>> {
-    let span = chip_span(cx, e, cols.class == WidthClass::Compact);
-    let body = text::truncate(&span.content, cols.chip);
-    let pad = cols.chip.saturating_sub(text::width(&body));
-    vec![Span::styled(body, span.style), gap(pad)]
+// The pad stays unstyled, so the chip's fill ends with its label.
+pub fn chip_cell(chip: Span<'static>, cells: usize) -> [Span<'static>; 2] {
+    let body = text::truncate(&chip.content, cells);
+    let pad = cells.saturating_sub(text::width(&body));
+    [Span::styled(body, chip.style), gap(pad)]
 }
 
-fn right(s: &str, cells: usize, style: Style) -> Span<'static> {
-    let s = text::truncate(s, cells);
-    let pad = cells.saturating_sub(text::width(&s));
-    Span::styled(format!("{}{s}", " ".repeat(pad)), style)
+// A quote draft is no order: its chip reads `draft` in the archived colours.
+pub(crate) fn entry_chip(cx: &RenderCx, e: &Entry, short: bool) -> Span<'static> {
+    let t = cx.theme;
+    let (word, icon, colours) = match e {
+        Entry::Draft(_) => ("draft", cx.icons.draft(), t.chip(OrderStatus::Archived)),
+        Entry::Order(r) => {
+            let s = r.order.status;
+            (
+                chip_word(s, short),
+                cx.icons.status(s),
+                chip_colours(t, s, &r.next_action),
+            )
+        }
+    };
+    chip_span(&cx.icons.label(icon, word), colours, !t.no_color())
 }
 
-fn overdue(e: &Entry) -> bool {
-    matches!(e, Entry::Order(r) if r.order.status == OrderStatus::Delivered
-        && r.days_in_status.is_some_and(|d| d >= OVERDUE_DAYS))
+pub(crate) fn chip(cx: &RenderCx, cols: &Columns, e: &Entry) -> [Span<'static>; 2] {
+    let short = cols.class == WidthClass::Compact;
+    chip_cell(entry_chip(cx, e, short), cols.chip)
 }
 
-pub(crate) fn days_style(t: &Theme, e: &Entry) -> Style {
-    if overdue(e) {
-        t.title().fg(t.unpaid)
-    } else {
-        t.muted()
+pub fn days_style(t: &Theme, status: OrderStatus, days: i64) -> Style {
+    if status == OrderStatus::Delivered && days >= OVERDUE_DAYS {
+        return t.title().fg(t.unpaid);
+    }
+    t.muted()
+}
+
+// A quote draft's age has no deadline.
+pub(crate) fn entry_days_style(t: &Theme, e: &Entry, days: i64) -> Style {
+    match e {
+        Entry::Order(r) => days_style(t, r.order.status, days),
+        Entry::Draft(_) => t.muted(),
     }
 }
 
@@ -502,7 +518,7 @@ pub fn row(cx: &RenderCx, cols: &Columns, e: Entry, selected: bool) -> Line<'sta
     spans.push(gap(GAP));
     if cols.days > 0 {
         spans.push(match e.days(today, &cx.state.data.zone) {
-            Some(d) => right(&format!("{d}d"), cols.days, days_style(t, &e)),
+            Some(d) => right(&format!("{d}d"), cols.days, entry_days_style(t, &e, d)),
             None => right(DOT, cols.days, t.dim()),
         });
         spans.push(gap(GAP));
@@ -553,10 +569,6 @@ pub fn clip(spans: Vec<Span<'static>>, room: usize) -> Vec<Span<'static>> {
         break;
     }
     out
-}
-
-pub(crate) fn spans_width(spans: &[Span]) -> usize {
-    spans.iter().map(|s| text::width(&s.content)).sum()
 }
 
 fn tree_prefix(cx: &RenderCx, cols: &Columns, first: bool, label: &str) -> Vec<Span<'static>> {
@@ -637,7 +649,7 @@ fn days_suffix(cx: &RenderCx, cols: &Columns, e: &Entry) -> Vec<Span<'static>> {
     match days {
         Some(d) if cols.days == 0 => vec![
             Span::styled(format!(" {DOT} "), t.dim()),
-            Span::styled(format!("{d}d"), days_style(t, e)),
+            Span::styled(format!("{d}d"), entry_days_style(t, e, d)),
         ],
         _ => Vec::new(),
     }
@@ -1017,6 +1029,95 @@ mod tests {
                 assert_eq!(shown, sel.len().min(rows), "{rows} {sel:?}: {w:?}");
             }
         }
+    }
+
+    #[test]
+    fn chips_take_their_word_and_colours_from_the_status() {
+        use OrderStatus::*;
+        let t = Theme::DARK;
+        let words: Vec<_> = [Delivered, Paid, InProgress, Queued, Archived, Cancelled]
+            .into_iter()
+            .map(|s| (chip_word(s, false), chip_word(s, true)))
+            .collect();
+        assert_eq!(
+            words,
+            [
+                ("delivered", "owed"),
+                ("paid", "paid"),
+                ("in progress", "doing"),
+                ("queued", "queued"),
+                ("archived", "closed"),
+                ("cancelled", "closed"),
+            ]
+        );
+        // A paid order past its warranty keeps its word in grey.
+        assert_eq!(chip_colours(&t, Paid, "archive"), t.chip(Archived));
+        assert_eq!(chip_colours(&t, Paid, "score"), t.chip(Paid));
+        assert_eq!(chip_colours(&t, Delivered, "archive"), t.chip(Delivered));
+    }
+
+    #[test]
+    fn a_chip_is_filled_or_bracketed_and_its_cell_pads_unfilled() {
+        let colours = Theme::DARK.chip(OrderStatus::Delivered);
+        let filled = chip_span("\u{f06a} delivered", colours, true);
+        assert_eq!(filled.content, " \u{f06a} delivered ");
+        assert_eq!(
+            (filled.style.fg, filled.style.bg),
+            (Some(colours.0), Some(colours.1))
+        );
+        let bare = chip_span("in progress", colours, false);
+        assert_eq!(bare.content, "[in progress]");
+        assert_eq!(bare.style, Style::new());
+        let [body, pad] = chip_cell(filled.clone(), 15);
+        assert_eq!(
+            (body.content.as_ref(), body.style),
+            (" \u{f06a} delivered ", filled.style)
+        );
+        assert_eq!((pad.content.as_ref(), pad.style), ("  ", Style::new()));
+        let [body, pad] = chip_cell(filled, 6);
+        assert_eq!(
+            (body.content.as_ref(), pad.content.as_ref()),
+            (" \u{f06a} de\u{2026}", "")
+        );
+    }
+
+    #[test]
+    fn only_a_delivered_order_turns_overdue_at_14_days() {
+        let t = Theme::DARK;
+        let overdue = t.title().fg(t.unpaid);
+        assert_eq!(
+            days_style(&t, OrderStatus::Delivered, OVERDUE_DAYS - 1),
+            t.muted()
+        );
+        assert_eq!(
+            days_style(&t, OrderStatus::Delivered, OVERDUE_DAYS),
+            overdue
+        );
+        assert_eq!(days_style(&t, OrderStatus::InProgress, 40), t.muted());
+    }
+
+    #[test]
+    fn a_group_heading_is_a_dot_in_its_hue_a_bold_label_and_a_muted_summary() {
+        let t = Theme::DARK;
+        let line = group_heading(&t, Group::Unpaid, "2 \u{b7} 2,600 CNY".into());
+        let parts: Vec<(&str, Style)> = line
+            .spans
+            .iter()
+            .map(|s| (s.content.as_ref(), s.style))
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                ("\u{25cf}", Style::new().fg(t.unpaid)),
+                (" ", Style::new()),
+                ("Owed", t.title()),
+                ("  ", Style::new()),
+                ("2 \u{b7} 2,600 CNY", t.muted()),
+            ]
+        );
+        let dropped = dot_heading(&t, t.archived, "Dropped", "1".into());
+        assert_eq!(dropped.spans[0].style, Style::new().fg(t.archived));
+        assert_eq!(dropped.to_string(), "\u{25cf} Dropped  1");
     }
 
     #[test]

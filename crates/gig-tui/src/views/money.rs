@@ -10,9 +10,9 @@ use super::{banded, gap, tiles, DOT};
 use crate::data::money::Month;
 use crate::data::Entry;
 use crate::mouse::Target;
-use crate::text;
-use crate::theme::OVERDUE_DAYS;
+use crate::text::{self, right};
 use crate::ui::{tiles_shown, RenderCx, WidthClass};
+use gig_core::models::OrderStatus;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -536,15 +536,14 @@ fn outstanding(frame: &mut Frame, area: Rect, cx: &RenderCx) {
             None => right(DOT, PRICE, t.dim()),
         });
         spans.push(gap(GAP));
+        // Every outstanding order is delivered, so its days turn overdue
+        // as they do in the Orders list.
         spans.push(match o.days {
-            Some(d) => {
-                let style = if d >= OVERDUE_DAYS {
-                    t.title().fg(t.unpaid)
-                } else {
-                    muted
-                };
-                right(&format!("{d}d"), SINCE, style)
-            }
+            Some(d) => right(
+                &format!("{d}d"),
+                SINCE,
+                orders::days_style(t, OrderStatus::Delivered, d),
+            ),
             None => right(DOT, SINCE, t.dim()),
         });
         if title_w > 0 {
@@ -568,12 +567,6 @@ fn outstanding(frame: &mut Frame, area: Rect, cx: &RenderCx) {
         lines.push(more(cx, "\u{2193}", win.below, MARKER));
     }
     frame.render_widget(Paragraph::new(lines), area);
-}
-
-fn right(s: &str, cells: usize, style: Style) -> Span<'static> {
-    let s = text::truncate(s, cells);
-    let pad = cells.saturating_sub(text::width(&s));
-    Span::styled(format!("{}{s}", " ".repeat(pad)), style)
 }
 
 #[cfg(test)]

@@ -224,6 +224,13 @@ impl UploaderName {
     }
 }
 
+// A Folder Copy holds a path where other uploads hold a link (CONTEXT.md),
+// and the CLI, the dashboard and the upload service each ask which one a
+// stored uploader name made; one rule keeps their answers the same.
+pub fn is_folder_uploader(name: &str) -> bool {
+    matches!(UploaderName::parse(name), Ok(UploaderName::Folder(_)))
+}
+
 impl fmt::Display for UploaderName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -659,6 +666,17 @@ mod tests {
                     .contains("use baidupcs, s3:<name> or folder:<name>"),
                 "{err}"
             );
+        }
+    }
+
+    #[test]
+    fn only_a_folder_uploader_name_makes_a_folder_copy() {
+        for name in ["folder:vm", "folder:共享"] {
+            assert!(is_folder_uploader(name), "{name}");
+        }
+        // `folder:` names no table, so nothing was ever copied through it.
+        for name in ["", "folder:", "folder", "baidupcs", "s3:folder", "bdpan"] {
+            assert!(!is_folder_uploader(name), "{name}");
         }
     }
 

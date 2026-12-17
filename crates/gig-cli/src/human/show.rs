@@ -1,10 +1,11 @@
 use super::{
-    day, gap, heading, link, money, pairs, prose, sep, spans_width, status_chip, status_of, str_of,
-    tree, words, wrapped, Look, DOT, TREE,
+    day, gap, heading, link, money, pairs, prose, sep, status_chip, status_of, str_of, tree, words,
+    wrapped, Look, DOT, TREE,
 };
-use gig_core::models::OrderStatus;
+use gig_core::delivery::is_folder_uploader;
+use gig_core::models::{Channel, OrderStatus};
 use gig_tui::data::money::take_home;
-use gig_tui::text;
+use gig_tui::text::{self, spans_width};
 use gig_tui::views::detail::pack;
 use ratatui::text::{Line, Span};
 use serde_json::Value;
@@ -360,7 +361,7 @@ fn scorecard(sc: &Value, width: usize, look: &Look) -> Vec<Line<'static>> {
 
 // A Folder Copy holds the copy's path, not a link (CONTEXT.md).
 fn folder_copy(channel: Option<&str>, uploader: Option<&str>) -> bool {
-    channel == Some("folder") || uploader.is_some_and(|u| u.starts_with("folder:"))
+    channel == Some(Channel::Folder.as_str()) || uploader.is_some_and(is_folder_uploader)
 }
 
 // The link row under a package or an artifact: the link and its expiry, or

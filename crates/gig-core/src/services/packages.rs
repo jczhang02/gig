@@ -334,11 +334,7 @@ pub fn object_key(order: &Order, package_id: &str, stamp: &str) -> String {
 /// preview whose files are exactly one `.pdf` copies that PDF from the
 /// package directory; every other upload sends the zip.
 fn upload_source(checked: &validate::Checked, uploader_name: &str) -> PathBuf {
-    let folder = matches!(
-        UploaderName::parse(uploader_name),
-        Ok(UploaderName::Folder(_))
-    );
-    if folder && checked.kind == PackageKind::Preview {
+    if delivery::is_folder_uploader(uploader_name) && checked.kind == PackageKind::Preview {
         if let [only] = checked.files.as_slice() {
             if only.to_ascii_lowercase().ends_with(".pdf") {
                 return checked.layout.package_dir.join(only);
