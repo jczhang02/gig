@@ -1,10 +1,11 @@
 //! Move v1 secrets out of config.toml into secrets.toml and rewrite config in v2 layout.
 
-use crate::config::{Config, Paths};
+use crate::config::{edit, Config, Paths};
 use crate::services::require_yes;
 use crate::{secrets, Error, Result};
 use serde::Serialize;
 use std::path::Path;
+use toml_edit::{DocumentMut, Item};
 
 #[derive(Debug, Serialize)]
 pub struct SplitReport {
@@ -17,28 +18,32 @@ pub struct SplitReport {
 pub fn split(paths: &Paths, yes: bool) -> Result<SplitReport> {
     let text = std::fs::read_to_string(&paths.config_file)
         .map_err(|e| Error::PathUnavailable(paths.config_file.clone(), e))?;
-    let old: toml::Value = toml::from_str(&text)?;
-    let (config, secrets_text, moved, dropped) = convert(&old)?;
-    if !yes {
+    let plan = convert(&text)?;
+    let changed = plan.config_text != text;
+    if !yes || !changed {
         return Ok(SplitReport {
-            moved,
-            dropped,
+            moved: plan.moved,
+            dropped: plan.dropped,
             config_backup: None,
-            dry_run: true,
+            dry_run: !yes,
         });
     }
     require_yes(yes, "rewrite config")?;
+    if !plan.secrets.is_empty() {
+        let (_, mut doc) = edit::read_doc(&paths.secrets_file)?;
+        for (key, value) in &plan.secrets {
+            edit::set_key(&mut doc, key, &toml::Value::String(value.clone()))?;
+        }
+        secrets::write_file(&paths.secrets_file, &doc.to_string())?;
+    }
     let backup = paths.config_file.with_extension("toml.v1");
-    std::fs::rename(&paths.config_file, &backup)
+    std::fs::copy(&paths.config_file, &backup)
         .map_err(|e| Error::PathUnavailable(backup.clone(), e))?;
     private(&backup)?;
-    if !secrets_text.is_empty() {
-        secrets::write_file(&paths.secrets_file, &secrets_text)?;
-    }
-    config.save(&paths.config_file)?;
+    edit::write_atomic(&paths.config_file, &plan.config_text)?;
     Ok(SplitReport {
-        moved,
-        dropped,
+        moved: plan.moved,
+        dropped: plan.dropped,
         config_backup: Some(backup.to_string_lossy().into_owned()),
         dry_run: false,
     })
@@ -56,111 +61,80 @@ fn private(_p: &Path) -> Result<()> {
     Ok(())
 }
 
-fn get_str(v: &toml::Value, key: &str) -> Option<String> {
-    v.get(key)
-        .and_then(|x| x.as_str())
-        .map(str::to_string)
-        .filter(|s| !s.is_empty())
+pub struct Plan {
+    /// config.toml after the move, edited in place.
+    pub config_text: String,
+    /// Dotted secrets.toml keys and their values.
+    pub secrets: Vec<(String, String)>,
+    pub moved: Vec<String>,
+    pub dropped: Vec<String>,
 }
 
-/// v1 -> (v2 Config, secrets.toml text, moved field names, dropped field names).
-pub fn convert(old: &toml::Value) -> Result<(Config, String, Vec<String>, Vec<String>)> {
-    let mut cfg = Config::default();
+// The v1 file is edited in place: only the secret keys go (into
+// secrets.toml), `default_uploader` becomes `uploader`, a per-bucket
+// `link_ttl_seconds` moves up to [delivery], [pack] is dropped. Every other
+// table, value and comment stays as written.
+pub fn convert(text: &str) -> Result<Plan> {
+    // toml's errors keep the secret lines out of the message.
+    let _: toml::Value = toml::from_str(text)?;
+    let mut doc = text
+        .parse::<DocumentMut>()
+        .map_err(|_| Error::Config("config.toml cannot be parsed".into()))?;
+    let mut secrets = Vec::new();
     let mut moved = Vec::new();
     let mut dropped = Vec::new();
-    let mut secret_lines = String::new();
 
-    if let Some(g) = old.get("general") {
-        if let Some(v) = get_str(g, "dev_root") {
-            cfg.general.dev_root = v.into();
+    if doc.remove("pack").is_some() {
+        dropped.push("pack".into());
+    }
+    if let Some(d) = doc.get_mut("delivery").and_then(Item::as_table_like_mut) {
+        if let Some(old) = d.remove("default_uploader") {
+            if !d.contains_key("uploader") {
+                d.insert("uploader", old);
+            }
         }
-        if let Some(v) = get_str(g, "archive_root") {
-            cfg.general.archive_root = v.into();
-        }
-        if let Some(v) = g.get("default_cut_ratio").and_then(|x| x.as_float()) {
-            cfg.general.default_cut_ratio = v;
-        }
-        if let Some(v) = get_str(g, "default_currency") {
-            cfg.general.default_currency = v;
-        }
-        for k in ["drafts_dir", "templates_dir"] {
-            if let Some(v) = get_str(g, k) {
-                if k == "drafts_dir" {
-                    cfg.general.drafts_dir = v.into();
-                } else {
-                    cfg.general.templates_dir = v.into();
+        let mut ttl = None;
+        if let Some(s3) = d.get_mut("s3").and_then(Item::as_table_like_mut) {
+            for (name, bucket) in s3.iter_mut() {
+                let Some(b) = bucket.as_table_like_mut() else {
+                    continue;
+                };
+                for key in ["access_key", "secret_key"] {
+                    if let Some(v) = b.remove(key) {
+                        if let Some(v) = v.as_str().filter(|v| !v.is_empty()) {
+                            secrets.push((format!("s3.{name}.{key}"), v.to_string()));
+                        }
+                        moved.push(format!("delivery.s3.{name}.{key}"));
+                    }
+                }
+                if let Some(v) = b.remove("link_ttl_seconds") {
+                    ttl = ttl.or(Some(v));
                 }
             }
         }
-        if let Some(v) = g.get("warranty_days").and_then(|x| x.as_integer()) {
-            cfg.general.warranty_days = v;
-        }
-    }
-    if old.get("pack").is_some() {
-        dropped.push("pack".into());
-    }
-    if let Some(d) = old.get("delivery") {
-        if let Some(v) = get_str(d, "default_uploader") {
-            cfg.delivery.uploader = v;
-        } else if let Some(v) = get_str(d, "uploader") {
-            cfg.delivery.uploader = v;
-        }
-        if let Some(v) = d.get("link_ttl_seconds").and_then(|x| x.as_integer()) {
-            cfg.delivery.link_ttl_seconds = v as u32;
-        }
-        if let Some(sl) = d.get("short_link") {
-            cfg.delivery.short_link.enabled =
-                sl.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
-            if let Some(v) = get_str(sl, "endpoint") {
-                cfg.delivery.short_link.endpoint = v;
+        if let Some(v) = ttl {
+            if !d.contains_key("link_ttl_seconds") {
+                d.insert("link_ttl_seconds", v);
             }
-            if let Some(t) = get_str(sl, "token") {
-                secret_lines.push_str(&format!("[short_link]\ntoken = {}\n\n", toml_str(&t)));
+        }
+        if let Some(sl) = d.get_mut("short_link").and_then(Item::as_table_like_mut) {
+            if let Some(v) = sl.remove("token") {
+                if let Some(v) = v.as_str().filter(|v| !v.is_empty()) {
+                    secrets.push(("short_link.token".into(), v.to_string()));
+                }
                 moved.push("delivery.short_link.token".into());
             }
         }
-        if let Some(s3) = d.get("s3").and_then(|x| x.as_table()) {
-            for (name, v) in s3 {
-                let mut entry = crate::config::S3 {
-                    bucket: get_str(v, "bucket").unwrap_or_default(),
-                    region: get_str(v, "region").unwrap_or_default(),
-                    endpoint: get_str(v, "endpoint").unwrap_or_default(),
-                    download_endpoint: get_str(v, "download_endpoint"),
-                    path_style: v
-                        .get("path_style")
-                        .and_then(|x| x.as_bool())
-                        .unwrap_or(false),
-                    allow_insecure_http: v
-                        .get("allow_insecure_http")
-                        .and_then(|x| x.as_bool())
-                        .unwrap_or(false),
-                };
-                if entry.download_endpoint.as_deref() == Some("") {
-                    entry.download_endpoint = None;
-                }
-                if let Some(ttl) = v.get("link_ttl_seconds").and_then(|x| x.as_integer()) {
-                    cfg.delivery.link_ttl_seconds = ttl as u32;
-                }
-                let ak = get_str(v, "access_key");
-                let sk = get_str(v, "secret_key");
-                if ak.is_some() || sk.is_some() {
-                    secret_lines.push_str(&format!(
-                        "[s3.{name}]\naccess_key = {}\nsecret_key = {}\n\n",
-                        toml_str(ak.as_deref().unwrap_or("")),
-                        toml_str(sk.as_deref().unwrap_or(""))
-                    ));
-                    moved.push(format!("delivery.s3.{name}.access_key"));
-                    moved.push(format!("delivery.s3.{name}.secret_key"));
-                }
-                cfg.delivery.s3.insert(name.clone(), entry);
-            }
-        }
     }
-    Ok((cfg, secret_lines, moved, dropped))
-}
-
-fn toml_str(s: &str) -> String {
-    toml::Value::String(s.to_string()).to_string()
+    let config_text = doc.to_string();
+    // The result must load as a v2 config, or nothing is written.
+    Config::parse(&config_text)?;
+    Ok(Plan {
+        config_text,
+        secrets,
+        moved,
+        dropped,
+    })
 }
 
 #[cfg(test)]
@@ -198,21 +172,47 @@ token = "TOKTEST"
 
     #[test]
     fn converts_and_moves_secrets() {
-        let old: toml::Value = toml::from_str(V1).unwrap();
-        let (cfg, secrets_text, moved, dropped) = convert(&old).unwrap();
+        let plan = convert(V1).unwrap();
+        let cfg = Config::parse(&plan.config_text).unwrap();
         assert_eq!(cfg.delivery.uploader, "s3:bj");
         assert_eq!(cfg.delivery.s3["bj"].bucket, "b");
         assert_eq!(cfg.delivery.link_ttl_seconds, 604800);
         assert!(cfg.delivery.short_link.enabled);
-        assert_eq!(moved.len(), 3);
-        assert_eq!(dropped, vec!["pack"]);
-        assert!(secrets_text.contains("AKTEST") && secrets_text.contains("TOKTEST"));
-        let rendered = toml::to_string(&cfg).unwrap();
-        assert!(!rendered.contains("AKTEST"));
-        Config::parse(&rendered).unwrap();
-        let parsed: secrets::SecretsFile = toml::from_str(&secrets_text).unwrap();
-        assert_eq!(parsed.s3["bj"].secret_key, "SKTEST");
-        assert_eq!(parsed.short_link.token, "TOKTEST");
+        assert_eq!(plan.moved.len(), 3);
+        assert_eq!(plan.dropped, vec!["pack"]);
+        assert!(!plan.config_text.contains("AKTEST"));
+        let values: Vec<&str> = plan.secrets.iter().map(|(_, v)| v.as_str()).collect();
+        assert_eq!(values, ["AKTEST", "SKTEST", "TOKTEST"]);
+    }
+
+    #[test]
+    fn everything_else_stays_as_written() {
+        let text = "# my gig config\n[general]\ndev_root = \"/w/dev\"   # where jobs live\n\n[delivery]\nuploader = \"folder:vm\"\n\n[delivery.folder.vm]\npath = \"/mnt/vm\"\n\n[delivery.baidupcs]\nbin = \"/opt/bp/baidupcs-go\"\nremote_root = \"/work\"\n\n[tui]\nicons = false\nmouse = false\n";
+        let plan = convert(text).unwrap();
+        assert!(plan.moved.is_empty() && plan.dropped.is_empty());
+        assert_eq!(plan.config_text, text);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::under_root(dir.path());
+        paths.ensure_dirs().unwrap();
+        std::fs::write(&paths.config_file, text).unwrap();
+        let r = split(&paths, true).unwrap();
+        assert_eq!(r.config_backup, None, "nothing to move, nothing written");
+        assert_eq!(std::fs::read_to_string(&paths.config_file).unwrap(), text);
+        assert!(!paths.config_file.with_extension("toml.v1").exists());
+        // With a secret to move, only that key goes.
+        let v1 = text.replace(
+            "[delivery.folder.vm]",
+            "[delivery.s3.main]\nbucket = \"b\"\naccess_key = \"AK\"\nsecret_key = \"SK\"\n\n[delivery.folder.vm]",
+        );
+        std::fs::write(&paths.config_file, &v1).unwrap();
+        split(&paths, true).unwrap();
+        let after = std::fs::read_to_string(&paths.config_file).unwrap();
+        assert_eq!(after, v1.replace("access_key = \"AK\"\nsecret_key = \"SK\"\n", ""));
+        let cfg = Config::load(&paths.config_file).unwrap();
+        assert_eq!(cfg.delivery.folder["vm"].path, std::path::PathBuf::from("/mnt/vm"));
+        assert_eq!(cfg.delivery.baidupcs.remote_root, "/work");
+        assert!(!cfg.tui.icons && !cfg.tui.mouse);
+        assert_eq!(secrets::load_file(&paths.secrets_file).unwrap().s3["main"].secret_key, "SK");
     }
 
     #[test]

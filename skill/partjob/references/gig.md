@@ -35,26 +35,26 @@ gig cd [--order <slug>]
 
 gig package build <package-id> [--order <slug>] [--kind full|preview] [--write-manifest [--client-named results/]...]
 gig package check <package-id> [--order <slug>]
-gig package upload <package-id> [--order <slug>] [--uploader baidupcs|s3:<name>] [--yes]
+gig package upload <package-id> [--order <slug>] [--uploader baidupcs|s3:<name>|folder:<name>] [--yes]
 gig package sent <package-id> [--order <slug>] --channel phone|other [--note TEXT] [--yes]
 gig package drop <package-id> [--order <slug>] [--yes]  removes an unsent package: row, delivery/<id>/, manifest, zip; a sent one is invalid_state
 gig package ls [--order <slug>]              data is an array of packages (gig show has them under data.packages)
 
-gig artifact upload <FILE> [--order <slug>] [--uploader baidupcs|s3:<name>] [--yes]
+gig artifact upload <FILE> [--order <slug>] [--uploader baidupcs|s3:<name>|folder:<name>] [--yes]
 gig artifact ls [--order <slug>]
 
-gig delete <slug> --yes                      removes the row only, never files; for registration mistakes
+gig delete <slug> [--yes]                    removes the row only, never files; for registration mistakes
 
 gig doctor [--fix]                           warnings name legacy orders whose directory has no .gig/JOB.md
 gig config get KEY
-gig config show                              the whole effective config, defaults included (no secrets)
+gig config show                              the whole effective config, defaults included (no secrets); [tui] has theme (auto), theme_dark, theme_light, no light
 gig config set KEY VALUE                     edits config.toml in place; Settings keys are range-checked (tui.refresh_seconds 0..60, general.warranty_days 0..365, general.default_cut_ratio 0..1, general.default_currency a 3-letter code) and a refusal is invalid_input
 gig config path
 gig config split-secrets [--yes]
-gig migrate --from OLD.db [--to NEW.db] [--dry-run] [--fix-path OLD=NEW]
+gig migrate [--from OLD.db] [--to NEW.db] [--dry-run] [--fix-path OLD=NEW]   --from defaults to gig.db next to the v2 database
 gig backup
 gig completion zsh                           raw text
-gig tui [--theme NAME|auto] [--no-icons] [--refresh N] [--mouse|--no-mouse]  JC's dashboard (bare gig in a terminal); agents never run it
+gig tui [--theme NAME|auto] [--no-icons] [--refresh N] [--mouse|--no-mouse] [--list-themes]  JC's dashboard (bare gig in a terminal); agents never run it
 gig version
 ```
 

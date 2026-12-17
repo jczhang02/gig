@@ -41,7 +41,14 @@ pub fn load_file(path: &Path) -> Result<SecretsFile> {
     match std::fs::read_to_string(path) {
         Ok(text) => {
             check_mode(path)?;
-            Ok(toml::from_str(&text)?)
+            // Not even toml's message: a type error quotes the value.
+            toml::from_str(&text).map_err(|e| {
+                let place = crate::error::toml_place(&e).unwrap_or_else(|| "a key".into());
+                Error::Secrets(format!(
+                    "{} cannot be read at {place}; check its quoting and key names (values are not shown)",
+                    path.display()
+                ))
+            })
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SecretsFile::default()),
         Err(e) => Err(Error::PathUnavailable(path.to_path_buf(), e)),
@@ -228,6 +235,25 @@ mod tests {
         assert_eq!(load_file(&p).unwrap_err().code(), "secrets");
         write_file(&p, "[short_link]\ntoken = \"t\"\n").unwrap();
         assert_eq!(load_file(&p).unwrap().short_link.token, "t");
+    }
+
+    #[test]
+    fn a_malformed_secrets_file_never_prints_its_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("secrets.toml");
+        for text in [
+            "[s3.main]\naccess_key = \"AK\"\nsecret_key = \"FAKE-SECRET-VALUE-123\n",
+            "[s3.main]\nsecret_key = [\"FAKE-SECRET-VALUE-123\"]\n",
+        ] {
+            write_file(&p, text).unwrap();
+            let e = load_file(&p).unwrap_err();
+            assert_eq!(e.code(), "secrets");
+            let shown = e.to_string();
+            assert!(!shown.contains("FAKE-SECRET"), "{shown}");
+            assert!(shown.contains("secrets.toml"), "{shown}");
+            assert!(shown.contains("line "), "{shown}");
+            assert!(!shown.contains('\n'), "{shown}");
+        }
     }
 
     #[test]

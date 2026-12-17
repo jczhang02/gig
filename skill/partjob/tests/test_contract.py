@@ -148,8 +148,8 @@ class SkillShape(unittest.TestCase):
         self.assertIn("--uploader baidupcs", WORKFLOW)
 
     def test_gig_reference_names_the_uploader_override(self):
-        for cmd in ("gig package upload <package-id> [--order <slug>] [--uploader baidupcs|s3:<name>] [--yes]",
-                    "gig artifact upload <FILE> [--order <slug>] [--uploader baidupcs|s3:<name>] [--yes]"):
+        for cmd in ("gig package upload <package-id> [--order <slug>] [--uploader baidupcs|s3:<name>|folder:<name>] [--yes]",
+                    "gig artifact upload <FILE> [--order <slug>] [--uploader baidupcs|s3:<name>|folder:<name>] [--yes]"):
             self.assertIn(cmd, GIG_REF)
         self.assertIn("`pwd`", GIG_REF)
 

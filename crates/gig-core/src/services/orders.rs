@@ -560,9 +560,22 @@ pub fn cd(ctx: &Ctx, key: Option<&str>) -> Result<String> {
     p.ok_or_else(|| Error::NotFound("order has no directory".into()))
 }
 
-pub fn delete(ctx: &Ctx, slug: &str, yes: bool) -> Result<Order> {
+#[derive(Debug, Serialize)]
+pub struct Deleted {
+    pub order: Order,
+    pub would_delete: &'static str,
+    pub dry_run: bool,
+}
+
+pub fn delete(ctx: &Ctx, slug: &str, yes: bool) -> Result<Deleted> {
     let o = repo_orders::resolve(&ctx.conn, slug)?;
-    require_yes(yes, "delete order row")?;
+    if !yes {
+        return Ok(Deleted {
+            order: o,
+            would_delete: "order row",
+            dry_run: true,
+        });
+    }
     if let Some(d) = draft_repo::list(&ctx.conn, true)?
         .into_iter()
         .find(|d| d.promoted_order_id == Some(o.id))
@@ -578,7 +591,11 @@ pub fn delete(ctx: &Ctx, slug: &str, yes: bool) -> Result<Order> {
         )?;
     }
     repo_orders::delete(&ctx.conn, o.id)?;
-    Ok(o)
+    Ok(Deleted {
+        order: o,
+        would_delete: "order row",
+        dry_run: false,
+    })
 }
 
 pub fn describe_price(o: &Order) -> String {

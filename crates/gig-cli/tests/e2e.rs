@@ -338,6 +338,67 @@ fn paid_refuses_in_progress_and_takes_received_and_warranty_start() {
     assert_eq!(env.err(&["paid", "same"]), "invalid_state");
 }
 
+// A config with no [general] roots: GIG_HOME alone must keep every write
+// out of $HOME.
+#[test]
+fn gig_home_moves_the_project_roots_too() {
+    let root = tempfile::tempdir().unwrap();
+    let (home, sandbox) = (root.path().join("home"), root.path().join("gig"));
+    fs::create_dir_all(&home).unwrap();
+    let get = |args: &[&str]| -> Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_gig"))
+            .args(args)
+            .env("HOME", &home)
+            .env("GIG_HOME", &sandbox)
+            .env_remove("GIG_GENERAL_DEV_ROOT")
+            .env_remove("GIG_GENERAL_ARCHIVE_ROOT")
+            .env_remove("GIG_GENERAL_TEMPLATES_DIR")
+            .env_remove("GIG_GENERAL_DRAFTS_DIR")
+            .output()
+            .unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["data"].clone()
+    };
+    let general = get(&["config", "get", "general"])["value"].clone();
+    let under = |key: &str, rest: &str| {
+        assert_eq!(
+            general[key].as_str().unwrap(),
+            sandbox.join(rest).to_str().unwrap(),
+            "{general}"
+        );
+    };
+    under("dev_root", "dev");
+    under("archive_root", "archive");
+    under("templates_dir", "templates");
+    let drafts = get(&["config", "path"])["drafts_dir"].clone();
+    assert_eq!(drafts.as_str().unwrap(), sandbox.join("dev/.drafts").to_str().unwrap());
+    fs::create_dir_all(sandbox.join("templates")).unwrap();
+    fs::write(sandbox.join("templates/NOTES.md.j2"), "# {{ slug }}\n").unwrap();
+    get(&["draft", "new", "boxed"]);
+    assert!(sandbox.join("dev/.drafts/boxed").is_dir());
+    assert_eq!(fs::read_dir(&home).unwrap().count(), 0, "nothing under HOME");
+}
+
+#[test]
+fn a_closed_pipe_is_no_panic() {
+    let env = Env::new();
+    env.ok(&["new", "pipe", "--title", "Pipe", "--price", "800", "--no-scaffold"]);
+    for args in [&["ls", "--json"][..], &["show", "pipe"][..], &["nope"][..]] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_gig"))
+            .args(args)
+            .env("GIG_HOME", env.root.path())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(child.stdout.take());
+        let out = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stderr.contains("panicked"), "{args:?}: {stderr}");
+        assert_ne!(out.status.code(), Some(101), "{args:?}");
+    }
+}
+
 // UTC+14 and UTC-11: at any instant at least one of them is on another
 // calendar day than UTC, so this catches a UTC date whenever it runs.
 #[test]
@@ -406,6 +467,15 @@ fn yes_gates_and_error_envelope() {
     assert!(ok);
     assert_eq!(v["command"], "show");
     assert!(v["warnings"].as_array().unwrap().is_empty());
+    // delete rehearses like the others.
+    let dry = env.ok(&["delete", "p"]);
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    assert_eq!(dry["order"]["slug"], "p");
+    assert_eq!(dry["would_delete"], "order row");
+    env.ok(&["show", "p"]);
+    let gone = env.ok(&["delete", "p", "--yes"]);
+    assert_eq!(gone["dry_run"], false);
+    assert_eq!(env.err(&["show", "p"]), "not_found");
 }
 
 #[test]
@@ -494,10 +564,18 @@ fn an_old_config_with_tui_light_still_works() {
         env.err(&["config", "set", "tui.theme_dark", "auto"]),
         "invalid_input"
     );
+    // The removed key is refused by name, whatever the file holds.
+    let (_, v) = env.run(&["config", "set", "tui.light", "false"]);
+    assert_eq!(v["error"]["code"], "invalid_input", "{v}");
+    let msg = v["error"]["message"].as_str().unwrap();
+    assert!(msg.contains("tui.light was removed"), "{msg}");
     assert_eq!(
         fs::read_to_string(&cfg).unwrap(),
         format!("{text}theme_light = \"catppuccin-latte\"\n")
     );
+    let fresh = Env::new();
+    let (_, v) = fresh.run(&["config", "set", "tui.light", "true"]);
+    assert!(v["error"]["message"].as_str().unwrap().contains("tui.light was removed"), "{v}");
 }
 
 #[test]
@@ -1639,6 +1717,16 @@ fn printed(env: &Env, args: &[&str], cols: u16, vars: &[(&str, &str)]) -> String
     }
     child.wait().unwrap();
     String::from_utf8(out).unwrap().replace("\r\n", "\n")
+}
+
+#[cfg(unix)]
+#[test]
+fn a_terminal_of_no_width_prints_at_a_default_width() {
+    let env = Env::new();
+    env.ok(&["new", "zero", "--title", "Zero", "--price", "800", "--no-scaffold"]);
+    let out = strip_sgr(&printed(&env, &["show", "zero"], 0, &[("NO_COLOR", "1")]));
+    assert!(out.contains("no packages"), "{out}");
+    assert!(!out.lines().any(|l| l.trim().is_empty() && l.len() > 0), "{out:?}");
 }
 
 #[cfg(unix)]

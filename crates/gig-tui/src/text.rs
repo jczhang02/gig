@@ -238,6 +238,16 @@ pub fn flatten(s: &str) -> String {
         .collect()
 }
 
+// Stored text printed to a terminal: control characters (ESC, BEL, an
+// OSC sequence) become spaces, and bidi overrides and invisible marks go,
+// so a stored field can neither drive the terminal nor reorder a line.
+pub fn printable(s: &str) -> String {
+    s.chars()
+        .filter(|c| !matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'))
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 fn grapheme_width(g: &str) -> usize {
     g.width()
 }

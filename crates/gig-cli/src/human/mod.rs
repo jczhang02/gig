@@ -50,11 +50,34 @@ impl Look {
 
 /// The text printed for a successful command.
 pub fn success(command: &str, data: &Value, warnings: &[String], look: &Look) -> String {
+    // A command's own `warnings` close the output with the envelope's,
+    // each once, instead of printing as a row of the body.
+    // doctor lists its own warnings by scope.
+    let mut data = data.clone();
+    let texts = data
+        .get("warnings")
+        .and_then(|w| serde_json::from_value::<Vec<String>>(w.clone()).ok())
+        .filter(|_| command != "doctor");
+    if let (Some(o), Some(_)) = (data.as_object_mut(), &texts) {
+        o.remove("warnings");
+    }
+    let inner = texts.unwrap_or_default();
+    let mut all: Vec<String> = warnings.to_vec();
+    for w in inner {
+        if !all.contains(&w) {
+            all.push(w);
+        }
+    }
+    let data = &data;
+    let warnings = &all;
     let mut lines = match command {
         "ls" => orders::orders(data, look),
         "show" => show::show(data, look),
         "doctor" => doctor::doctor(data, look),
         "package ls" => show::packages(data, look),
+        "artifact ls" if data.as_array().is_some_and(Vec::is_empty) => vec![Line::from(
+            Span::styled("no artifacts yet", look.theme.muted()),
+        )],
         "draft ls" => orders::drafts(data, look),
         _ => generic::render(data, look),
     };
@@ -95,11 +118,12 @@ pub fn success(command: &str, data: &Value, warnings: &[String], look: &Look) ->
 /// The text printed on stderr for a failed command: one result line.
 pub fn failure(command: &str, code: &str, message: &str, look: &Look) -> String {
     let t = &look.theme;
+    let message = message.split_whitespace().collect::<Vec<_>>().join(" ");
     let line = result(
         t.unpaid,
         vec![
             Span::styled(format!("gig {command}: "), t.muted()),
-            Span::styled(message.to_string(), t.text()),
+            Span::styled(message, t.text()),
             Span::styled(format!("  ({code})"), t.muted()),
         ],
         look,
@@ -423,6 +447,37 @@ pub(crate) mod tests {
             ended.style.bg,
             Some(look.theme.chip(OrderStatus::Archived).1)
         );
+    }
+
+    #[test]
+    fn warnings_in_the_data_close_the_output_once_each() {
+        let look = Look::plain(80);
+        let w = "cut ratio not given: recorded the default 0.6";
+        let data = serde_json::json!({ "slug": "y2", "warnings": [w, "payout still awaited"] });
+        let out = success("new", &data, &[w.to_string()], &look);
+        assert_eq!(out.matches("cut ratio not given").count(), 1, "{out}");
+        assert!(!out.lines().any(|l| l.starts_with("warnings")), "{out}");
+        assert!(out.ends_with(&format!("● warning: {w}\n● warning: payout still awaited\n")), "{out}");
+    }
+
+    #[test]
+    fn empty_lists_say_so() {
+        let look = Look::plain(80);
+        let out = success("artifact ls", &serde_json::json!([]), &[], &look);
+        assert_eq!(out, "no artifacts yet\n");
+        let all = serde_json::json!({ "orders": [], "today": "2026-12-16", "all": true });
+        assert_eq!(success("ls", &all, &[], &look), "no orders yet\n");
+        let open = serde_json::json!({ "orders": [], "today": "2026-12-16", "all": false });
+        assert!(success("ls", &open, &[], &look).contains("gig ls --all"));
+    }
+
+    #[test]
+    fn an_error_is_one_line_with_its_code_last() {
+        let msg = "toml parse error: unknown field `colour`\nin `tui`\n";
+        let out = failure("ls", "config", msg, &Look::plain(80));
+        assert_eq!(out.lines().count(), 1, "{out:?}");
+        assert!(out.trim_end().ends_with("(config)"), "{out:?}");
+        assert!(out.contains("unknown field `colour` in `tui`"), "{out:?}");
     }
 
     #[test]

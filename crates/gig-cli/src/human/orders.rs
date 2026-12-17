@@ -35,7 +35,7 @@ struct Columns {
 // below 100 columns, so 80 columns still leave the title 18, and the slug
 // column widens to the longest slug while the title keeps 18: a printed
 // slug is what JC copies into the next command.
-fn columns(width: usize, icons: bool, longest_slug: usize) -> Columns {
+fn columns(width: usize, icons: bool, longest_slug: usize, widest_price: usize) -> Columns {
     let class = WidthClass::of(u16::try_from(width).unwrap_or(u16::MAX));
     let (icon, slug, chip, days, price, next) = match class {
         WidthClass::Wide => (2, 28, 15, 5, 9, 25),
@@ -49,7 +49,9 @@ fn columns(width: usize, icons: bool, longest_slug: usize) -> Columns {
         chip: if icons { chip } else { chip - 2 },
         short: class == WidthClass::Compact,
         days,
-        price,
+        // A cut amount is a wrong amount: the column takes what the widest
+        // price needs, from the title.
+        price: price.max(widest_price),
         title: 0,
         next,
     };
@@ -117,17 +119,26 @@ pub fn orders(data: &Value, look: &Look) -> Vec<Line<'static>> {
         .map(|a| a.iter().collect())
         .unwrap_or_default();
     if rows.is_empty() {
-        return vec![Line::from(Span::styled(
-            format!("no open orders {DOT} gig ls --all lists closed ones too"),
-            t.muted(),
-        ))];
+        let all = data.get("all").and_then(Value::as_bool) == Some(true);
+        let words = if all {
+            "no orders yet".to_string()
+        } else {
+            format!("no open orders {DOT} gig ls --all lists closed ones too")
+        };
+        return vec![Line::from(Span::styled(words, t.muted()))];
     }
     let longest = rows
         .iter()
         .map(|o| text::width(str_of(o, "slug").unwrap_or("")))
         .max()
         .unwrap_or(0);
-    let cols = columns(look.width, look.icons.enabled, longest);
+    let widest_price = rows
+        .iter()
+        .filter_map(|o| o.get("price_minor").and_then(Value::as_i64))
+        .map(|p| text::width(&money(p)))
+        .max()
+        .unwrap_or(0);
+    let cols = columns(look.width, look.icons.enabled, longest, widest_price);
     let mut lines = Vec::new();
     for g in GROUPS {
         let mut members: Vec<&Value> = rows
@@ -336,7 +347,7 @@ mod tests {
             row,
             "  \u{f0ad} lake-sediment-paper-opt   [\u{f06a} delivered]     26d    1,600  南方水库底泥重金…"
         );
-        assert_eq!(columns(80, true, 23).title, 18);
+        assert_eq!(columns(80, true, 23, 0).title, 18);
         assert_fits(&out, 80);
     }
 
@@ -357,15 +368,15 @@ mod tests {
 
     #[test]
     fn ls_columns_change_form_with_width() {
-        assert_eq!(columns(140, true, 0).next, 25);
-        assert_eq!(columns(139, true, 0).next, 0);
-        assert_eq!(columns(100, true, 0).title, 33);
+        assert_eq!(columns(140, true, 0, 0).next, 25);
+        assert_eq!(columns(139, true, 0, 0).next, 0);
+        assert_eq!(columns(100, true, 0, 0).title, 33);
         // Compact: no type icon, short chips, the title while it gets 10.
-        let compact = columns(79, true, 0);
+        let compact = columns(79, true, 0, 0);
         assert_eq!((compact.icon, compact.chip, compact.short), (0, 10, true));
-        assert_eq!(columns(60, true, 0).title, 0);
+        assert_eq!(columns(60, true, 0, 0).title, 0);
         // Without icons the chip column narrows and the title gets the cells.
-        assert_eq!(columns(80, false, 0).title, 22);
+        assert_eq!(columns(80, false, 0, 0).title, 22);
         let data = json!({ "orders": [ order("alpha", "in_progress", 3, 250000) ] });
         let out = plain(orders(&data, &Look::plain(60)));
         assert_eq!(
@@ -377,12 +388,12 @@ mod tests {
     #[test]
     fn ls_slugs_stay_whole_while_the_title_keeps_18_cells() {
         let long = "music-education-review-paper";
-        let wide = columns(120, true, text::width(long));
+        let wide = columns(120, true, text::width(long), 0);
         assert_eq!((wide.slug, wide.title), (28, 51));
         // At 80 the title has no cells to give.
-        assert_eq!(columns(80, true, text::width(long)).slug, 24);
-        assert_eq!(columns(90, true, text::width(long)).slug, 28);
-        assert_eq!(columns(90, true, text::width(long)).title, 24);
+        assert_eq!(columns(80, true, text::width(long), 0).slug, 24);
+        assert_eq!(columns(90, true, text::width(long), 0).slug, 28);
+        assert_eq!(columns(90, true, text::width(long), 0).title, 24);
         let data = json!({ "orders": [ order(long, "in_progress", 3, 100) ] });
         let out = plain(orders(&data, &Look::plain(120)));
         assert!(out.contains(&format!("  {long}  ")), "{out}");
@@ -400,6 +411,17 @@ mod tests {
                 .ends_with("warranty until 12-31"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn ls_never_cuts_a_price() {
+        let data = json!({ "orders": [ order("cents", "queued", 0, 120005), order("big", "queued", 1, 12345678) ] });
+        for width in [80, 100, 120] {
+            let out = plain(orders(&data, &Look::plain(width)));
+            assert!(out.contains("1,200.05"), "{width}: {out}");
+            assert!(out.contains("123,456.78"), "{width}: {out}");
+            assert!(out.lines().all(|l| text::width(l) <= width), "{width}: {out}");
+        }
     }
 
     #[test]

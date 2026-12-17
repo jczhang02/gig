@@ -47,7 +47,7 @@ pub enum Error {
     #[error("migration error: {0}")]
     Migration(#[from] refinery::Error),
 
-    #[error("toml parse error: {0}")]
+    #[error("toml parse error: {}", toml_summary(.0))]
     TomlDe(#[from] toml::de::Error),
 
     #[error("toml serialize error: {0}")]
@@ -55,6 +55,24 @@ pub enum Error {
 
     #[error("template error: {0}")]
     Template(#[from] minijinja::Error),
+}
+
+// toml's Display quotes the offending line of the file, and in
+// secrets.toml (or a v1 config.toml) that line is a credential. The place
+// and toml's own one-line message are kept, on one line.
+pub(crate) fn toml_place(e: &toml::de::Error) -> Option<String> {
+    e.span()?;
+    let shown = e.to_string();
+    let first = shown.lines().next()?;
+    first.find("line ").map(|i| first[i..].to_string())
+}
+
+fn toml_summary(e: &toml::de::Error) -> String {
+    let message = e.message().split_whitespace().collect::<Vec<_>>().join(" ");
+    match toml_place(e) {
+        Some(place) => format!("{place}: {message}"),
+        None => e.to_string().split_whitespace().collect::<Vec<_>>().join(" "),
+    }
 }
 
 impl Error {
