@@ -657,12 +657,18 @@ impl Appearance {
     }
 }
 
-pub const BACKGROUND_TIMEOUT: Duration = Duration::from_millis(150);
+// A slow link (ssh) can take far longer than a frame to answer, and a
+// reply that comes after the wait would reach crossterm as keys. The wait
+// ends at the DA1 reply, so this cap only costs time on a terminal that
+// answers nothing at all.
+pub const BACKGROUND_TIMEOUT: Duration = Duration::from_millis(1000);
 
 // DA1 (`CSI c`) follows OSC 11 because every terminal answers it, and
 // answers in order: its reply ends the wait, so a terminal without OSC 11
 // costs one round trip instead of the whole timeout, and an OSC 11 reply is
-// never left for crossterm, which would read it as keys.
+// never left for crossterm, which would read it as keys. When the cap ends
+// the wait first, what came of the reply so far is flushed from the tty;
+// the event loop drops what comes later (`LateReply`).
 const BACKGROUND_QUERY: &[u8] = b"\x1b]11;?\x1b\\\x1b[c";
 
 // The tty must be in raw mode, or the reply waits for a newline, and nobody
@@ -684,7 +690,12 @@ fn read_reply(tty: &File, timeout: Duration) -> Vec<u8> {
     let mut buf = [0u8; 256];
     loop {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
-        if left.is_zero() || has_da1_reply(&reply) {
+        if has_da1_reply(&reply) {
+            return reply;
+        }
+        if left.is_zero() {
+            // SAFETY: tcflush only reads the descriptor, which is open.
+            unsafe { libc::tcflush(tty.as_raw_fd(), libc::TCIFLUSH) };
             return reply;
         }
         // Rounded up, so a wait never ends before the deadline.
@@ -1158,6 +1169,43 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(2));
             side.join().unwrap();
         }
+    }
+
+    // A terminal over a slow link answers after the first frame would have
+    // been drawn: the reply is still read whole, and nothing is left in the
+    // tty for crossterm to take as keys.
+    #[cfg(unix)]
+    #[test]
+    fn a_late_reply_is_read_and_nothing_is_left_behind() {
+        use std::os::fd::AsRawFd;
+        let (mut terminal, program) = pty();
+        let side = std::thread::spawn(move || {
+            use std::io::Read;
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 64];
+            while !seen.ends_with(BACKGROUND_QUERY) {
+                let n = terminal.read(&mut buf).unwrap();
+                seen.extend_from_slice(&buf[..n]);
+            }
+            std::thread::sleep(Duration::from_millis(400));
+            terminal
+                .write_all(b"\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\\x1b[?62;22c")
+                .unwrap();
+            terminal
+        });
+        assert_eq!(
+            detect_background(&program, BACKGROUND_TIMEOUT),
+            Some(Appearance::Dark)
+        );
+        let _terminal = side.join().unwrap();
+        let mut fd = libc::pollfd {
+            fd: program.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one live pollfd, count one.
+        let ready = unsafe { libc::poll(&mut fd, 1, 50) };
+        assert_eq!(ready, 0, "bytes left in the tty");
     }
 
     #[cfg(unix)]

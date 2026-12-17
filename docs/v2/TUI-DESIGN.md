@@ -125,7 +125,7 @@ With `--no-icons` (`tui.icons = false`) every icon and the space after it disapp
 
 The activity line keeps 1 row when it has nothing to show (a blank row between the body and the input box): a result appears and expires 8 s later, and a 0-row line would move the whole body up and down each time. It takes 2 rows only with a spinner and a result at once.
 
-Minimum 60x16. Below it the screen is `bg` with one centred `muted` line `gig needs 60x16, this is 52x14`; `q` still quits.
+Minimum 60x16. Below it the screen is `bg` with one centred `muted` line `gig needs 60x16, this is 52x14`; `q` (and `Ctrl+C`) still quits, `Ctrl+L` redraws, and every other key and every mouse event is ignored, so nothing is answered unseen. A dialog or form that was open stays as it was and takes keys again once the terminal is big enough.
 
 `bg` is painted on every cell of every frame. After drawing, the cell right of each 2-cell glyph is reset so a CJK title that moves one cell left never leaves half a glyph behind (unchanged rule, 2026-09-29 section 14.4).
 

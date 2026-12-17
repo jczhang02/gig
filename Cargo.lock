@@ -1326,6 +1326,7 @@ dependencies = [
  "libc",
  "ratatui",
  "ratatui-textarea",
+ "signal-hook",
  "tempfile",
  "toml",
  "unicode-segmentation",

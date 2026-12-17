@@ -420,7 +420,10 @@ mod tests {
             let out = plain(orders(&data, &Look::plain(width)));
             assert!(out.contains("1,200.05"), "{width}: {out}");
             assert!(out.contains("123,456.78"), "{width}: {out}");
-            assert!(out.lines().all(|l| text::width(l) <= width), "{width}: {out}");
+            assert!(
+                out.lines().all(|l| text::width(l) <= width),
+                "{width}: {out}"
+            );
         }
     }
 

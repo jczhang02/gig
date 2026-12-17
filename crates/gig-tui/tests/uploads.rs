@@ -530,20 +530,38 @@ fn a_payment_during_a_redelivery_stays_paid() {
     });
     let o = repo_orders::resolve(&app.ctx.conn, "tk-repay").unwrap();
     assert_eq!(o.status, OrderStatus::Paid);
-    assert!(o.notes.contains("warranty revision: tk-repay-v1"), "{}", o.notes);
+    assert!(
+        o.notes.contains("warranty revision: tk-repay-v1"),
+        "{}",
+        o.notes
+    );
 }
 
 #[test]
 fn a_send_by_hand_during_the_upload_is_kept() {
     let (app, _dir, id, pkg) = upload_then("tk-hand", |app| {
-        packages::sent(&app.ctx, Some("tk-hand"), "tk-hand-v1", Channel::Phone, None, true)
-            .unwrap();
+        packages::sent(
+            &app.ctx,
+            Some("tk-hand"),
+            "tk-hand-v1",
+            Channel::Phone,
+            None,
+            true,
+        )
+        .unwrap();
     });
-    let p = repo_packages::find(&app.ctx.conn, id, &pkg).unwrap().unwrap();
+    let p = repo_packages::find(&app.ctx.conn, id, &pkg)
+        .unwrap()
+        .unwrap();
     assert_eq!(p.channel, Some(Channel::Phone));
     let r = app.ui.result.clone().expect("the result line");
     assert_eq!(r.kind, ResultKind::Warning, "{}", r.text);
-    assert!(r.full_text().contains("recorded as sent by phone meanwhile"), "{}", r.full_text());
+    assert!(
+        r.full_text()
+            .contains("recorded as sent by phone meanwhile"),
+        "{}",
+        r.full_text()
+    );
 }
 
 #[test]
@@ -552,9 +570,16 @@ fn lifecycle_commands_wait_for_the_orders_upload() {
         let refused = |app: &mut App, c: char| {
             app.ui.result = None;
             press(app, c);
-            let r = app.ui.result.take().unwrap_or_else(|| panic!("{c} refused"));
+            let r = app
+                .ui
+                .result
+                .take()
+                .unwrap_or_else(|| panic!("{c} refused"));
             assert_eq!(r.kind, ResultKind::Refused, "{c}: {}", r.text);
-            assert_eq!(r.text, "tk-wait-v1 is uploading; wait for it to finish", "{c}");
+            assert_eq!(
+                r.text, "tk-wait-v1 is uploading; wait for it to finish",
+                "{c}"
+            );
             assert_eq!(app.ui.dialog, None, "{c}");
             assert_eq!(app.ui.form, None, "{c}");
         };

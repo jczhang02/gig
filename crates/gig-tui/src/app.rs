@@ -145,6 +145,10 @@ pub struct UiState {
     pub money_month: Option<String>,
     /// What the last frame drew where, for mouse events (TUI-SPEC 8.2).
     pub hits: Hits,
+    // Set by each frame: the last one showed only the size notice, so
+    // nothing but q may act (TUI-DESIGN 6.1); a key typed there would
+    // answer a dialog no one can see.
+    pub too_small: std::cell::Cell<bool>,
     /// The last click, to spot a double-click.
     pub last_click: Option<Click>,
 }
@@ -177,6 +181,7 @@ impl Default for UiState {
             picker: None,
             money_month: None,
             hits: Hits::default(),
+            too_small: std::cell::Cell::new(false),
             last_click: None,
         }
     }
@@ -682,6 +687,12 @@ impl UiState {
         if ctrl && key.code == KeyCode::Char('l') {
             return Outcome::Redraw;
         }
+        if self.too_small.get() {
+            return match key.code {
+                KeyCode::Char('q') if key.modifiers.is_empty() => Outcome::Quit,
+                _ => Outcome::None,
+            };
+        }
         if let Some(d) = &mut self.dialog {
             return match d.key(key) {
                 Some(i) => self.choose(i),
@@ -947,6 +958,9 @@ impl UiState {
     }
 
     fn route_mouse(&mut self, ev: MouseEvent, now: Instant) -> Outcome {
+        if self.too_small.get() {
+            return Outcome::None;
+        }
         let map = self.hits.map();
         let (x, y) = (ev.column, ev.row);
         match ev.kind {
@@ -1176,6 +1190,7 @@ pub struct App {
     worker: Option<upload::Worker>,
     /// JOB.md parses kept between refreshes.
     jobs: JobCache,
+    late_reply: terminal::LateReply,
 }
 
 /// How long to wait for input when the refresh timer is off.
@@ -1223,6 +1238,7 @@ impl App {
             clipboard: Clipboard::default(),
             worker: None,
             jobs: JobCache::default(),
+            late_reply: terminal::LateReply::default(),
         };
         app.set_refresh(settings.refresh_seconds);
         app
@@ -1589,6 +1605,9 @@ impl App {
     /// it asks for no redraw; resize and other events just redraw.
     fn event(&mut self, ev: Event, term: &mut Term) -> Result<Handled> {
         let outcome = match ev {
+            Event::Key(key) if self.late_reply.swallow(&key, Instant::now()) => {
+                return Ok(Handled::Nothing)
+            }
             Event::Key(key) => self.ui.handle_key(key),
             Event::Paste(text) => {
                 self.ui.handle_paste(&text);
@@ -2378,7 +2397,11 @@ mod tests {
         let mut s = with_orders();
         // o3 paid in September (the current month), o4 in August.
         let orders: Vec<_> = s.data.orders.iter().map(|r| r.order.clone()).collect();
-        s.data.money = crate::data::money::Money::compute(&orders, "2026-09-29", &gig_core::clock::Zone::utc());
+        s.data.money = crate::data::money::Money::compute(
+            &orders,
+            "2026-09-29",
+            &gig_core::clock::Zone::utc(),
+        );
         press(&mut s, KeyCode::Char('2'));
         assert_eq!(s.money_month, None);
         press(&mut s, KeyCode::Right);
@@ -2413,7 +2436,11 @@ mod tests {
     fn left_and_right_in_a_detail_opened_from_money_keep_its_order() {
         let mut s = with_orders();
         let orders: Vec<_> = s.data.orders.iter().map(|r| r.order.clone()).collect();
-        s.data.money = crate::data::money::Money::compute(&orders, "2026-09-29", &gig_core::clock::Zone::utc());
+        s.data.money = crate::data::money::Money::compute(
+            &orders,
+            "2026-09-29",
+            &gig_core::clock::Zone::utc(),
+        );
         press(&mut s, KeyCode::Char('2'));
         press(&mut s, KeyCode::Right);
         press(&mut s, KeyCode::Left);

@@ -146,7 +146,7 @@ mod tests {
             Span::raw(" /mnt/\x1b[2Jm"),
         ]);
         for color in [true, false] {
-            let out = to_string(&[line.clone()], color);
+            let out = to_string(std::slice::from_ref(&line), color);
             let body = out.replace("\x1b[38;2;1;2;3m", "").replace("\x1b[0m", "");
             assert!(!body.contains('\x1b'), "{out:?}");
             assert!(!body.contains('\x07'), "{out:?}");

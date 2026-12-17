@@ -371,18 +371,33 @@ fn gig_home_moves_the_project_roots_too() {
     under("archive_root", "archive");
     under("templates_dir", "templates");
     let drafts = get(&["config", "path"])["drafts_dir"].clone();
-    assert_eq!(drafts.as_str().unwrap(), sandbox.join("dev/.drafts").to_str().unwrap());
+    assert_eq!(
+        drafts.as_str().unwrap(),
+        sandbox.join("dev/.drafts").to_str().unwrap()
+    );
     fs::create_dir_all(sandbox.join("templates")).unwrap();
     fs::write(sandbox.join("templates/NOTES.md.j2"), "# {{ slug }}\n").unwrap();
     get(&["draft", "new", "boxed"]);
     assert!(sandbox.join("dev/.drafts/boxed").is_dir());
-    assert_eq!(fs::read_dir(&home).unwrap().count(), 0, "nothing under HOME");
+    assert_eq!(
+        fs::read_dir(&home).unwrap().count(),
+        0,
+        "nothing under HOME"
+    );
 }
 
 #[test]
 fn a_closed_pipe_is_no_panic() {
     let env = Env::new();
-    env.ok(&["new", "pipe", "--title", "Pipe", "--price", "800", "--no-scaffold"]);
+    env.ok(&[
+        "new",
+        "pipe",
+        "--title",
+        "Pipe",
+        "--price",
+        "800",
+        "--no-scaffold",
+    ]);
     for args in [&["ls", "--json"][..], &["show", "pipe"][..], &["nope"][..]] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_gig"))
             .args(args)
@@ -420,7 +435,17 @@ fn calendar_dates_are_the_local_day() {
         ok(&["start", "tz"]);
         let dev = env.dev().join("tzd");
         fs::create_dir_all(dev.join(".gig")).unwrap();
-        ok(&["new", "tzd", "--title", "Zone", "--price", "800", "--adopt", "--status", "delivered"]);
+        ok(&[
+            "new",
+            "tzd",
+            "--title",
+            "Zone",
+            "--price",
+            "800",
+            "--adopt",
+            "--status",
+            "delivered",
+        ]);
         let paid = ok(&["paid", "tzd"]);
         assert_eq!(paid["paid_at"], today.as_str(), "{zone}");
         let until = gig_core::clock::date_plus_days(&today, 15).unwrap();
@@ -434,7 +459,10 @@ fn calendar_dates_are_the_local_day() {
             .unwrap()
             .clone();
         assert_eq!(row["days_in_status"], 0, "{zone}: {row}");
-        assert_eq!(row["next_action"], format!("warranty until {until}").as_str());
+        assert_eq!(
+            row["next_action"],
+            format!("warranty until {until}").as_str()
+        );
     }
 }
 
@@ -575,7 +603,13 @@ fn an_old_config_with_tui_light_still_works() {
     );
     let fresh = Env::new();
     let (_, v) = fresh.run(&["config", "set", "tui.light", "true"]);
-    assert!(v["error"]["message"].as_str().unwrap().contains("tui.light was removed"), "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("tui.light was removed"),
+        "{v}"
+    );
 }
 
 #[test]
@@ -1288,11 +1322,29 @@ fn gig_on(program: &fs::File, home: &Path, args: &[&str]) -> Command {
     cmd
 }
 
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+enum End {
+    Quit,
+    Signal(libc::c_int),
+}
+
 // The test plays the terminal on a pty: it answers OSC 11 with
 // `background` (`None`: DA1 only, as a terminal without OSC 11 does), then
 // sends `q` once a frame is drawn.
 #[cfg(unix)]
 fn dashboard_on_a_terminal(args: &[&str], background: Option<&str>) -> (String, bool) {
+    let (out, asked, status) = dashboard_until(args, background, End::Quit);
+    assert!(status.success(), "{status}");
+    (out, asked)
+}
+
+#[cfg(unix)]
+fn dashboard_until(
+    args: &[&str],
+    background: Option<&str>,
+    end: End,
+) -> (String, bool, std::process::ExitStatus) {
     use std::io::{Read, Write};
     use std::os::fd::AsRawFd;
     use std::time::{Duration, Instant};
@@ -1333,16 +1385,52 @@ fn dashboard_on_a_terminal(args: &[&str], background: Option<&str>) -> (String, 
             quit_at = Some(Instant::now() + Duration::from_millis(500));
         }
         if quit_at.is_some_and(|t| Instant::now() >= t) {
-            terminal.write_all(b"q").unwrap();
+            match end {
+                End::Quit => terminal.write_all(b"q").unwrap(),
+                // SAFETY: kill only reads its two integer arguments.
+                End::Signal(sig) => unsafe {
+                    libc::kill(child.id() as libc::pid_t, sig);
+                },
+            }
             quit_at = Some(Instant::now() + Duration::from_secs(60));
         }
         if child.try_wait().unwrap().is_some() {
             break;
         }
     }
+    // What the dashboard wrote on its way out.
+    let mut fd = libc::pollfd {
+        fd: terminal.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one pollfd, pointing at a live local.
+    while unsafe { libc::poll(&mut fd, 1, 100) } > 0 {
+        match terminal.read(&mut buf) {
+            Ok(n) if n > 0 => out.extend_from_slice(&buf[..n]),
+            _ => break,
+        }
+    }
     let status = child.wait().unwrap();
-    assert!(status.success(), "{status}");
-    (String::from_utf8_lossy(&out).into_owned(), asked)
+    (String::from_utf8_lossy(&out).into_owned(), asked, status)
+}
+
+// A kill (shutdown, pkill) must not leave the shell on the alternate
+// screen with mouse reporting on.
+#[cfg(unix)]
+#[test]
+fn a_terminating_signal_gives_the_terminal_back() {
+    for sig in [libc::SIGTERM, libc::SIGHUP] {
+        let (out, _, status) = dashboard_until(&["--theme", "auto"], None, End::Signal(sig));
+        assert_eq!(status.code(), Some(128 + sig), "{status}");
+        let drawn = out.rfind("48;2;").expect("a frame was drawn");
+        let tail = &out[drawn..];
+        assert!(
+            tail.contains("\x1b[?1049l"),
+            "left the alternate screen: {tail:?}"
+        );
+        assert!(tail.contains("\x1b[?1000l"), "mouse off: {tail:?}");
+    }
 }
 
 // README, Dashboard: the dashboard asks the terminal for its background at
@@ -1723,10 +1811,21 @@ fn printed(env: &Env, args: &[&str], cols: u16, vars: &[(&str, &str)]) -> String
 #[test]
 fn a_terminal_of_no_width_prints_at_a_default_width() {
     let env = Env::new();
-    env.ok(&["new", "zero", "--title", "Zero", "--price", "800", "--no-scaffold"]);
+    env.ok(&[
+        "new",
+        "zero",
+        "--title",
+        "Zero",
+        "--price",
+        "800",
+        "--no-scaffold",
+    ]);
     let out = strip_sgr(&printed(&env, &["show", "zero"], 0, &[("NO_COLOR", "1")]));
     assert!(out.contains("no packages"), "{out}");
-    assert!(!out.lines().any(|l| l.trim().is_empty() && l.len() > 0), "{out:?}");
+    assert!(
+        !out.lines().any(|l| l.trim().is_empty() && !l.is_empty()),
+        "{out:?}"
+    );
 }
 
 #[cfg(unix)]

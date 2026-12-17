@@ -207,12 +207,21 @@ token = "TOKTEST"
         std::fs::write(&paths.config_file, &v1).unwrap();
         split(&paths, true).unwrap();
         let after = std::fs::read_to_string(&paths.config_file).unwrap();
-        assert_eq!(after, v1.replace("access_key = \"AK\"\nsecret_key = \"SK\"\n", ""));
+        assert_eq!(
+            after,
+            v1.replace("access_key = \"AK\"\nsecret_key = \"SK\"\n", "")
+        );
         let cfg = Config::load(&paths.config_file).unwrap();
-        assert_eq!(cfg.delivery.folder["vm"].path, std::path::PathBuf::from("/mnt/vm"));
+        assert_eq!(
+            cfg.delivery.folder["vm"].path,
+            std::path::PathBuf::from("/mnt/vm")
+        );
         assert_eq!(cfg.delivery.baidupcs.remote_root, "/work");
         assert!(!cfg.tui.icons && !cfg.tui.mouse);
-        assert_eq!(secrets::load_file(&paths.secrets_file).unwrap().s3["main"].secret_key, "SK");
+        assert_eq!(
+            secrets::load_file(&paths.secrets_file).unwrap().s3["main"].secret_key,
+            "SK"
+        );
     }
 
     #[test]

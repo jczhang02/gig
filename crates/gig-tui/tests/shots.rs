@@ -463,7 +463,9 @@ fn drive(ctx: &Ctx, mut ui: UiState, keys: &[KeyCode]) -> UiState {
         match ui.handle_key(KeyEvent::new(code, mods)) {
             Outcome::Act(Effect::Call(action)) => {
                 actions::perform(ctx, &mut ui, &action);
-                ui.replace_data(Snapshot::load_at(ctx, &gig_core::clock::Zone::utc(), TODAY).unwrap());
+                ui.replace_data(
+                    Snapshot::load_at(ctx, &gig_core::clock::Zone::utc(), TODAY).unwrap(),
+                );
             }
             Outcome::None | Outcome::Act(Effect::None) => {}
             other => panic!("{code:?} asked for {other:?}"),

@@ -158,7 +158,12 @@ impl Order {
 
     // Calendar days, so `gig ls` and the dashboard agree at the overdue line;
     // `paid_at` is a date, the others are instants.
-    pub fn days_in_status(&self, revised_at: Option<&str>, today: &str, zone: &Zone) -> Option<i64> {
+    pub fn days_in_status(
+        &self,
+        revised_at: Option<&str>,
+        today: &str,
+        zone: &Zone,
+    ) -> Option<i64> {
         zone.days_since(self.status_since(revised_at)?, today)
     }
 
@@ -311,7 +316,10 @@ mod tests {
         assert_eq!(o.days_in_status(None, "2026-11-03", &utc), Some(2));
         let revised = Some("2026-12-16T23:00:00Z");
         assert_eq!(o.days_in_status(revised, "2026-12-17", &utc), Some(1));
-        assert_eq!(o.days_in_status(revised, "2026-12-17", &Zone::fixed_hours(14)), Some(0));
+        assert_eq!(
+            o.days_in_status(revised, "2026-12-17", &Zone::fixed_hours(14)),
+            Some(0)
+        );
         o.status = OrderStatus::Paid;
         o.paid_at = Some("2026-12-10".into());
         assert_eq!(o.days_in_status(None, "2026-12-17", &utc), Some(7));

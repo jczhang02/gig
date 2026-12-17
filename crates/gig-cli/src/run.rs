@@ -179,9 +179,9 @@ fn run_with_db(ctx: &Ctx, cmd: Command) -> Result<Output> {
             let warnings = created.warnings.clone();
             out_with(created, warnings)
         }
-        Command::Ls(a) => {
-            out(json!({ "orders": orders::list(ctx, a.all)?, "today": clock::today(), "all": a.all }))
-        }
+        Command::Ls(a) => out(
+            json!({ "orders": orders::list(ctx, a.all)?, "today": clock::today(), "all": a.all }),
+        ),
         Command::Show(a) => out(orders::show(ctx, a.get())?),
         Command::Start(a) => out(orders::start(ctx, a.get())?),
         Command::Change(a) => out(orders::change(

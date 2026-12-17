@@ -99,7 +99,9 @@ fn draw_frame(frame: &mut Frame, cx: &RenderCx) {
     if !t.no_color() {
         frame.render_widget(Block::new().style(t.base()), area);
     }
-    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+    let too_small = area.width < MIN_WIDTH || area.height < MIN_HEIGHT;
+    cx.state.too_small.set(too_small);
+    if too_small {
         let msg = format!(
             "gig needs {MIN_WIDTH}x{MIN_HEIGHT}, this is {}x{}",
             area.width, area.height
@@ -327,6 +329,43 @@ mod tests {
         })
         .unwrap();
         term.backend().buffer().clone()
+    }
+
+    // TUI-DESIGN 6.1: behind the size notice only q quits; nothing can be
+    // answered there unseen.
+    #[test]
+    fn keys_do_nothing_behind_the_size_notice() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+        let mut s = UiState {
+            data: crate::data::tests::sample_snapshot("2026-09-29"),
+            ..UiState::default()
+        };
+        s.selected = Some(7);
+        let key = |c: char| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        render(59, 16, &s, true);
+        for c in ['p', '1', '/', 'x', 'n', 'T', ','] {
+            assert_eq!(s.handle_key(key(c)), crate::app::Outcome::None, "{c}");
+        }
+        assert_eq!(s.dialog, None);
+        assert_eq!(s.form, None);
+        assert_eq!(s.picker, None);
+        assert!(s.settings.is_none());
+        let wheel = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 5,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert_eq!(
+            s.handle_mouse(wheel, Instant::now()),
+            crate::app::Outcome::None
+        );
+        assert_eq!(s.selected, Some(7));
+        assert_eq!(s.handle_key(key('q')), crate::app::Outcome::Quit);
+        // Back at a size it draws at, keys work again.
+        render(60, 16, &s, true);
+        s.handle_key(key('p'));
+        assert!(s.dialog.is_some());
     }
 
     /// Row `y` as text; the cell after a wide character is skipped.
@@ -1787,6 +1826,8 @@ mod tests {
             assert!(!l.starts_with(" report"), "{l}");
         }
         // Esc leaves; another order opens at the top with the first item.
+        // (40 columns showed the size notice, behind which keys do nothing.)
+        render(60, 16, &state, false);
         press(&mut state, crossterm::event::KeyCode::Esc);
         press(&mut state, crossterm::event::KeyCode::Down);
         press(&mut state, crossterm::event::KeyCode::Enter);

@@ -52,10 +52,12 @@ fn list(key: &str, items: &[Value], width: usize, look: &Look) -> Vec<Line<'stat
     let mut lines = Vec::new();
     for item in items {
         let body = match item.as_str() {
-            Some(s) if !is_url(s) && text::width(s) > width && s.contains(' ') => at_spaces(s, width)
-                .into_iter()
-                .map(|row| Line::from(Span::styled(row, look.theme.text())))
-                .collect(),
+            Some(s) if !is_url(s) && text::width(s) > width && s.contains(' ') => {
+                at_spaces(s, width)
+                    .into_iter()
+                    .map(|row| Line::from(Span::styled(row, look.theme.text())))
+                    .collect()
+            }
             _ => vec![Line::from(scalar_spans(key, item, look))],
         };
         lines.extend(tree(body, look));
@@ -366,7 +368,8 @@ mod tests {
 
     #[test]
     fn a_list_of_strings_is_a_tree_one_item_per_row() {
-        let blocker_a = "warranty runs until 2026-12-31; pass --before-warranty-end to archive anyway";
+        let blocker_a =
+            "warranty runs until 2026-12-31; pass --before-warranty-end to archive anyway";
         let blocker_b = "no scorecard; run gig scorecard first";
         let path = format!("/tmp/{}/dev/x/.gig/JOB.md", "d".repeat(70));
         let out = plain(
@@ -375,8 +378,14 @@ mod tests {
         );
         let rows: Vec<&str> = out.lines().collect();
         assert!(rows.contains(&"Blockers"), "{out}");
-        assert!(rows.iter().any(|r| r.starts_with("└  warranty runs until")), "{out}");
-        assert!(rows.iter().any(|r| r.starts_with("└  no scorecard")), "{out}");
+        assert!(
+            rows.iter().any(|r| r.starts_with("└  warranty runs until")),
+            "{out}"
+        );
+        assert!(
+            rows.iter().any(|r| r.starts_with("└  no scorecard")),
+            "{out}"
+        );
         assert!(rows.iter().any(|r| *r == format!("└  {path}")), "{out}");
         // Prose wraps at the width; only a path may pass it.
         for r in &rows {

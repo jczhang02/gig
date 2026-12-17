@@ -457,7 +457,12 @@ pub(crate) mod tests {
         let out = success("new", &data, &[w.to_string()], &look);
         assert_eq!(out.matches("cut ratio not given").count(), 1, "{out}");
         assert!(!out.lines().any(|l| l.starts_with("warnings")), "{out}");
-        assert!(out.ends_with(&format!("● warning: {w}\n● warning: payout still awaited\n")), "{out}");
+        assert!(
+            out.ends_with(&format!(
+                "● warning: {w}\n● warning: payout still awaited\n"
+            )),
+            "{out}"
+        );
     }
 
     #[test]

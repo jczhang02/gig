@@ -1103,8 +1103,15 @@ pub(crate) mod tests {
         let o = deliver(&ctx, "rev");
         repo_orders::set_text(&ctx.conn, o.id, "started_at", Some("2026-01-01T10:00:00Z")).unwrap();
         start(&ctx, Some("rev")).unwrap();
-        let row = list(&ctx, false).unwrap().into_iter().find(|l| l.order.id == o.id).unwrap();
-        assert_eq!(row.order.started_at.as_deref(), Some("2026-01-01T10:00:00Z"));
+        let row = list(&ctx, false)
+            .unwrap()
+            .into_iter()
+            .find(|l| l.order.id == o.id)
+            .unwrap();
+        assert_eq!(
+            row.order.started_at.as_deref(),
+            Some("2026-01-01T10:00:00Z")
+        );
         assert_eq!(row.days_in_status, Some(0));
     }
 
@@ -1126,10 +1133,20 @@ pub(crate) mod tests {
         let ctx = Ctx::for_test(root.path());
         deliver(&ctx, "neg");
         let err = paid(&ctx, Some("neg"), None, Some(-80000), None, None).unwrap_err();
-        assert_eq!(err.to_string(), "invalid input: amount must not be negative");
-        let o = repo_orders::find_by_slug(&ctx.conn, "neg").unwrap().unwrap();
-        assert_eq!((o.status, o.price_minor), (OrderStatus::Delivered, Some(80000)));
-        assert!(repo::list_price_history(&ctx.conn, o.id).unwrap().is_empty());
+        assert_eq!(
+            err.to_string(),
+            "invalid input: amount must not be negative"
+        );
+        let o = repo_orders::find_by_slug(&ctx.conn, "neg")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (o.status, o.price_minor),
+            (OrderStatus::Delivered, Some(80000))
+        );
+        assert!(repo::list_price_history(&ctx.conn, o.id)
+            .unwrap()
+            .is_empty());
 
         make(&ctx, "ch");
         let err = change(&ctx, Some("ch"), "smaller", -100000).unwrap_err();
@@ -1137,7 +1154,13 @@ pub(crate) mod tests {
         let shown = show(&ctx, Some("ch")).unwrap();
         assert_eq!(shown.order.price_minor, Some(80000));
         assert!(shown.requirement_changes.is_empty());
-        assert_eq!(change(&ctx, Some("ch"), "free", -80000).unwrap().order.price_minor, Some(0));
+        assert_eq!(
+            change(&ctx, Some("ch"), "free", -80000)
+                .unwrap()
+                .order
+                .price_minor,
+            Some(0)
+        );
 
         let mut input = from_draft_input("np");
         input.from_draft = false;
@@ -1148,7 +1171,13 @@ pub(crate) mod tests {
             err.to_string(),
             "invalid input: np has no price to change; set one with gig price first"
         );
-        assert_eq!(change(&ctx, Some("np"), "wording", 0).unwrap().requirement_changes.len(), 1);
+        assert_eq!(
+            change(&ctx, Some("np"), "wording", 0)
+                .unwrap()
+                .requirement_changes
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -1160,12 +1189,16 @@ pub(crate) mod tests {
         input.title = "  ";
         let err = new(&ctx, &input).unwrap_err();
         assert_eq!(err.to_string(), "invalid input: title is empty");
-        assert!(repo_orders::find_by_slug(&ctx.conn, "blank").unwrap().is_none());
+        assert!(repo_orders::find_by_slug(&ctx.conn, "blank")
+            .unwrap()
+            .is_none());
         assert!(!root.path().join("dev/blank").exists());
         make(&ctx, "pr");
         let err = price(&ctx, Some("pr"), 100, "   ").unwrap_err();
         assert_eq!(err.to_string(), "invalid input: reason is empty");
         let o = repo_orders::find_by_slug(&ctx.conn, "pr").unwrap().unwrap();
-        assert!(repo::list_price_history(&ctx.conn, o.id).unwrap().is_empty());
+        assert!(repo::list_price_history(&ctx.conn, o.id)
+            .unwrap()
+            .is_empty());
     }
 }

@@ -1531,7 +1531,10 @@ fn the_paid_form_refuses_a_negative_amount() {
     h.ctrl('s');
     refused_under(&mut h, "amount", "amount must not be negative");
     let o = h.order("tk-negpaid");
-    assert_eq!((o.status, o.price_minor), (OrderStatus::Delivered, Some(80_000)));
+    assert_eq!(
+        (o.status, o.price_minor),
+        (OrderStatus::Delivered, Some(80_000))
+    );
 }
 
 #[test]

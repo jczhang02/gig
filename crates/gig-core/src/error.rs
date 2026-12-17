@@ -71,7 +71,11 @@ fn toml_summary(e: &toml::de::Error) -> String {
     let message = e.message().split_whitespace().collect::<Vec<_>>().join(" ");
     match toml_place(e) {
         Some(place) => format!("{place}: {message}"),
-        None => e.to_string().split_whitespace().collect::<Vec<_>>().join(" "),
+        None => e
+            .to_string()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
     }
 }
 

@@ -113,7 +113,13 @@ fn look(t: &cli::TuiArgs) -> human::Look {
         .ok()
         .map(|(w, _)| usize::from(w))
         .filter(|w| *w > 0)
-        .or_else(|| std::env::var("COLUMNS").ok()?.parse().ok().filter(|w| *w > 0))
+        .or_else(|| {
+            std::env::var("COLUMNS")
+                .ok()?
+                .parse()
+                .ok()
+                .filter(|w| *w > 0)
+        })
         .unwrap_or(100);
     let color = std::env::var("NO_COLOR").map_or(true, |v| v.is_empty());
     let zone = gig_core::clock::Zone::local();

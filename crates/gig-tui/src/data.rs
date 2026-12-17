@@ -876,7 +876,10 @@ pub(crate) mod tests {
         let utc = Zone::utc();
         assert_eq!(short_day("2026-12-31", &utc), "12-31");
         assert_eq!(short_day("2026-12-31T23:00:00Z", &utc), "12-31");
-        assert_eq!(short_day("2026-12-31T23:00:00Z", &Zone::fixed_hours(2)), "01-01");
+        assert_eq!(
+            short_day("2026-12-31T23:00:00Z", &Zone::fixed_hours(2)),
+            "01-01"
+        );
         assert_eq!(short_day("bogus", &utc), "bogus");
     }
 
@@ -894,7 +897,10 @@ pub(crate) mod tests {
     fn days_accept_dates_and_instants() {
         let utc = Zone::utc();
         assert_eq!(utc.days_since("2026-09-28", "2026-09-29"), Some(1));
-        assert_eq!(utc.days_since("2026-09-28T23:59:59Z", "2026-09-29"), Some(1));
+        assert_eq!(
+            utc.days_since("2026-09-28T23:59:59Z", "2026-09-29"),
+            Some(1)
+        );
         assert_eq!(utc.days_since("2025-12-31", "2026-01-01"), Some(1));
         assert_eq!(utc.days_since("bogus", "2026-09-29"), None);
         assert_eq!(day_part("2026-09-02", &utc).as_deref(), Some("2026-09-02"));
@@ -930,7 +936,8 @@ pub(crate) mod tests {
         assert_eq!(n[1].text, "second\nwith a second line");
         assert_eq!(n[2].text, "[bracket] text");
         // A line of a gig note may start with a date; it stays in the note.
-        let n = parse_notes("[2026-12-17T14:56:08Z] client called\n2026-12-30 is the new deadline\n");
+        let n =
+            parse_notes("[2026-12-17T14:56:08Z] client called\n2026-12-30 is the new deadline\n");
         assert_eq!(n.len(), 1);
         assert_eq!(n[0].text, "client called\n2026-12-30 is the new deadline");
         let legacy = parse_notes("free text from v1\n");

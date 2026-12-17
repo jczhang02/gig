@@ -505,7 +505,10 @@ pub fn detail_package_dialog(
     };
     let mut facts = vec![p.kind.to_string(), p.status.to_string()];
     if let Some(c) = p.channel {
-        let day = p.sent_at.as_deref().and_then(|s| crate::data::day_part(s, zone));
+        let day = p
+            .sent_at
+            .as_deref()
+            .and_then(|s| crate::data::day_part(s, zone));
         facts.push(match day {
             Some(d) => format!("{c} {d}"),
             None => c.to_string(),
@@ -562,11 +565,7 @@ pub fn detail_package_dialog(
     }
 }
 
-pub fn detail_artifact_dialog(
-    r: &OrderRow,
-    a: &gig_core::models::Artifact,
-    zone: &Zone,
-) -> Dialog {
+pub fn detail_artifact_dialog(r: &OrderRow, a: &gig_core::models::Artifact, zone: &Zone) -> Dialog {
     let o = &r.order;
     let link = artifact_link(a);
     let question = match link {

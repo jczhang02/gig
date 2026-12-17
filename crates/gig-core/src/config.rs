@@ -139,7 +139,11 @@ impl Default for General {
             .map(PathBuf::from)
             .filter(|p| p.is_absolute());
         let (dev_root, archive_root, templates_dir) = match sandbox {
-            Some(root) => (root.join("dev"), root.join("archive"), root.join("templates")),
+            Some(root) => (
+                root.join("dev"),
+                root.join("archive"),
+                root.join("templates"),
+            ),
             None => {
                 let home = std::env::var_os("HOME")
                     .map(PathBuf::from)

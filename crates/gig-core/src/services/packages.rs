@@ -887,7 +887,10 @@ mod tests {
             assert_eq!(e.code(), "unsafe_package");
             let e = sent(&ctx, Some("dry"), "dry-v1", Channel::Phone, None, false).unwrap_err();
             assert_eq!(e.code(), "unsafe_package");
-            assert_eq!(preflight(&ctx, Some("dry"), "dry-v1").unwrap_err().code(), "unsafe_package");
+            assert_eq!(
+                preflight(&ctx, Some("dry"), "dry-v1").unwrap_err().code(),
+                "unsafe_package"
+            );
         }
         assert_eq!(
             events::count(&ctx.conn, o.id, events::CHECK_REJECTED).unwrap(),

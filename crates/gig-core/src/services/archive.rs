@@ -493,8 +493,15 @@ pub(crate) mod tests {
             let f = std::fs::File::create(dev.join(format!("big{i:02}.bin"))).unwrap();
             f.set_len(LARGE_FILE_BYTES + i * 1024).unwrap();
         }
-        let r = archive(&ctx, Some("big"), &ArchiveOptions { no_scorecard: true, ..opts(false) })
-            .unwrap();
+        let r = archive(
+            &ctx,
+            Some("big"),
+            &ArchiveOptions {
+                no_scorecard: true,
+                ..opts(false)
+            },
+        )
+        .unwrap();
         assert_eq!(r.large_files.len(), LIST_LIMIT);
         assert_eq!(r.large_files_total, 12);
         assert_eq!(r.large_files[0].path, "big11.bin", "largest first");
@@ -503,7 +510,11 @@ pub(crate) mod tests {
         let r = archive(
             &ctx,
             Some("big"),
-            &ArchiveOptions { no_scorecard: true, full: true, ..opts(false) },
+            &ArchiveOptions {
+                no_scorecard: true,
+                full: true,
+                ..opts(false)
+            },
         )
         .unwrap();
         assert_eq!(r.large_files.len(), 12);

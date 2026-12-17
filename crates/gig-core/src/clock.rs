@@ -228,8 +228,14 @@ mod tests {
         assert_eq!(east.day("2026-12-17").unwrap(), "2026-12-17");
         assert_eq!(east.day("bogus"), None);
         assert_eq!(east.minute(late).unwrap(), "2026-12-18 04:54");
-        assert_eq!(east.days_since("2026-12-16T23:00:00Z", "2026-12-17"), Some(0));
-        assert_eq!(Zone::utc().days_since("2026-12-16T23:00:00Z", "2026-12-17"), Some(1));
+        assert_eq!(
+            east.days_since("2026-12-16T23:00:00Z", "2026-12-17"),
+            Some(0)
+        );
+        assert_eq!(
+            Zone::utc().days_since("2026-12-16T23:00:00Z", "2026-12-17"),
+            Some(1)
+        );
         let utc_day = Zone::utc().today();
         // At any instant at least one of UTC+14 and UTC-11 is on another day.
         assert!(east.today() != utc_day || west.today() != utc_day);
