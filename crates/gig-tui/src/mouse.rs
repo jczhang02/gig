@@ -783,7 +783,7 @@ mod events {
             }
         }
         let orders: Vec<_> = s.data.orders.iter().map(|r| r.order.clone()).collect();
-        s.data.money = crate::data::money::Money::compute(&orders, "2026-09-29");
+        s.data.money = crate::data::money::Money::compute(&orders, "2026-09-29", &gig_core::clock::Zone::utc());
         s
     }
 

@@ -138,7 +138,7 @@ pub fn orders(data: &Value, look: &Look) -> Vec<Line<'static>> {
         if members.is_empty() {
             continue;
         }
-        members.sort_by_key(|o| std::cmp::Reverse(days_in_status(o, look)));
+        members.sort_by_key(|o| std::cmp::Reverse(days_in_status(o)));
         if !lines.is_empty() {
             lines.push(Line::default());
         }
@@ -148,22 +148,8 @@ pub fn orders(data: &Value, look: &Look) -> Vec<Line<'static>> {
     lines
 }
 
-// `gig ls` counts days between instants and `paid_at` is a plain date, so
-// a paid order comes without them; its date gives them, as the dashboard's
-// rows do.
-fn days_in_status(o: &Value, look: &Look) -> Option<i64> {
-    if let Some(d) = o.get("days_in_status").and_then(Value::as_i64) {
-        return Some(d);
-    }
-    let since = match status_of(o)? {
-        OrderStatus::Queued => str_of(o, "created_at"),
-        OrderStatus::InProgress => str_of(o, "started_at").or(str_of(o, "created_at")),
-        OrderStatus::Delivered => str_of(o, "delivered_at"),
-        OrderStatus::Paid => str_of(o, "paid_at"),
-        OrderStatus::Archived => str_of(o, "archived_at"),
-        OrderStatus::Cancelled => str_of(o, "cancelled_at"),
-    };
-    days_since(since?, look)
+fn days_in_status(o: &Value) -> Option<i64> {
+    o.get("days_in_status").and_then(Value::as_i64)
 }
 
 fn order_row(o: &Value, cols: &Columns, look: &Look) -> Line<'static> {
@@ -185,7 +171,7 @@ fn order_row(o: &Value, cols: &Columns, look: &Look) -> Line<'static> {
         cols.chip,
     ));
     spans.push(gap(GAP));
-    spans.push(match days_in_status(o, look) {
+    spans.push(match days_in_status(o) {
         Some(d) => cell_right(&format!("{d}d"), cols.days, days_style(status, d, look)),
         None => cell_right(DOT, cols.days, t.dim()),
     });
@@ -412,18 +398,6 @@ mod tests {
                 .nth(1)
                 .unwrap()
                 .ends_with("warranty until 12-31"),
-            "{out}"
-        );
-    }
-
-    #[test]
-    fn ls_counts_a_paid_orders_days_from_its_date() {
-        let mut o = order("a", "paid", 0, 100);
-        o["days_in_status"] = Value::Null;
-        o["paid_at"] = json!("2026-12-06");
-        let out = plain(orders(&json!({ "orders": [o] }), &Look::plain(80)));
-        assert!(
-            out.lines().nth(1).unwrap().contains("[paid]          10d"),
             "{out}"
         );
     }

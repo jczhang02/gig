@@ -43,6 +43,9 @@ pub struct OrderCreated {
 
 pub fn new(ctx: &Ctx, input: &NewOrderInput<'_>) -> Result<OrderCreated> {
     validate_slug(input.slug)?;
+    if input.title.trim().is_empty() {
+        return Err(Error::InvalidInput("title is empty".into()));
+    }
     if let Some(r) = input.cut_ratio {
         if !(0.0..=1.0).contains(&r) {
             return Err(Error::InvalidInput(
@@ -191,25 +194,17 @@ pub struct Listed {
 }
 
 pub fn list(ctx: &Ctx, all: bool) -> Result<Vec<Listed>> {
-    let today = clock::today();
-    let now = clock::now();
+    let zone = clock::Zone::local();
+    let today = zone.today();
     // Archived orders still awaiting the platform payout stay in the default view.
     repo_orders::list(&ctx.conn, true)?
         .into_iter()
         .filter(|o| all || o.status.is_active() || o.awaiting_payout())
         .map(|o| {
-            let since = match o.status {
-                OrderStatus::Queued => Some(&o.created_at),
-                OrderStatus::InProgress => o.started_at.as_ref().or(Some(&o.created_at)),
-                OrderStatus::Delivered => o.delivered_at.as_ref(),
-                OrderStatus::Paid => o.paid_at.as_ref(),
-                OrderStatus::Archived => o.archived_at.as_ref(),
-                OrderStatus::Cancelled => o.cancelled_at.as_ref(),
-            };
-            let days_in_status = since.and_then(|s| clock::days_between(s, &now).ok());
+            let revised = events::last_at(&ctx.conn, o.id, events::REVISION_STARTED)?;
             Ok(Listed {
                 next_action: o.next_action(&today),
-                days_in_status,
+                days_in_status: o.days_in_status(revised.as_deref(), &today, &zone),
                 unpaid: matches!(o.status, OrderStatus::Delivered),
                 awaiting_payout: o.awaiting_payout(),
                 order: o,
@@ -283,6 +278,7 @@ pub fn start(ctx: &Ctx, key: Option<&str>) -> Result<Order> {
         }
         OrderStatus::Delivered => {
             repo_orders::append_note(&ctx.conn, o.id, &now, "revision started")?;
+            events::insert(&ctx.conn, o.id, events::REVISION_STARTED, None, &now)?;
         }
         other => {
             return Err(Error::InvalidState(format!(
@@ -307,10 +303,23 @@ pub fn change(
     if description.trim().is_empty() {
         return Err(Error::InvalidInput("description is empty".into()));
     }
+    let new = match (o.price_minor, price_delta_minor) {
+        (_, 0) => o.price_minor,
+        // A delta on no price would make the delta itself the price.
+        (None, _) => {
+            return Err(Error::InvalidInput(format!(
+                "{} has no price to change; set one with gig price first",
+                o.slug
+            )))
+        }
+        (Some(p), d) => Some(p + d),
+    };
+    if new.is_some_and(|p| p < 0) {
+        return Err(Error::InvalidInput("price must not be negative".into()));
+    }
     let now = clock::now();
     repo::insert_requirement_change(&ctx.conn, o.id, description.trim(), price_delta_minor, &now)?;
-    if price_delta_minor != 0 {
-        let new = o.price_minor.unwrap_or(0) + price_delta_minor;
+    if let Some(new) = new.filter(|_| price_delta_minor != 0) {
         repo::insert_price_history(
             &ctx.conn,
             o.id,
@@ -329,13 +338,16 @@ pub fn price(ctx: &Ctx, key: Option<&str>, new_minor: i64, reason: &str) -> Resu
     if new_minor < 0 {
         return Err(Error::InvalidInput("price must not be negative".into()));
     }
+    if reason.trim().is_empty() {
+        return Err(Error::InvalidInput("reason is empty".into()));
+    }
     let now = clock::now();
     repo::insert_price_history(
         &ctx.conn,
         o.id,
         o.price_minor,
         Some(new_minor),
-        Some(reason),
+        Some(reason.trim()),
         &now,
     )?;
     repo_orders::set_price(&ctx.conn, o.id, Some(new_minor))?;
@@ -366,6 +378,9 @@ pub fn paid(
     let o = context::resolve_key_or_cwd(&ctx.conn, key)?;
     for d in [warranty_start, received].into_iter().flatten() {
         clock::parse_date(d)?;
+    }
+    if amount_minor.is_some_and(|a| a < 0) {
+        return Err(Error::InvalidInput("amount must not be negative".into()));
     }
     let days = ctx.config.general.warranty_days;
     let now = clock::now();
@@ -1062,5 +1077,78 @@ pub(crate) mod tests {
         assert_eq!(c.order.status, OrderStatus::Cancelled);
         assert!(list(&ctx, false).unwrap().is_empty());
         assert_eq!(list(&ctx, true).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_revision_counts_its_days_from_its_own_start() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(root.path());
+        let o = deliver(&ctx, "rev");
+        repo_orders::set_text(&ctx.conn, o.id, "started_at", Some("2026-01-01T10:00:00Z")).unwrap();
+        start(&ctx, Some("rev")).unwrap();
+        let row = list(&ctx, false).unwrap().into_iter().find(|l| l.order.id == o.id).unwrap();
+        assert_eq!(row.order.started_at.as_deref(), Some("2026-01-01T10:00:00Z"));
+        assert_eq!(row.days_in_status, Some(0));
+    }
+
+    #[test]
+    fn ls_counts_days_for_a_paid_order() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(root.path());
+        deliver(&ctx, "pd");
+        let today = clock::today();
+        let date = clock::date_plus_days(&today, -3).unwrap();
+        paid(&ctx, Some("pd"), Some(&date), None, None, None).unwrap();
+        let row = list(&ctx, false).unwrap().into_iter().next().unwrap();
+        assert_eq!(row.days_in_status, Some(3));
+    }
+
+    #[test]
+    fn money_never_goes_negative() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(root.path());
+        deliver(&ctx, "neg");
+        let err = paid(&ctx, Some("neg"), None, Some(-80000), None, None).unwrap_err();
+        assert_eq!(err.to_string(), "invalid input: amount must not be negative");
+        let o = repo_orders::find_by_slug(&ctx.conn, "neg").unwrap().unwrap();
+        assert_eq!((o.status, o.price_minor), (OrderStatus::Delivered, Some(80000)));
+        assert!(repo::list_price_history(&ctx.conn, o.id).unwrap().is_empty());
+
+        make(&ctx, "ch");
+        let err = change(&ctx, Some("ch"), "smaller", -100000).unwrap_err();
+        assert_eq!(err.to_string(), "invalid input: price must not be negative");
+        let shown = show(&ctx, Some("ch")).unwrap();
+        assert_eq!(shown.order.price_minor, Some(80000));
+        assert!(shown.requirement_changes.is_empty());
+        assert_eq!(change(&ctx, Some("ch"), "free", -80000).unwrap().order.price_minor, Some(0));
+
+        let mut input = from_draft_input("np");
+        input.from_draft = false;
+        input.price_minor = None;
+        new(&ctx, &input).unwrap();
+        let err = change(&ctx, Some("np"), "extra", 500).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid input: np has no price to change; set one with gig price first"
+        );
+        assert_eq!(change(&ctx, Some("np"), "wording", 0).unwrap().requirement_changes.len(), 1);
+    }
+
+    #[test]
+    fn title_and_price_reason_are_required() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(root.path());
+        let mut input = from_draft_input("blank");
+        input.from_draft = false;
+        input.title = "  ";
+        let err = new(&ctx, &input).unwrap_err();
+        assert_eq!(err.to_string(), "invalid input: title is empty");
+        assert!(repo_orders::find_by_slug(&ctx.conn, "blank").unwrap().is_none());
+        assert!(!root.path().join("dev/blank").exists());
+        make(&ctx, "pr");
+        let err = price(&ctx, Some("pr"), 100, "   ").unwrap_err();
+        assert_eq!(err.to_string(), "invalid input: reason is empty");
+        let o = repo_orders::find_by_slug(&ctx.conn, "pr").unwrap().unwrap();
+        assert!(repo::list_price_history(&ctx.conn, o.id).unwrap().is_empty());
     }
 }

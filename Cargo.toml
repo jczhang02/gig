@@ -23,6 +23,7 @@ serde_json = "1"
 toml = "0.8"
 toml_edit = "0.25"
 time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
+jiff = "1"
 thiserror = "1"
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"

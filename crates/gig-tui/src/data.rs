@@ -5,7 +5,7 @@
 pub mod job_md;
 pub mod money;
 
-use gig_core::clock;
+use gig_core::clock::{self, Zone};
 use gig_core::models::{
     Artifact, Draft, DraftStatus, Event, Order, OrderStatus, Package, PackageKind,
     RequirementChange, Scorecard,
@@ -26,6 +26,8 @@ pub use money::Money;
 pub struct Snapshot {
     /// `YYYY-MM-DD` the snapshot was computed for.
     pub today: String,
+    // Instants are shown on the user's calendar, and `today` is that day.
+    pub zone: Zone,
     /// All orders, archived and cancelled included, in database order
     /// (newest id first). Use `active_orders` / `history` for the views.
     pub orders: Vec<OrderRow>,
@@ -145,10 +147,10 @@ impl<'a> Entry<'a> {
         }
     }
 
-    pub fn days(&self, today: &str) -> Option<i64> {
+    pub fn days(&self, today: &str, zone: &Zone) -> Option<i64> {
         match self {
             Entry::Order(r) => r.days_in_status,
-            Entry::Draft(d) => calendar_days(&d.created_at, today),
+            Entry::Draft(d) => zone.days_since(&d.created_at, today),
         }
     }
 }
@@ -191,18 +193,19 @@ impl JobCache {
 }
 
 impl Snapshot {
-    /// Read everything for the current day, with no JOB.md cache.
+    /// Read everything for the current local day, with no JOB.md cache.
     pub fn load(ctx: &Ctx) -> Result<Self> {
-        Self::load_cached(ctx, &clock::today(), &mut JobCache::default())
+        let zone = Zone::local();
+        Self::load_cached(ctx, &zone, &zone.today(), &mut JobCache::default())
     }
 
     /// Read everything, computing day counts and money against `today`.
-    pub fn load_at(ctx: &Ctx, today: &str) -> Result<Self> {
-        Self::load_cached(ctx, today, &mut JobCache::default())
+    pub fn load_at(ctx: &Ctx, zone: &Zone, today: &str) -> Result<Self> {
+        Self::load_cached(ctx, zone, today, &mut JobCache::default())
     }
 
     /// `load_at` reusing JOB.md parses from earlier refreshes.
-    pub fn load_cached(ctx: &Ctx, today: &str, cache: &mut JobCache) -> Result<Self> {
+    pub fn load_cached(ctx: &Ctx, zone: &Zone, today: &str, cache: &mut JobCache) -> Result<Self> {
         let conn = &ctx.conn;
         let mut rows = Vec::new();
         let mut used = HashSet::new();
@@ -216,16 +219,17 @@ impl Snapshot {
                 }
                 None => JobMd::default(),
             };
+            let events = events::list_for_order(conn, id)?;
             rows.push(OrderRow {
                 next_action: order.next_action(today),
                 group: Group::of(order.status),
-                days_in_status: days_in_status(&order, today),
+                days_in_status: days_in_status(&order, &events, today, zone),
                 packages: packages::list_for_order(conn, id)?,
                 artifacts: artifacts::list_for_order(conn, id)?,
                 requirement_changes: repo::list_requirement_changes(conn, id)?,
                 notes: parse_notes(&order.notes),
                 scorecard: scorecards::find(conn, id)?,
-                events: events::list_for_order(conn, id)?,
+                events,
                 job,
                 order,
             });
@@ -244,7 +248,8 @@ impl Snapshot {
             .collect();
         Ok(Self {
             today: today.to_string(),
-            money: Money::compute(&raw, today),
+            zone: zone.clone(),
+            money: Money::compute(&raw, today, zone),
             orders: rows,
             drafts,
             last_notes_line,
@@ -268,7 +273,11 @@ impl Snapshot {
     // Drafts oldest first, as the orders above sort by days descending.
     pub fn orders_list(&self) -> Vec<Entry<'_>> {
         let mut drafts: Vec<&Draft> = self.open_drafts().collect();
-        let age = |d: &Draft| calendar_days(&d.created_at, &self.today).unwrap_or(i64::MIN);
+        let age = |d: &Draft| {
+            self.zone
+                .days_since(&d.created_at, &self.today)
+                .unwrap_or(i64::MIN)
+        };
         drafts.sort_by(|a, b| age(b).cmp(&age(a)).then(b.id.cmp(&a.id)));
         self.active_orders()
             .into_iter()
@@ -372,31 +381,24 @@ pub fn job_md_edit_path(order: &Order) -> std::result::Result<PathBuf, String> {
     }
 }
 
-/// Calendar days since the timestamp of the current status. Unlike `gig ls`
-/// this also works for `paid_at`, which is a plain date.
-pub fn days_in_status(o: &Order, today: &str) -> Option<i64> {
-    let since = match o.status {
-        OrderStatus::Queued => Some(&o.created_at),
-        OrderStatus::InProgress => o.started_at.as_ref().or(Some(&o.created_at)),
-        OrderStatus::Delivered => o.delivered_at.as_ref(),
-        OrderStatus::Paid => o.paid_at.as_ref(),
-        OrderStatus::Archived => o.archived_at.as_ref(),
-        OrderStatus::Cancelled => o.cancelled_at.as_ref(),
-    }?;
-    calendar_days(since, today)
+pub fn days_in_status(o: &Order, events: &[Event], today: &str, zone: &Zone) -> Option<i64> {
+    let revised = events
+        .iter()
+        .filter(|e| e.kind == events::REVISION_STARTED)
+        .map(|e| e.at.as_str())
+        .max();
+    o.days_in_status(revised, today, zone)
 }
 
-/// The `YYYY-MM-DD` part of a date or an RFC 3339 instant.
-pub(crate) fn day_part(stamp: &str) -> Option<&str> {
-    let d = stamp.trim().get(..10)?;
+/// The calendar day of a date or an RFC 3339 instant, on the user's clock.
+pub(crate) fn day_part(stamp: &str, zone: &Zone) -> Option<String> {
+    zone.day(stamp)
+}
+
+/// The `YYYY-MM-DD` a text (a JOB.md entry, a note stamp) starts with.
+pub(crate) fn date_prefix(text: &str) -> Option<&str> {
+    let d = text.trim().get(..10)?;
     clock::parse_date(d).ok().map(|_| d)
-}
-
-/// Whole calendar days from `stamp` (date or instant) to `today`.
-pub(crate) fn calendar_days(stamp: &str, today: &str) -> Option<i64> {
-    let from = clock::parse_date(day_part(stamp)?).ok()?;
-    let to = clock::parse_date(today).ok()?;
-    Some((to - from).whole_days())
 }
 
 /// Split `orders.notes` into entries. A note starts with `[stamp] text`
@@ -409,11 +411,11 @@ pub fn parse_notes(notes: &str) -> Vec<Note> {
         let bracketed = line
             .strip_prefix('[')
             .and_then(|rest| rest.split_once("] "))
-            .filter(|(at, _)| day_part(at).is_some());
+            .filter(|(at, _)| date_prefix(at).is_some());
         let bare = || {
             let (at, text) = line.split_once(' ')?;
             let rest = at.get(10..)?;
-            (day_part(at).is_some() && (rest.is_empty() || rest.starts_with('T')))
+            (date_prefix(at).is_some() && (rest.is_empty() || rest.starts_with('T')))
                 .then_some((at, text))
         };
         let stamped = bracketed.or_else(bare);
@@ -506,8 +508,10 @@ pub fn recent(s: &Snapshot) -> Vec<RecentItem> {
                 events::PREVIEW_SENT => "preview sent".to_string(),
                 // Only the latest start set the warranty end on record.
                 events::WARRANTY_START => match (Some(i) == last_warranty, &o.warranty_until) {
-                    (true, Some(until)) => format!("warranty until {}", short_day(until)),
-                    _ => format!("warranty from {}", short_day(detail.unwrap_or(""))),
+                    (true, Some(until)) => {
+                        format!("warranty until {}", short_day(until, &s.zone))
+                    }
+                    _ => format!("warranty from {}", short_day(detail.unwrap_or(""), &s.zone)),
                 },
                 // `received_at` holds the same payout date.
                 events::PAYOUT_RECEIVED if o.received_at.as_deref() == detail => continue,
@@ -533,8 +537,12 @@ fn preview_send_listed(packages: &[Package], package_id: Option<&str>) -> bool {
     })
 }
 
-pub fn short_day(stamp: &str) -> &str {
-    day_part(stamp).and_then(|d| d.get(5..)).unwrap_or(stamp)
+/// `MM-DD` of a date or instant on the user's clock.
+pub fn short_day(stamp: &str, zone: &Zone) -> String {
+    match zone.day(stamp) {
+        Some(d) => d.get(5..).unwrap_or(&d).to_string(),
+        None => stamp.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -578,7 +586,7 @@ pub(crate) mod tests {
         OrderRow {
             next_action: o.next_action(today),
             group: Group::of(o.status),
-            days_in_status: days_in_status(&o, today),
+            days_in_status: days_in_status(&o, &[], today, &Zone::utc()),
             packages: vec![],
             artifacts: vec![],
             requirement_changes: vec![],
@@ -634,7 +642,8 @@ pub(crate) mod tests {
         v.push(order(10, OrderStatus::Delivered, 1));
         Snapshot {
             today: today.into(),
-            money: Money::compute(&v, today),
+            zone: Zone::utc(),
+            money: Money::compute(&v, today, &Zone::utc()),
             orders: v.into_iter().rev().map(|o| row(o, today)).collect(),
             drafts: vec![],
             last_notes_line: BTreeMap::new(),
@@ -711,8 +720,8 @@ pub(crate) mod tests {
             (d.group(), d.slug(), d.title()),
             (Group::Drafts, "dr-same-day", "Draft 21")
         );
-        assert_eq!(list[8].days(&s.today), Some(28));
-        assert_eq!(list[0].days(&s.today), Some(59));
+        assert_eq!(list[8].days(&s.today, &s.zone), Some(28));
+        assert_eq!(list[0].days(&s.today, &s.zone), Some(59));
         assert_eq!(Group::Drafts.label(), "Quote drafts");
         assert_eq!(Group::Unpaid.label(), "Owed");
         assert_eq!(Group::Warranty.label(), "In warranty");
@@ -860,9 +869,11 @@ pub(crate) mod tests {
             items.iter().any(|i| i.slug == "tk" && i.what == "paid"),
             "{items:?}"
         );
-        assert_eq!(short_day("2026-12-31"), "12-31");
-        assert_eq!(short_day("2026-12-31T23:00:00Z"), "12-31");
-        assert_eq!(short_day("bogus"), "bogus");
+        let utc = Zone::utc();
+        assert_eq!(short_day("2026-12-31", &utc), "12-31");
+        assert_eq!(short_day("2026-12-31T23:00:00Z", &utc), "12-31");
+        assert_eq!(short_day("2026-12-31T23:00:00Z", &Zone::fixed_hours(2)), "01-01");
+        assert_eq!(short_day("bogus", &utc), "bogus");
     }
 
     #[test]
@@ -877,12 +888,13 @@ pub(crate) mod tests {
 
     #[test]
     fn days_accept_dates_and_instants() {
-        assert_eq!(calendar_days("2026-09-28", "2026-09-29"), Some(1));
-        assert_eq!(calendar_days("2026-09-28T23:59:59Z", "2026-09-29"), Some(1));
-        assert_eq!(calendar_days("2025-12-31", "2026-01-01"), Some(1));
-        assert_eq!(calendar_days("bogus", "2026-09-29"), None);
-        assert_eq!(day_part("2026-09-02"), Some("2026-09-02"));
-        assert_eq!(day_part("2026-9-2"), None);
+        let utc = Zone::utc();
+        assert_eq!(utc.days_since("2026-09-28", "2026-09-29"), Some(1));
+        assert_eq!(utc.days_since("2026-09-28T23:59:59Z", "2026-09-29"), Some(1));
+        assert_eq!(utc.days_since("2025-12-31", "2026-01-01"), Some(1));
+        assert_eq!(utc.days_since("bogus", "2026-09-29"), None);
+        assert_eq!(day_part("2026-09-02", &utc).as_deref(), Some("2026-09-02"));
+        assert_eq!(day_part("2026-9-2", &utc), None);
     }
 
     #[test]
@@ -993,7 +1005,7 @@ pub(crate) mod tests {
         )
         .unwrap();
 
-        let s = Snapshot::load_at(&ctx, "2026-09-29").unwrap();
+        let s = Snapshot::load_at(&ctx, &Zone::utc(), "2026-09-29").unwrap();
         assert_eq!(s.today, "2026-09-29");
         let r = s.order(order.id).unwrap();
         assert_eq!(r.group, Group::Unpaid);

@@ -8,6 +8,8 @@ pub const PREVIEW_SENT: &str = "preview_sent";
 pub const WARRANTY_START: &str = "warranty_start";
 /// The platform paid JC out; detail is the payout date.
 pub const PAYOUT_RECEIVED: &str = "payout_received";
+// `start` on a delivered order: the in-progress clock counts from here.
+pub const REVISION_STARTED: &str = "revision_started";
 
 pub fn insert(
     conn: &Connection,
@@ -34,6 +36,14 @@ pub fn count(conn: &Connection, order_id: i64, kind: &str) -> Result<i64> {
 pub fn first_at(conn: &Connection, order_id: i64, kind: &str) -> Result<Option<String>> {
     Ok(conn.query_row(
         "SELECT min(at) FROM events WHERE order_id = ?1 AND kind = ?2",
+        params![order_id, kind],
+        |r| r.get(0),
+    )?)
+}
+
+pub fn last_at(conn: &Connection, order_id: i64, kind: &str) -> Result<Option<String>> {
+    Ok(conn.query_row(
+        "SELECT max(at) FROM events WHERE order_id = ?1 AND kind = ?2",
         params![order_id, kind],
         |r| r.get(0),
     )?)

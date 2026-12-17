@@ -2,7 +2,8 @@
 //! total carries its take-home, summed per order as round(price x cut_ratio)
 //! because the cut differs between orders.
 
-use super::{calendar_days, day_part};
+use super::day_part;
+use gig_core::clock::Zone;
 use gig_core::models::{Order, OrderStatus};
 
 /// Months in the bar chart.
@@ -73,7 +74,7 @@ impl Money {
     /// V002 migration made). Paid or archived orders with a `paid_at` and no
     /// `received_at` are awaiting the platform payout. Cancelled orders are
     /// left out even when they carry dates.
-    pub fn compute(orders: &[Order], today: &str) -> Self {
+    pub fn compute(orders: &[Order], today: &str, zone: &Zone) -> Self {
         let this_month = today.get(..7).unwrap_or("");
         let this_year = today.get(..4).unwrap_or("");
         let labels = last_months(today, MONTHS);
@@ -98,7 +99,7 @@ impl Money {
                     days: o
                         .delivered_at
                         .as_deref()
-                        .and_then(|d| calendar_days(d, today)),
+                        .and_then(|d| zone.days_since(d, today)),
                 });
             }
             if o.status == OrderStatus::Cancelled {
@@ -108,7 +109,7 @@ impl Money {
                 m.awaiting.add(o);
                 m.awaiting_orders += 1;
             }
-            let Some(paid) = o.received_at.as_deref().and_then(day_part) else {
+            let Some(paid) = o.received_at.as_deref().and_then(|d| day_part(d, zone)) else {
                 continue;
             };
             if paid.get(..4) == Some(this_year) {
@@ -131,8 +132,7 @@ impl Money {
                 .iter()
                 .find(|o| o.id == *id)
                 .and_then(|o| o.received_at.as_deref())
-                .and_then(day_part)
-                .map(str::to_string)
+                .and_then(|d| day_part(d, zone))
         };
         for slot in &mut by_month {
             slot.order_ids
@@ -214,7 +214,7 @@ mod tests {
         c.received_at = Some("2026-09-20".into());
         // Archived after a cancel: never paid, never waiting.
         let d = order(4, OrderStatus::Archived, 20000);
-        let m = Money::compute(&[a, b, c, d], "2026-09-29");
+        let m = Money::compute(&[a, b, c, d], "2026-09-29", &gig_core::clock::Zone::utc());
         assert_eq!(m.awaiting_orders, 2);
         assert_eq!(m.awaiting.gross, 150000);
         assert_eq!(m.awaiting.take_home, 90000);
@@ -264,7 +264,7 @@ mod tests {
         orders.push(order(8, OrderStatus::Queued, 10000));
         orders.push(order(9, OrderStatus::InProgress, 10000));
 
-        let m = Money::compute(&orders, today);
+        let m = Money::compute(&orders, today, &gig_core::clock::Zone::utc());
         assert_eq!(
             m.outstanding,
             Amount {
@@ -312,13 +312,13 @@ mod tests {
         b.received_at = Some("2026-09-02T10:00:00Z".into());
         let mut c = order(3, OrderStatus::Paid, 1000);
         c.received_at = Some("2026-09-25".into());
-        let m = Money::compute(&[a, b, c], "2026-09-29");
+        let m = Money::compute(&[a, b, c], "2026-09-29", &gig_core::clock::Zone::utc());
         assert_eq!(m.by_month[11].order_ids, vec![3, 1, 2]);
     }
 
     #[test]
     fn empty_is_zero() {
-        let m = Money::compute(&[], "2026-09-29");
+        let m = Money::compute(&[], "2026-09-29", &gig_core::clock::Zone::utc());
         assert_eq!(m.outstanding, Amount::default());
         assert_eq!(m.by_month.len(), 12);
         assert!(m.owed.is_empty());

@@ -11,6 +11,7 @@ mod generic;
 mod orders;
 mod show;
 
+use gig_core::clock::Zone;
 use gig_core::models::OrderStatus;
 use gig_tui::icons::Icons;
 use gig_tui::text;
@@ -28,6 +29,8 @@ pub struct Look {
     pub color: bool,
     // Dates in this year print as `MM-DD` (TUI-DESIGN section 11).
     pub today: String,
+    // Instants print on the user's calendar and clock.
+    pub zone: Zone,
 }
 
 impl Look {
@@ -40,6 +43,7 @@ impl Look {
             width,
             color: false,
             today: "2026-12-16".into(),
+            zone: Zone::utc(),
         }
     }
 }
@@ -127,22 +131,17 @@ pub(crate) fn words(s: &str) -> String {
 }
 
 pub(crate) fn day(stamp: &str, look: &Look) -> String {
-    let Some(d) = stamp
-        .get(..10)
-        .filter(|d| gig_core::clock::parse_date(d).is_ok())
-    else {
+    let Some(d) = look.zone.day(stamp) else {
         return stamp.to_string();
     };
     if d.get(..4) == look.today.get(..4) {
         return d[5..].to_string();
     }
-    d.to_string()
+    d
 }
 
 pub(crate) fn days_since(stamp: &str, look: &Look) -> Option<i64> {
-    let from = gig_core::clock::parse_date(stamp.get(..10)?).ok()?;
-    let to = gig_core::clock::parse_date(&look.today).ok()?;
-    Some((to - from).whole_days())
+    look.zone.days_since(stamp, &look.today)
 }
 
 pub(crate) fn gap(cells: usize) -> Span<'static> {
@@ -433,6 +432,12 @@ pub(crate) mod tests {
         assert_eq!(day("2025-11-23", &look), "2025-11-23");
         assert_eq!(day("soon", &look), "soon");
         assert_eq!(days_since("2026-12-01T23:00:00Z", &look), Some(15));
+        let east = Look {
+            zone: Zone::fixed_hours(9),
+            ..Look::plain(80)
+        };
+        assert_eq!(day("2026-11-23T20:00:00Z", &east), "11-24");
+        assert_eq!(days_since("2026-12-01T23:00:00Z", &east), Some(14));
     }
 
     #[test]

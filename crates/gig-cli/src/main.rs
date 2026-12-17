@@ -84,12 +84,14 @@ fn look(t: &cli::TuiArgs) -> human::Look {
         .map(|(w, _)| usize::from(w))
         .unwrap_or(100);
     let color = std::env::var("NO_COLOR").map_or(true, |v| v.is_empty());
+    let zone = gig_core::clock::Zone::local();
     human::Look {
         theme,
         icons,
         width,
         color,
-        today: gig_core::clock::today(),
+        today: zone.today(),
+        zone,
     }
 }
 

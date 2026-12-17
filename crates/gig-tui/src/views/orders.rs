@@ -5,7 +5,7 @@
 
 use super::{banded, gap, tiles, DOT};
 use crate::commands::{self, Subject};
-use crate::data::{self, day_part, short_day, Entry, Group, OrderRow};
+use crate::data::{self, date_prefix, short_day, Entry, Group, OrderRow};
 use crate::mouse::{span_x, Target};
 use crate::text;
 use crate::theme::{Theme, OVERDUE_DAYS};
@@ -461,7 +461,7 @@ pub(crate) fn days_style(t: &Theme, e: &Entry) -> Style {
 // The year is the current one or the next; the column has no room for it.
 pub fn next_text(next: &str) -> String {
     match next.strip_prefix("warranty until ") {
-        Some(d) => format!("warranty until {}", short_day(d)),
+        Some(d) => format!("warranty until {}", d.get(5..).unwrap_or(d)),
         None => next.to_string(),
     }
 }
@@ -491,7 +491,7 @@ pub fn row(cx: &RenderCx, cols: &Columns, e: Entry, selected: bool) -> Line<'sta
     spans.extend(chip(cx, cols, &e));
     spans.push(gap(GAP));
     if cols.days > 0 {
-        spans.push(match e.days(today) {
+        spans.push(match e.days(today, &cx.state.data.zone) {
             Some(d) => right(&format!("{d}d"), cols.days, days_style(t, &e)),
             None => right(DOT, cols.days, t.dim()),
         });
@@ -622,7 +622,7 @@ fn plain(prefix: Vec<Span<'static>>, value: Vec<Span<'static>>, width: usize) ->
 
 fn days_suffix(cx: &RenderCx, cols: &Columns, e: &Entry) -> Vec<Span<'static>> {
     let t = cx.theme;
-    let days = e.days(&cx.state.data.today);
+    let days = e.days(&cx.state.data.today, &cx.state.data.zone);
     match days {
         Some(d) if cols.days == 0 => vec![
             Span::styled(format!(" {DOT} "), t.dim()),
@@ -726,7 +726,8 @@ fn package_line(cx: &RenderCx, cols: &Columns, p: &Package, width: usize) -> Tre
     value.push(Span::styled(format!(" {DOT} "), t.dim()));
     value.push(Span::styled(p.status.as_str(), status));
     if let Some(c) = p.channel {
-        let day = p.sent_at.as_deref().and_then(day_part).map(short_day);
+        let zone = &cx.state.data.zone;
+        let day = p.sent_at.as_deref().map(|s| short_day(s, zone));
         let sent = match day {
             Some(d) => format!("{c} {d}"),
             None => c.to_string(),
@@ -802,7 +803,7 @@ fn dated(t: &Theme, entry: &str) -> Vec<Span<'static>> {
 
 /// `2026-09-20: text` split into `MM-DD` and the text.
 pub(crate) fn split_dated(entry: &str) -> (Option<&str>, &str) {
-    let day = day_part(entry);
+    let day = date_prefix(entry);
     match day {
         Some(d) => {
             let rest = entry[10..].trim_start_matches([':', ' ']).trim_start();
@@ -841,7 +842,7 @@ fn recent(frame: &mut Frame, area: Rect, cx: &RenderCx, entries: &[Entry]) {
         let spans = vec![
             Span::styled("\u{25cf}", t.dim()),
             Span::raw(" "),
-            Span::styled(short_day(&item.at).to_string(), t.muted()),
+            Span::styled(short_day(&item.at, &cx.state.data.zone), t.muted()),
             gap(2),
             Span::styled(text::fit(&item.slug, RECENT_SLUG), t.text()),
             gap(2),

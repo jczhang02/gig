@@ -364,18 +364,19 @@ impl UiState {
         let Some(r) = self.subject().order() else {
             return Outcome::None;
         };
+        let zone = &self.data.zone;
         let d = match item {
             detail::Item::Link(url) => return Outcome::Act(Effect::Copy(url.clone())),
             detail::Item::Package(id) => r
                 .packages
                 .iter()
                 .find(|p| &p.package_id == id)
-                .map(|p| actions::detail_package_dialog(r, p, self.upload.as_ref())),
+                .map(|p| actions::detail_package_dialog(r, p, self.upload.as_ref(), zone)),
             detail::Item::Artifact(id) => r
                 .artifacts
                 .iter()
                 .find(|a| a.id == *id)
-                .map(|a| actions::detail_artifact_dialog(r, a)),
+                .map(|a| actions::detail_artifact_dialog(r, a, zone)),
         };
         if let Some(d) = d {
             self.open_dialog(d);
@@ -1492,7 +1493,8 @@ impl App {
     /// Reload the snapshot. Errors land in the activity line; nothing is
     /// retried.
     pub fn refresh(&mut self) {
-        match Snapshot::load_cached(&self.ctx, &gig_core::clock::today(), &mut self.jobs) {
+        let zone = gig_core::clock::Zone::local();
+        match Snapshot::load_cached(&self.ctx, &zone, &zone.today(), &mut self.jobs) {
             Ok(data) => {
                 self.ui.replace_data(data);
                 self.ui.error = None;
@@ -2376,7 +2378,7 @@ mod tests {
         let mut s = with_orders();
         // o3 paid in September (the current month), o4 in August.
         let orders: Vec<_> = s.data.orders.iter().map(|r| r.order.clone()).collect();
-        s.data.money = crate::data::money::Money::compute(&orders, "2026-09-29");
+        s.data.money = crate::data::money::Money::compute(&orders, "2026-09-29", &gig_core::clock::Zone::utc());
         press(&mut s, KeyCode::Char('2'));
         assert_eq!(s.money_month, None);
         press(&mut s, KeyCode::Right);
@@ -2411,7 +2413,7 @@ mod tests {
     fn left_and_right_in_a_detail_opened_from_money_keep_its_order() {
         let mut s = with_orders();
         let orders: Vec<_> = s.data.orders.iter().map(|r| r.order.clone()).collect();
-        s.data.money = crate::data::money::Money::compute(&orders, "2026-09-29");
+        s.data.money = crate::data::money::Money::compute(&orders, "2026-09-29", &gig_core::clock::Zone::utc());
         press(&mut s, KeyCode::Char('2'));
         press(&mut s, KeyCode::Right);
         press(&mut s, KeyCode::Left);

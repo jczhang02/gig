@@ -53,9 +53,14 @@ impl Env {
     }
 
     fn run_in(&self, cwd: &Path, args: &[&str]) -> (bool, Value) {
+        self.run_with(cwd, &[], args)
+    }
+
+    fn run_with(&self, cwd: &Path, vars: &[(&str, &str)], args: &[&str]) -> (bool, Value) {
         let out = Command::new(env!("CARGO_BIN_EXE_gig"))
             .args(args)
             .env("GIG_HOME", self.root.path())
+            .envs(vars.iter().copied())
             .current_dir(cwd)
             .output()
             .unwrap();
@@ -331,6 +336,45 @@ fn paid_refuses_in_progress_and_takes_received_and_warranty_start() {
     assert_eq!(r["warranty_until"], "2026-01-25");
     assert_eq!(r["received_at"], "2026-01-01");
     assert_eq!(env.err(&["paid", "same"]), "invalid_state");
+}
+
+// UTC+14 and UTC-11: at any instant at least one of them is on another
+// calendar day than UTC, so this catches a UTC date whenever it runs.
+#[test]
+fn calendar_dates_are_the_local_day() {
+    for zone in ["Pacific/Kiritimati", "Pacific/Pago_Pago"] {
+        let env = Env::new();
+        let today = gig_core::clock::Zone::named(zone).unwrap().today();
+        let vars = [("TZ", zone)];
+        let ok = |args: &[&str]| {
+            let (ok, v) = env.run_with(env.root.path(), &vars, args);
+            assert!(ok, "{args:?}: {v}");
+            v["data"].clone()
+        };
+        let listed = ok(&["ls"]);
+        assert_eq!(listed["today"], today.as_str(), "{zone}");
+        ok(&["new", "tz", "--title", "Zone", "--price", "800"]);
+        let quote = fs::read_to_string(env.dev().join("tz/.gig/QUOTE.md")).unwrap();
+        assert!(quote.contains(&format!("on {today}")), "{zone}: {quote}");
+        ok(&["start", "tz"]);
+        let dev = env.dev().join("tzd");
+        fs::create_dir_all(dev.join(".gig")).unwrap();
+        ok(&["new", "tzd", "--title", "Zone", "--price", "800", "--adopt", "--status", "delivered"]);
+        let paid = ok(&["paid", "tzd"]);
+        assert_eq!(paid["paid_at"], today.as_str(), "{zone}");
+        let until = gig_core::clock::date_plus_days(&today, 15).unwrap();
+        assert_eq!(paid["warranty_until"], until.as_str(), "{zone}");
+        let rows = ok(&["ls"]);
+        let row = rows["orders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["slug"] == "tzd")
+            .unwrap()
+            .clone();
+        assert_eq!(row["days_in_status"], 0, "{zone}: {row}");
+        assert_eq!(row["next_action"], format!("warranty until {until}").as_str());
+    }
 }
 
 #[test]

@@ -182,10 +182,10 @@ fn sentence(key: &str) -> String {
     }
 }
 
-fn scalar_text(key: &str, v: &Value) -> String {
+fn scalar_text(key: &str, v: &Value, look: &Look) -> String {
     match v {
         Value::String(s) if key == "status" || key.ends_with("_status") => words(s),
-        Value::String(s) if key.ends_with("_at") || key == "today" => timestamp(s),
+        Value::String(s) if key.ends_with("_at") || key == "today" => timestamp(s, look),
         Value::String(s) => s.clone(),
         Value::Bool(true) => "yes".into(),
         Value::Bool(false) => "no".into(),
@@ -196,7 +196,7 @@ fn scalar_text(key: &str, v: &Value) -> String {
         Value::Number(n) => n.to_string(),
         Value::Array(a) => a
             .iter()
-            .map(|x| scalar_text(key, x))
+            .map(|x| scalar_text(key, x, look))
             .collect::<Vec<_>>()
             .join(", "),
         Value::Null => String::new(),
@@ -204,12 +204,9 @@ fn scalar_text(key: &str, v: &Value) -> String {
     }
 }
 
-/// `2026-11-23T09:22:06Z` -> `2026-11-23 09:22`; anything else as is.
-fn timestamp(s: &str) -> String {
-    match (s.get(..10), s.get(11..16)) {
-        (Some(d), Some(t)) if s.as_bytes().get(10) == Some(&b'T') => format!("{d} {t}"),
-        _ => s.to_string(),
-    }
+/// An instant as `YYYY-MM-DD HH:MM` on the user's clock; anything else as is.
+fn timestamp(s: &str, look: &Look) -> String {
+    look.zone.minute(s).unwrap_or_else(|| s.to_string())
 }
 
 fn scalar_spans(key: &str, v: &Value, look: &Look) -> Vec<Span<'static>> {
@@ -219,7 +216,7 @@ fn scalar_spans(key: &str, v: &Value, look: &Look) -> Vec<Span<'static>> {
             return vec![status_chip(status, None, false, look)];
         }
     }
-    let s = scalar_text(key, v);
+    let s = scalar_text(key, v, look);
     match v {
         Value::String(raw) if is_url(raw) => link(raw, look),
         Value::String(_) if key.ends_with("_at") => vec![Span::styled(s, t.muted())],

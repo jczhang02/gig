@@ -441,7 +441,7 @@ fn fixture(root: &Path) -> Ctx {
 // The order with packages, JOB.md entries and client questions is
 // selected, so its expansion shows every kind of line.
 fn base_state(ctx: &Ctx, now: Instant) -> UiState {
-    let data = Snapshot::load_at(ctx, TODAY).unwrap();
+    let data = Snapshot::load_at(ctx, &gig_core::clock::Zone::utc(), TODAY).unwrap();
     let soil = repo_orders::resolve(&ctx.conn, "lake-sediment-paper-opt").unwrap();
     UiState {
         data,
@@ -463,7 +463,7 @@ fn drive(ctx: &Ctx, mut ui: UiState, keys: &[KeyCode]) -> UiState {
         match ui.handle_key(KeyEvent::new(code, mods)) {
             Outcome::Act(Effect::Call(action)) => {
                 actions::perform(ctx, &mut ui, &action);
-                ui.replace_data(Snapshot::load_at(ctx, TODAY).unwrap());
+                ui.replace_data(Snapshot::load_at(ctx, &gig_core::clock::Zone::utc(), TODAY).unwrap());
             }
             Outcome::None | Outcome::Act(Effect::None) => {}
             other => panic!("{code:?} asked for {other:?}"),

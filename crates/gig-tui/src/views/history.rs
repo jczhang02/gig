@@ -144,7 +144,7 @@ pub fn row(cx: &RenderCx, c: &Columns, r: &OrderRow, selected: bool) -> Line<'st
         });
         spans.push(gap(GAP));
         spans.push(match &o.warranty_until {
-            Some(w) => right(short_day(w), WARRANTY, t.muted()),
+            Some(w) => right(&short_day(w, &cx.state.data.zone), WARRANTY, t.muted()),
             None => right(DOT, WARRANTY, t.dim()),
         });
     }

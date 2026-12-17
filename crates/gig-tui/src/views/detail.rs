@@ -13,7 +13,7 @@ use super::DOT;
 use crate::actions::{self, Created};
 use crate::commands::{self, Subject};
 use crate::data::money::take_home;
-use crate::data::{day_part, Entry, Group, OrderRow};
+use crate::data::{date_prefix, day_part, Entry, Group, OrderRow};
 use crate::mouse::{span_x, Target};
 use crate::text;
 use crate::ui::RenderCx;
@@ -559,17 +559,18 @@ fn order_meta(cx: &RenderCx, r: &OrderRow) -> Vec<Vec<Span<'static>>> {
 
 // The year goes when it is this year's.
 fn short(cx: &RenderCx, day: &str) -> String {
-    let d = day_part(day).unwrap_or(day);
+    let d = day_part(day, &cx.state.data.zone).unwrap_or_else(|| day.to_string());
     if d.get(..4) == cx.state.data.today.get(..4) {
-        d.get(5..10).unwrap_or(d).to_string()
+        d.get(5..10).unwrap_or(&d).to_string()
     } else {
-        d.to_string()
+        d
     }
 }
 
 fn order_rows(cx: &RenderCx, r: &OrderRow, width: usize) -> Vec<Row> {
     let t = cx.theme;
     let o = &r.order;
+    let zone = &cx.state.data.zone;
     let e = Entry::Order(r);
     let mut b = Builder::new(cx, width);
     b.title(&o.title);
@@ -616,7 +617,7 @@ fn order_rows(cx: &RenderCx, r: &OrderRow, width: usize) -> Vec<Row> {
         for (i, s) in r.job.status.iter().enumerate() {
             let (day, rest) = split_dated(s);
             let body = vec![Span::styled(rest.to_string(), t.text())];
-            b.dated(i == 0, day.and(day_part(s)), body);
+            b.dated(i == 0, day.and(date_prefix(s)), body);
         }
     }
 
@@ -627,7 +628,7 @@ fn order_rows(cx: &RenderCx, r: &OrderRow, width: usize) -> Vec<Row> {
         for (i, q) in r.job.open_questions.iter().enumerate() {
             let (day, rest) = split_dated(q);
             let body = vec![Span::styled(rest.to_string(), t.text())];
-            b.dated(i == 0, day.and(day_part(q)), body);
+            b.dated(i == 0, day.and(date_prefix(q)), body);
         }
     }
 
@@ -645,7 +646,7 @@ fn order_rows(cx: &RenderCx, r: &OrderRow, width: usize) -> Vec<Row> {
                 ));
             }
             body.push(Span::styled(c.description.clone(), t.text()));
-            b.dated(i == 0, day_part(&c.created_at), body);
+            b.dated(i == 0, day_part(&c.created_at, zone).as_deref(), body);
         }
     }
 
@@ -656,7 +657,7 @@ fn order_rows(cx: &RenderCx, r: &OrderRow, width: usize) -> Vec<Row> {
         let skip = r.notes.len().saturating_sub(NOTES);
         for (i, n) in r.notes.iter().skip(skip).enumerate() {
             let body = vec![Span::styled(n.text.clone(), t.text())];
-            b.dated(i == 0, day_part(&n.at), body);
+            b.dated(i == 0, day_part(&n.at, zone).as_deref(), body);
         }
     }
 
@@ -762,7 +763,12 @@ fn package_rows(b: &mut Builder, p: &Package, first: bool) {
         Span::styled(p.status.as_str(), status),
     ];
     if let Some(c) = p.channel {
-        let day = p.sent_at.as_deref().and_then(day_part).map(|d| b.date(d));
+        let zone = &b.cx.state.data.zone;
+        let day = p
+            .sent_at
+            .as_deref()
+            .and_then(|s| day_part(s, zone))
+            .map(|d| b.date(&d));
         let sent = match day {
             Some(d) => format!("{c} {d}"),
             None => c.to_string(),
@@ -804,8 +810,8 @@ fn artifact_section(b: &mut Builder, r: &OrderRow) {
     for (i, a) in list.into_iter().enumerate() {
         let t = b.cx.theme;
         let mut meta = Vec::new();
-        if let Some(d) = day_part(&a.uploaded_at) {
-            meta.push(Span::styled(b.date(d), t.muted()));
+        if let Some(d) = day_part(&a.uploaded_at, &b.cx.state.data.zone) {
+            meta.push(Span::styled(b.date(&d), t.muted()));
         }
         if let Some(u) = &a.uploader {
             if !meta.is_empty() {
@@ -906,7 +912,7 @@ fn draft_rows(cx: &RenderCx, d: &Draft, width: usize) -> Vec<Row> {
     if let Some(ty) = d.project_type {
         meta.push(m(ty.as_str().to_string()));
     }
-    if let Some(days) = e.days(&cx.state.data.today) {
+    if let Some(days) = e.days(&cx.state.data.today, &cx.state.data.zone) {
         meta.push(m(format!("{days}d old")));
     }
     meta.push(m(match &d.material_path {
