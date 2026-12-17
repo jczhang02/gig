@@ -623,8 +623,10 @@ mod tests {
         let mut o = order(1, OrderStatus::Archived, 250_000);
         o.paid_at = Some("2026-09-01".into());
         o.received_at = None;
-        let mut state = crate::app::UiState::default();
-        state.data = snapshot_of(&[o], "2026-09-29");
+        let state = crate::app::UiState {
+            data: snapshot_of(&[o], "2026-09-29"),
+            ..Default::default()
+        };
         let theme = crate::theme::Theme::DARK;
         let icons = crate::icons::Icons::new(false);
         let cx = RenderCx {

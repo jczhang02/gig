@@ -6,7 +6,7 @@ use gig_core::models::{OrderStatus, ProjectType};
 use gig_tui::data::Group;
 use gig_tui::text;
 use gig_tui::ui::WidthClass;
-use gig_tui::views::orders::{group_hue, next_text};
+use gig_tui::views::orders::{group_hue, next_with_payout};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use serde_json::Value;
@@ -194,7 +194,8 @@ fn order_row(o: &Value, cols: &Columns, look: &Look) -> Line<'static> {
     }
     if cols.next > 0 {
         spans.push(gap(GAP));
-        let next = next.map(next_text).unwrap_or_default();
+        let awaiting = o.get("awaiting_payout").and_then(Value::as_bool) == Some(true);
+        let next = next.map_or(String::new(), |n| next_with_payout(n, awaiting));
         spans.push(Span::styled(text::truncate(&next, cols.next), t.muted()));
     }
     Line::from(spans)
@@ -404,6 +405,15 @@ mod tests {
                 .ends_with("warranty until 12-31"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn ls_says_which_orders_await_their_payout() {
+        let mut o = order("a", "archived", 3, 100);
+        o["next_action"] = json!("none");
+        o["awaiting_payout"] = json!(true);
+        let out = plain(orders(&json!({ "orders": [o] }), &Look::plain(150)));
+        assert!(out.lines().nth(1).unwrap().ends_with("awaiting payout"), "{out}");
     }
 
     #[test]

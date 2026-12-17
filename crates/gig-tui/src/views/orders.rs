@@ -465,6 +465,17 @@ pub fn next_text(next: &str) -> String {
     }
 }
 
+// A confirmed order still waiting for the platform payout says so, as
+// `gig show` does; an archived one has nothing else left to do.
+pub fn next_with_payout(next: &str, awaiting: bool) -> String {
+    let next = next_text(next);
+    match (awaiting, next.as_str()) {
+        (false, _) => next,
+        (true, "none") => "awaiting payout".into(),
+        (true, _) => format!("{next} \u{b7} awaiting payout"),
+    }
+}
+
 pub fn row(cx: &RenderCx, cols: &Columns, e: Entry, selected: bool) -> Line<'static> {
     let t = cx.theme;
     let today = &cx.state.data.today;
@@ -516,7 +527,8 @@ pub fn row(cx: &RenderCx, cols: &Columns, e: Entry, selected: bool) -> Line<'sta
         spans.push(gap(GAP));
         spans.push(match e {
             Entry::Order(r) => {
-                Span::styled(text::fit(&next_text(&r.next_action), cols.next), t.muted())
+                let next = next_with_payout(&r.next_action, r.order.awaiting_payout());
+                Span::styled(text::fit(&next, cols.next), t.muted())
             }
             Entry::Draft(_) => Span::styled(text::fit(DOT, cols.next), t.dim()),
         });
@@ -671,7 +683,8 @@ fn order_tree(
     width: usize,
 ) -> Vec<TreeLine> {
     let t = cx.theme;
-    let mut value = vec![Span::styled(next_text(&r.next_action), t.text())];
+    let next = next_with_payout(&r.next_action, r.order.awaiting_payout());
+    let mut value = vec![Span::styled(next, t.text())];
     value.extend(days_suffix(cx, cols, e));
     let mut out = vec![hinted(
         cx,
@@ -1017,6 +1030,12 @@ mod tests {
             next_text("warranty until 2026-10-05"),
             "warranty until 10-05"
         );
+        assert_eq!(
+            next_with_payout("warranty until 2026-10-05", true),
+            "warranty until 10-05 \u{b7} awaiting payout"
+        );
+        assert_eq!(next_with_payout("none", true), "awaiting payout");
+        assert_eq!(next_with_payout("none", false), "none");
         assert_eq!(
             next_text("await client confirmation"),
             "await client confirmation"

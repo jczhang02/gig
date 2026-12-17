@@ -336,7 +336,6 @@ mod tests {
     fn a_group_heading_totals_each_currency_apart() {
         use crate::data::tests::order;
         use gig_core::models::OrderStatus;
-        let mut s = UiState::default();
         let mut usd = order(3, OrderStatus::Delivered, 5_000);
         usd.currency = "USD".into();
         let rows = [
@@ -344,7 +343,10 @@ mod tests {
             order(2, OrderStatus::Delivered, 100_000),
             usd,
         ];
-        s.data = crate::data::tests::snapshot_of(&rows, "2026-09-29");
+        let s = UiState {
+            data: crate::data::tests::snapshot_of(&rows, "2026-09-29"),
+            ..UiState::default()
+        };
         let text = all(&render(120, 36, &s, false));
         let (_, l) = line_of(&text, "Owed  3").expect("the Owed heading");
         assert!(l.contains("3 \u{b7} 2,000 CNY \u{b7} 50 USD"), "{l}");

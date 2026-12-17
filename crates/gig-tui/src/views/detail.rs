@@ -8,7 +8,7 @@
 //! the body scrolls (`Page`), counting what it hides as `↑ n more` and
 //! `↓ n more`.
 
-use super::orders::{self, clip, hinted, next_text, spans_width, split_dated, TreeLine};
+use super::orders::{self, clip, hinted, spans_width, split_dated, TreeLine};
 use super::DOT;
 use crate::actions::{self, Created};
 use crate::commands::{self, Subject};
@@ -578,12 +578,9 @@ fn order_rows(cx: &RenderCx, r: &OrderRow, width: usize) -> Vec<Row> {
 
     b.heading("Next", None);
     let closed = r.group == Group::Closed;
+    let next = if closed { "none" } else { r.next_action.as_str() };
     let mut value = vec![Span::styled(
-        if closed {
-            "none".to_string()
-        } else {
-            next_text(&r.next_action)
-        },
+        orders::next_with_payout(next, r.order.awaiting_payout()),
         t.text(),
     )];
     if let Some(d) = r.days_in_status.filter(|_| !closed) {
