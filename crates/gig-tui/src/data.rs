@@ -193,7 +193,6 @@ impl JobCache {
 }
 
 impl Snapshot {
-    /// Read everything for the current local day, with no JOB.md cache.
     pub fn load(ctx: &Ctx) -> Result<Self> {
         let zone = Zone::local();
         Self::load_cached(ctx, &zone, &zone.today(), &mut JobCache::default())
@@ -396,22 +395,20 @@ pub fn days_in_status(o: &Order, events: &[Event], today: &str, zone: &Zone) -> 
     o.days_in_status(revised, today, zone)
 }
 
-/// The calendar day of a date or an RFC 3339 instant, on the user's clock.
 pub(crate) fn day_part(stamp: &str, zone: &Zone) -> Option<String> {
     zone.day(stamp)
 }
 
-/// The `YYYY-MM-DD` a text (a JOB.md entry, a note stamp) starts with.
 pub(crate) fn date_prefix(text: &str) -> Option<&str> {
     let d = text.trim().get(..10)?;
     clock::parse_date(d).ok().map(|_| d)
 }
 
-/// Split `orders.notes` into entries. A note starts with `[stamp] text`
-/// (what `gig note` writes) or, in notes from before the first such line
-/// (v1), with a bare `YYYY-MM-DD text` or `YYYY-MM-DDThh:mm:ssZ text`.
-/// Other lines continue the previous note (a note text may contain
-/// newlines, and a line of it may start with a date).
+// Split `orders.notes` into entries. A note starts with `[stamp] text`
+// (what `gig note` writes) or, in notes from before the first such line
+// (v1), with a bare `YYYY-MM-DD text` or `YYYY-MM-DDThh:mm:ssZ text`.
+// Other lines continue the previous note (a note text may contain
+// newlines, and a line of it may start with a date).
 pub fn parse_notes(notes: &str) -> Vec<Note> {
     let mut out: Vec<Note> = Vec::new();
     let mut stamped_seen = false;
@@ -547,7 +544,6 @@ fn preview_send_listed(packages: &[Package], package_id: Option<&str>) -> bool {
     })
 }
 
-/// `MM-DD` of a date or instant on the user's clock.
 pub fn short_day(stamp: &str, zone: &Zone) -> String {
     match zone.day(stamp) {
         Some(d) => d.get(5..).unwrap_or(&d).to_string(),

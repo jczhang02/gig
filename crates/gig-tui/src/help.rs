@@ -158,8 +158,6 @@ const MIN_DESC: usize = 12;
 const KEY_GAP: usize = 2;
 const COL_GAP: usize = 1;
 
-/// The panel as drawn in `width` cells (the dock's text width): its
-/// columns, each column's key width, and the column width.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
     pub cols: Vec<Vec<Cell>>,

@@ -231,10 +231,9 @@ pub fn strip_scheme(link: &str) -> &str {
         .unwrap_or(link)
 }
 
-/// Totals per currency, by currency code: a group may mix them, and a sum
-/// across currencies is no amount at all. The order does not follow the
-/// rows, so a re-sort never swaps them. The dashboard's headings and
-/// `gig ls` both use it.
+// A group may mix currencies, and a sum across them is no amount at all.
+// By currency code, not by row, so a re-sort never swaps them. The
+// dashboard's headings and `gig ls` both use it, so they agree.
 pub fn totals_by_currency<'a>(
     prices: impl IntoIterator<Item = (&'a str, i64)>,
 ) -> Vec<(String, i64)> {

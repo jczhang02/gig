@@ -133,7 +133,6 @@ pub fn one_line(msg: &str) -> String {
     }
 }
 
-/// `~/...` for paths under `home`.
 pub fn display_path(path: &Path, home: Option<&Path>) -> String {
     match home.and_then(|h| path.strip_prefix(h).ok()) {
         Some(rest) if !rest.as_os_str().is_empty() => format!("~/{}", rest.display()),

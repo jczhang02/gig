@@ -546,8 +546,7 @@ impl Theme {
     }
 }
 
-/// The sRGB value of xterm-256 index `i` in the cube (16..231) or the grey
-/// ramp (232..255); the 16 system colours vary by terminal, so `None`.
+// The 16 system colours vary by terminal, so they have no value here.
 pub const fn index_rgb(i: u8) -> Option<(u8, u8, u8)> {
     const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
     match i {
@@ -656,8 +655,8 @@ pub mod contrast {
         }
     }
 
-    /// Relative luminance of an RGB or a 256-colour index (16..255); other
-    /// colours count as black.
+    // A 256-colour index counts by its xterm value, so a quantised theme is
+    // checked by the same rules; other colours count as black.
     pub const fn luminance(c: Color) -> f64 {
         let (r, g, b) = match c {
             Color::Rgb(r, g, b) => (r, g, b),

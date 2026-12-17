@@ -66,7 +66,6 @@ impl Zone {
             .expect("date formatting cannot fail")
     }
 
-    /// The calendar day of a date (as is) or of an RFC 3339 instant here.
     pub fn day(&self, stamp: &str) -> Option<String> {
         let stamp = stamp.trim();
         if let Ok(d) = parse_date(stamp) {
@@ -81,7 +80,6 @@ impl Zone {
         )
     }
 
-    /// `YYYY-MM-DD HH:MM` of an RFC 3339 instant here.
     pub fn minute(&self, instant: &str) -> Option<String> {
         let at = OffsetDateTime::parse(instant.trim(), &Rfc3339).ok()?;
         Some(
@@ -91,7 +89,6 @@ impl Zone {
         )
     }
 
-    /// Whole calendar days from the day of `stamp` to `today`.
     pub fn days_since(&self, stamp: &str, today: &str) -> Option<i64> {
         let from = parse_date(&self.day(stamp)?).ok()?;
         let to = parse_date(today).ok()?;

@@ -64,8 +64,7 @@ pub struct Money {
     /// Confirmed by the client, platform payout not recorded yet.
     pub awaiting: Amount,
     pub awaiting_orders: usize,
-    /// The totals above count the label currency only; these are the
-    /// other currencies' gross amounts, by currency code.
+    // The totals above count the label currency only.
     pub others: Others,
 }
 

@@ -59,8 +59,6 @@ static ENTERED: AtomicBool = AtomicBool::new(false);
 /// Mouse capture is wanted: set by `set_mouse`, kept across `$EDITOR`.
 static MOUSE: AtomicBool = AtomicBool::new(false);
 
-/// Raw mode plus alternate screen. Installs the panic hook and the signal
-/// watcher on first use.
 pub fn enter() -> io::Result<Term> {
     install_panic_hook();
     #[cfg(unix)]

@@ -27,9 +27,9 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// `GIG_HOME` puts everything under one directory (tests, portable
-    /// setups); `General::default` moves the project roots with it.
-    /// Otherwise the XDG base directories apply.
+    // GIG_HOME puts everything under one directory (tests, portable
+    // setups), and General::default moves the project roots with it, so a
+    // sandbox never writes under $HOME.
     pub fn from_env() -> Result<Self> {
         if let Some(root) = std::env::var_os("GIG_HOME").filter(|v| !v.is_empty()) {
             let root = PathBuf::from(root);

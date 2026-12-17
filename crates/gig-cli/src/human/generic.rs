@@ -239,7 +239,6 @@ fn scalar_text(key: &str, v: &Value, look: &Look) -> String {
     }
 }
 
-/// An instant as `YYYY-MM-DD HH:MM` on the user's clock; anything else as is.
 fn timestamp(s: &str, look: &Look) -> String {
     look.zone.minute(s).unwrap_or_else(|| s.to_string())
 }

@@ -67,9 +67,9 @@ pub enum Pane {
     Settings,
     /// The theme picker (moves its cursor, previewing).
     Picker,
-    /// The `/` menu (moves its highlight; the window follows).
+    // The wheel moves its highlight; the window follows.
     Menu,
-    /// The shortcuts panel when the dock is too short for it (scrolls).
+    // Keys close the panel, so the wheel is what scrolls it.
     Shortcuts,
 }
 

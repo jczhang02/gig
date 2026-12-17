@@ -62,9 +62,7 @@ fn private(_p: &Path) -> Result<()> {
 }
 
 pub struct Plan {
-    /// config.toml after the move, edited in place.
     pub config_text: String,
-    /// Dotted secrets.toml keys and their values.
     pub secrets: Vec<(String, String)>,
     pub moved: Vec<String>,
     pub dropped: Vec<String>,

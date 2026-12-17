@@ -241,8 +241,8 @@ pub struct SendResult {
     pub size: u64,
     pub dry_run: bool,
     pub warnings: Vec<String>,
-    /// Why a finished upload was not recorded on the package: it was
-    /// recorded as sent another way while the upload ran.
+    // A send recorded another way while the upload ran is kept; this says
+    // so, with the upload's URL, so the upload is not lost from view.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_recorded: Option<String>,
 }
