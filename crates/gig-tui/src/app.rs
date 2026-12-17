@@ -1580,6 +1580,9 @@ impl App {
             }
             redraw = true;
 
+            if let Some(r) = &mut self.ui.result {
+                r.shown(Instant::now());
+            }
             let result_until = self.ui.result.as_ref().and_then(|r| r.until);
             let status = self
                 .ui

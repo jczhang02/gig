@@ -80,6 +80,8 @@ pub struct ResultLine {
     pub text: String,
     // Drawn after the text as a link (underlined accent).
     pub link: Option<String>,
+    // When it goes; set by `shown` when the event loop first sees it, so
+    // building one reads no clock.
     pub until: Option<Instant>,
 }
 
@@ -89,7 +91,14 @@ impl ResultLine {
             kind,
             text: text.into(),
             link: None,
-            until: Instant::now().checked_add(RESULT_TTL),
+            until: None,
+        }
+    }
+
+    // The 8 s start at `now`, the first time the line is shown.
+    pub fn shown(&mut self, now: Instant) {
+        if self.until.is_none() {
+            self.until = now.checked_add(RESULT_TTL);
         }
     }
 

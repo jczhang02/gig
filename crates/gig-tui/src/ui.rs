@@ -637,8 +637,11 @@ mod tests {
             crossterm::event::KeyCode::Down,
             crossterm::event::KeyModifiers::NONE,
         ));
-        let r = state.result.clone().expect("kept over a key");
-        let at = r.until.unwrap() - crate::dock::RESULT_TTL;
+        let mut r = state.result.clone().expect("kept over a key");
+        let at = Instant::now();
+        assert!(!r.expired(at + crate::dock::RESULT_TTL), "not shown yet");
+        r.shown(at);
+        r.shown(at + Duration::from_secs(5));
         assert!(!r.expired(at + Duration::from_millis(7900)));
         assert!(r.expired(at + crate::dock::RESULT_TTL));
         // A long result is cut, never wrapped.

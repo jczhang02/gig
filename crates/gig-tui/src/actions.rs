@@ -1137,8 +1137,8 @@ pub fn run(ctx: &Ctx, action: &Action) -> std::result::Result<Reply, Refusal> {
                 score: count("score", score).map_err(at("score"))?,
                 note: non_empty(note).map(str::to_string),
             };
+            // The score is a 1..5 select, so its refusal cannot come back.
             orders::scorecard(ctx, Some(slug), &input).map_err(naming(&[
-                ("score must", "score"),
                 ("decisions must", "decisions"),
                 ("repeat_questions must", "repeat qs"),
                 ("cleanups must", "cleanups"),
@@ -1259,7 +1259,8 @@ pub fn run(ctx: &Ctx, action: &Action) -> std::result::Result<Reply, Refusal> {
             .map_err(naming(&[
                 ("invalid slug", "slug"),
                 ("already exists", "slug"),
-                ("draft ", "slug"),
+                ("not found: draft ", "slug"),
+                ("invalid state: draft ", "slug"),
                 ("price must", "price"),
                 ("title is empty", "title"),
             ]))?;

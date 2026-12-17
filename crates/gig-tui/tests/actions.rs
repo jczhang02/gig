@@ -1617,6 +1617,33 @@ fn the_scorecard_form_refuses_counts_under_them() {
     assert_eq!(h.ui.data.order(id).unwrap().scorecard, None);
 }
 
+// Every message gig-core words after a scorecard field lands under it.
+#[test]
+fn the_scorecard_form_puts_each_count_refusal_under_its_field() {
+    for (label, typed, says) in [
+        ("repeat qs", "-1", "repeat_questions must not be negative"),
+        (
+            "report reworks",
+            "-2",
+            "report_reworks must not be negative",
+        ),
+    ] {
+        let mut h = Harness::new();
+        let id = h.register("tk-counts", Some(1000));
+        h.deliver(id);
+        h.paid("tk-counts");
+        h.key(KeyCode::Char('k'));
+        while h.form().fields[h.form().focus].label != label {
+            h.key(KeyCode::Tab);
+        }
+        h.backspaces(3);
+        h.chars(typed);
+        h.ctrl('s');
+        refused_under(&mut h, label, says);
+        assert_eq!(h.ui.data.order(id).unwrap().scorecard, None, "{label}");
+    }
+}
+
 #[test]
 fn the_new_order_form_refuses_under_the_field_gig_core_names() {
     let mut h = Harness::new();
