@@ -21,6 +21,7 @@ use gig_tui::text::width;
 use gig_tui::theme::Theme;
 use gig_tui::ui::{self, RenderCx};
 use gig_tui::upload::{self, Running, UploadJob, UploadKind, Uploaded};
+use gig_tui::views::detail::Item;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
@@ -627,9 +628,59 @@ fn forms(ctx: &Ctx, base: &UiState) -> Vec<(&'static str, &'static str, UiState)
     out
 }
 
-// An upload on the worker thread: the spinner row with its time and
-// bytes, the quit dialog it brings up, and the result line of a Pan Share.
-fn uploads(ctx: &Ctx, base: &UiState, now: Instant) -> Vec<(&'static str, &'static str, UiState)> {
+// Detail's dialogs, opened by Enter on a focused item: a sent package with
+// its link, a checked one offering Upload, the same while an upload runs
+// (no Upload, a warning fact), and a Delivery Artifact.
+fn detail_dialogs(
+    ctx: &Ctx,
+    base: &UiState,
+    running: &Running,
+) -> Vec<(&'static str, &'static str, UiState)> {
+    let open = |ui: UiState, item: fn(&Item) -> bool| {
+        let mut ui = drive(ctx, ui, &[KeyCode::Enter]);
+        assert!(ui.detail_open);
+        ui.detail.focus = ui
+            .detail_items()
+            .iter()
+            .position(item)
+            .expect("the item in Detail");
+        ui.detail.follow = true;
+        drive(ctx, ui, &[KeyCode::Enter])
+    };
+    let package = |i: &Item| matches!(i, Item::Package(_));
+    let artifact = |i: &Item| matches!(i, Item::Artifact(_));
+    let bllc = select(base, "pump-full-hydraulics");
+    let mut busy = bllc.clone();
+    busy.upload = Some(running.clone());
+    let out = vec![
+        ("detail", "dialog-package", open(base.clone(), package)),
+        ("detail", "dialog-upload", open(bllc, package)),
+        ("detail", "dialog-upload-busy", open(busy, package)),
+        ("detail", "dialog-artifact", open(base.clone(), artifact)),
+    ];
+    let options = |ui: &UiState| -> Vec<String> {
+        let d = ui.dialog.as_ref().expect("a dialog");
+        d.choices.iter().map(|c| c.label.clone()).collect()
+    };
+    assert_eq!(options(&out[0].2), ["Copy link", "No"]);
+    assert_eq!(options(&out[1].2), ["Upload", "Mark sent by hand", "No"]);
+    assert_eq!(options(&out[2].2), ["Mark sent by hand", "No"]);
+    let warned = out[2].2.dialog.as_ref().unwrap().facts.iter().any(|f| {
+        f.label == Some("warning")
+            && f.parts.iter().any(|(t, _)| {
+                t == "one upload at a time: pump-full-hydraulics-v1.0.0 has not finished"
+            })
+    });
+    assert!(warned, "{:?}", out[2].2.dialog);
+    assert_eq!(
+        out[3].2.dialog.as_ref().map(|d| d.title.as_str()),
+        Some("Delivery artifact")
+    );
+    out
+}
+
+// The upload running in `uploads`: 34 of 80 MB after 12 seconds.
+fn running_upload(now: Instant) -> Running {
     const MB: u64 = 1024 * 1024;
     let job = UploadJob::new(
         UploadKind::Package {
@@ -638,11 +689,22 @@ fn uploads(ctx: &Ctx, base: &UiState, now: Instant) -> Vec<(&'static str, &'stat
         },
         "s3:r2",
     );
-    let mut running = Running::new(job.clone(), now - Duration::from_secs(12));
+    let mut running = Running::new(job, now - Duration::from_secs(12));
     running.sent = 34 * MB + MB / 5;
     running.total = 80 * MB;
+    running
+}
+
+// An upload on the worker thread: the spinner row with its time and
+// bytes, the quit dialog it brings up, and the result line of a Pan Share.
+fn uploads(
+    ctx: &Ctx,
+    base: &UiState,
+    running: &Running,
+) -> Vec<(&'static str, &'static str, UiState)> {
+    let job = running.job.clone();
     let mut uploading = select(base, "pump-full-hydraulics");
-    uploading.upload = Some(running);
+    uploading.upload = Some(running.clone());
     let quit = drive(ctx, uploading.clone(), &text("q"));
     assert!(
         quit.dialog.as_ref().is_some_and(|d| d.quits()),
@@ -974,6 +1036,7 @@ fn shots_of_every_view_and_dock_state() {
     let ctx = fixture(dir.path());
     let now = Instant::now();
     let base = base_state(&ctx, now);
+    let running = running_upload(now);
     assert!(
         base.data.orders.len() == ORDERS.len() && base.data.open_drafts().count() == 1,
         "fixture loaded"
@@ -985,7 +1048,8 @@ fn shots_of_every_view_and_dock_state() {
         .into_iter()
         .chain(dialogs(&ctx, &base))
         .chain(forms(&ctx, &base))
-        .chain(uploads(&ctx, &base, now))
+        .chain(uploads(&ctx, &base, &running))
+        .chain(detail_dialogs(&ctx, &base, &running))
         .collect();
     let count = all.len();
     for (view, state_name, state) in all {

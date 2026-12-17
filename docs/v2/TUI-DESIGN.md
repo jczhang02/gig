@@ -220,7 +220,7 @@ Cases decided in issue 07:
 
 Cases decided in issue 07:
 
-- Money's tiles collapse into the header as in Orders (section 6.2). The chart keeps the 2026-09-29 geometry; its plot shrinks while the outstanding table needs its heading, header and two rows, and below one plot row the chart and its heading are left out.
+- Money's tiles collapse into the header as in Orders (section 6.2). The chart keeps the 2026-09-29 geometry; its plot shrinks while the outstanding table needs its heading, header and two rows, and below one plot row the chart and its heading are left out. A picked month's drill-down stays without its chart (its heading names the month): the commands act on its rows first.
 - The picked month: its slot on the `sel` band across every chart row, `❯` (`accent`, bold) in the cell left of its name, the name bold `text`. The 2026-09-29 accent underline goes: underline means link.
 - The drill-down: heading `Received in June 2026` bold, the count `muted`, the month's total `muted` ending at the price column of the rows under it; then section 9 rows (no header row, as in Orders), `sel` band and `❯` on the selected one, `↑ n more` and `↓ n more` when it scrolls; a month without payments says `no payments in June 2026`.
 - The outstanding table: heading as the drill-down's; header `order`, the currency, `since`, `title` (`muted`); rows `❯` 2, slug 22, price 6, days since delivery 5 (bold `unpaid` when overdue), title (`muted`, `text` when selected). The title stays at every width while it gets 10 cells: without the type glyph a row is 41 cells, and dropping the title at Narrow (the 2026-09-29 rule, made for a narrower class) left half the row empty.

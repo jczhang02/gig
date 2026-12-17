@@ -235,6 +235,12 @@ impl UiState {
     }
 
     pub fn open_detail(&mut self) {
+        // A double-click can open Detail while the filter box has the
+        // focus; Detail's keys are order keys, so leave the box and keep
+        // the filter, as Enter does.
+        if self.focus == Focus::Input(InputMode::Filter) {
+            self.focus = Focus::List;
+        }
         self.detail_open = true;
         self.detail.reset();
     }
@@ -809,11 +815,13 @@ impl UiState {
                 }
                 Outcome::None
             }
-            KeyCode::Left if self.view == View::Money => {
+            // Not in Detail: another month would move Detail to another
+            // order (TUI-SPEC 3.2).
+            KeyCode::Left if self.view == View::Money && !self.detail_open => {
                 self.step_month(-1);
                 Outcome::None
             }
-            KeyCode::Right if self.view == View::Money => {
+            KeyCode::Right if self.view == View::Money && !self.detail_open => {
                 self.step_month(1);
                 Outcome::None
             }
@@ -2395,6 +2403,27 @@ mod tests {
         assert_eq!(s.money_month.as_deref(), Some("2025-10"), "the oldest bar");
         press(&mut s, KeyCode::Esc);
         assert_eq!(s.money_month, None);
+    }
+
+    // Another month would take the Detail order out of money_ids and
+    // Detail would go on showing another order.
+    #[test]
+    fn left_and_right_in_a_detail_opened_from_money_keep_its_order() {
+        let mut s = with_orders();
+        let orders: Vec<_> = s.data.orders.iter().map(|r| r.order.clone()).collect();
+        s.data.money = crate::data::money::Money::compute(&orders, "2026-09-29");
+        press(&mut s, KeyCode::Char('2'));
+        press(&mut s, KeyCode::Right);
+        press(&mut s, KeyCode::Left);
+        press(&mut s, KeyCode::Up);
+        assert_eq!(s.selected_money(), Some(4));
+        s.open_detail();
+        for code in [KeyCode::Left, KeyCode::Right, KeyCode::Right, KeyCode::Left] {
+            press(&mut s, code);
+            assert!(s.detail_open);
+            assert_eq!(s.money_month.as_deref(), Some("2026-08"), "{code:?}");
+            assert_eq!(s.subject().order().map(|r| r.order.id), Some(4), "{code:?}");
+        }
     }
 
     #[test]

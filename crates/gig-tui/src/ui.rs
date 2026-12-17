@@ -2098,6 +2098,34 @@ mod tests {
         assert!(first_now > fgs.len() * 10 / 12, "{base}");
     }
 
+    // The commands act on the picked month's row first (app.rs
+    // money_ids), so that row stays on screen where the chart gives way:
+    // always at 60x16, and at 80x24 while the dock holds the menu.
+    #[test]
+    fn a_picked_month_keeps_its_rows_when_the_chart_gives_way() {
+        let mut state = money_state();
+        state.data.money.by_month[9].order_ids = vec![8, 3];
+        state.money_month = Some(state.data.money.by_month[9].label.clone());
+        state.selected = Some(8);
+        assert_eq!(state.selected_money(), Some(8));
+        let mut menu = state.clone();
+        menu.focus = Focus::Input(InputMode::Command);
+        menu.command = "/".into();
+        for (w, h, st) in [(60, 16, &state), (80, 24, &menu)] {
+            let text = all(&render(w, h, st, true));
+            if std::env::var_os("GIG_PRINT").is_some() {
+                println!("{text}");
+            }
+            assert!(
+                !text.contains("Received per month"),
+                "{w}x{h}: the chart gives way\n{text}"
+            );
+            assert!(text.contains("Received in July 2026"), "{w}x{h}\n{text}");
+            let (_, l) = line_of(&text, " o8 ").unwrap_or_else(|| panic!("{w}x{h}: o8\n{text}"));
+            assert!(l.starts_with(" \u{276f} "), "{w}x{h}: {l}");
+        }
+    }
+
     #[test]
     fn money_table_selects_and_says_what_it_leaves_out() {
         let mut state = money_state();

@@ -378,6 +378,33 @@ fn detail_items_focus_on_click_and_open_their_dialog_on_a_double_click() {
     );
 }
 
+// Detail's keys are order keys; left in the filter box they would be typed
+// into the hidden filter and move Detail to another order.
+#[test]
+fn a_double_click_while_filtering_opens_detail_with_its_keys() {
+    let dir = TempDir::new().unwrap();
+    let mut app = app_in(dir.path(), &Tui::default());
+    register(&mut app, "tk-alpha", "First");
+    let beta = register(&mut app, "tk-beta", "Second");
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    for c in "tk".chars() {
+        press(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+    }
+    assert_eq!(app.ui.focus, Focus::Input(InputMode::Filter));
+    let t0 = Instant::now();
+    click(&mut app, "tk-beta", t0);
+    click(&mut app, "tk-beta", t0 + Duration::from_millis(100));
+    assert!(app.ui.detail_open);
+    assert_eq!(app.ui.focus, Focus::List);
+    assert_eq!(app.ui.filter(), "tk", "the filter stays, as Enter keeps it");
+    assert_eq!(app.ui.subject().order().map(|r| r.order.id), Some(beta));
+    press(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
+    assert_eq!(
+        app.ui.form.as_ref().map(|f| f.title.as_str()),
+        Some("Add a note \u{b7} tk-beta")
+    );
+}
+
 #[test]
 fn money_bars_pick_a_month_rows_select_and_history_rows_open_detail() {
     let dir = TempDir::new().unwrap();

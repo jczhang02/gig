@@ -47,7 +47,7 @@ Cases decided in issue 07:
 
 Tiles as in Orders; a bar chart of money received per month, last 12 months, current month in the accent; the outstanding list (slug, price, days since delivery). Clicking a bar or pressing `←` `→` selects a month and lists the orders paid out in it under the chart; `Enter` on such a row or on an outstanding row jumps to that order in Orders (History when it is archived).
 
-Cases decided in issue 07: with no month picked, `←` and `→` both pick the current month; they stop at the ends; a click on the picked bar or `Esc` drops it. `↑` `↓` move through the picked month's rows, then the outstanding ones, as one list; the commands act on the selected row of either.
+Cases decided in issue 07: with no month picked, `←` and `→` both pick the current month; they stop at the ends; a click on the picked bar or `Esc` drops it. `↑` `↓` move through the picked month's rows, then the outstanding ones, as one list; the commands act on the selected row of either. In a Detail opened from Money `←` `→` do nothing: another month would take Detail's order out of the list.
 
 ### 3.4 History
 
@@ -122,7 +122,7 @@ Settings view: schema-driven as before (gig-core's settings schema); editable ke
 
 On by default; `M` toggles capture. Click a row: select; double-click: Detail. Wheel: scroll the pane under the pointer. Click a command in the menu, an option in a dialog, a field in a form: same as choosing it by key. Click a link (a result line's too): copy it, with a result line (never opens a browser). Click the unfocused input box: focus it, to filter where the view has a list and to type a command elsewhere. Key hints on the selected row act as their keys. `?` and the view name on the status line act as their keys, with the input box focused too: the click leaves the box as `Enter` does, keeping a filter and dropping a half-typed command. Click outside the dock while a panel is open: `Esc`. Money: click a bar to select its month. No hover effects, no drag, no context menus.
 
-Targets decided in issue 07: in Detail a click on a package, artifact or link row focuses it and a double-click is `Enter` on it (a click on the link itself copies it); the hints on its `Next` line are buttons. A Money row (the month's or the outstanding table's) is a row like any other: a click selects it, a double-click opens its Detail, which `Esc` leaves for Money; `Enter` still jumps. A theme in the picker: a click highlights it (the screen previews it), a double-click keeps it; the wheel over the picker moves its highlight. "Outside the dock" is above it: the activity and status lines belong to it. There are no popups left, so no popup buttons or scrim.
+Targets decided in issue 07: in Detail a click on a package, artifact or link row focuses it and a double-click is `Enter` on it (a click on the link itself copies it); the hints on its `Next` line are buttons. A Money row (the month's or the outstanding table's) is a row like any other: a click selects it, a double-click opens its Detail, which `Esc` leaves for Money; `Enter` still jumps. A double-click on a row while the input box filters opens Detail and leaves the box, keeping the filter, as `Enter` does: Detail's keys are order keys. A theme in the picker: a click highlights it (the screen previews it), a double-click keeps it; the wheel over the picker moves its highlight. "Outside the dock" is above it: the activity and status lines belong to it. There are no popups left, so no popup buttons or scrim.
 
 ## 10. Tests
 

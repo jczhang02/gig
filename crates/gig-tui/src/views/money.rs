@@ -108,11 +108,12 @@ pub fn render(frame: &mut Frame, area: Rect, cx: &RenderCx) {
     if below.height == 0 {
         return;
     }
+    // Drawn with or without the chart: the commands act on the month's
+    // rows first (app.rs money_ids), and the heading names the month.
     let month = cx
         .state
         .money_month
         .as_deref()
-        .filter(|_| h > 0)
         .and_then(|l| cx.state.data.money.by_month.iter().find(|m| m.label == l));
     let Some(m) = month else {
         outstanding(frame, below, cx);
