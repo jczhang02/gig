@@ -10,7 +10,7 @@ use gig_core::db;
 use gig_core::models::{DraftStatus, OrderStatus, ProjectType};
 use gig_core::repo::orders as repo_orders;
 use gig_core::services::{orders, Ctx};
-use gig_tui::actions::{self, Effect};
+use gig_tui::actions::{self, Action, Effect};
 use gig_tui::app::{Outcome, UiState, View};
 use gig_tui::data::Snapshot;
 use gig_tui::dialog::Dialog;
@@ -1462,6 +1462,18 @@ fn refused_under(h: &mut Harness, label: &str, says: &str) {
     }
 }
 
+// The form's own check catches most values before any call; gig-core
+// still decides, and its refusal names the field. This submits the docked
+// form as `form_key` does once its checks pass, so a value only gig-core
+// refuses reaches it with the form waiting to come back.
+fn submit_past_checks(h: &mut Harness, action: impl Fn(&Form) -> Action) {
+    let form = h.ui.form.take().expect("a docked form");
+    let call = action(&form);
+    h.ui.last_form = Some(form);
+    actions::perform(&h.ctx, &mut h.ui, &call);
+    h.refresh();
+}
+
 #[test]
 fn the_paid_form_refuses_a_date_under_it() {
     let mut h = Harness::new();
@@ -1480,6 +1492,22 @@ fn the_paid_form_refuses_a_date_under_it() {
     h.ctrl('s');
     refused_under(&mut h, "date", "invalid date");
     assert_eq!(h.order("tk-date").status, OrderStatus::Delivered);
+    assert_eq!(h.order("tk-date").paid_at, None);
+    // gig-core's own refusals of the date and the amount land there too.
+    let paid = |f: &Form| Action::Paid {
+        slug: "tk-date".into(),
+        date: f.get("date"),
+        amount: f.get("amount"),
+    };
+    submit_past_checks(&mut h, paid);
+    refused_under(&mut h, "date", "invalid date \"2026-13-45\"");
+    h.backspaces(10);
+    h.chars(&clock::today());
+    h.key(KeyCode::Tab);
+    h.backspaces(10);
+    h.chars("-8");
+    submit_past_checks(&mut h, paid);
+    refused_under(&mut h, "amount", "amount must not be negative");
     assert_eq!(h.order("tk-date").paid_at, None);
 }
 
@@ -1512,6 +1540,37 @@ fn the_price_form_puts_gig_cores_refusal_under_the_amount() {
     h.ctrl('s');
     refused_under(&mut h, "amount", "invalid amount \"\"");
     assert_eq!(h.order("tk-neg").price_minor, Some(1000));
+    // gig-core's own refusals of the price and the reason.
+    let price = |f: &Form| Action::Price {
+        slug: "tk-neg".into(),
+        amount: f.get("amount"),
+        reason: f.get("reason"),
+    };
+    h.chars("-5");
+    submit_past_checks(&mut h, price);
+    refused_under(&mut h, "amount", "price must not be negative");
+    h.backspaces(2);
+    h.chars("5");
+    h.key(KeyCode::Tab);
+    h.backspaces(8);
+    h.chars(" ");
+    submit_past_checks(&mut h, price);
+    refused_under(&mut h, "reason", "reason is empty");
+    assert_eq!(h.order("tk-neg").price_minor, Some(1000));
+}
+
+#[test]
+fn the_cancel_form_puts_gig_cores_refusal_under_the_reason() {
+    let mut h = Harness::new();
+    h.register("tk-cancel", Some(1000));
+    h.key(KeyCode::Char('x'));
+    h.chars("  ");
+    submit_past_checks(&mut h, |f| Action::Cancel {
+        slug: "tk-cancel".into(),
+        reason: f.get("reason"),
+    });
+    refused_under(&mut h, "reason", "reason is empty");
+    assert_eq!(h.order("tk-cancel").status, OrderStatus::Queued);
 }
 
 #[test]
@@ -1622,6 +1681,7 @@ fn the_scorecard_form_refuses_counts_under_them() {
 fn the_scorecard_form_puts_each_count_refusal_under_its_field() {
     for (label, typed, says) in [
         ("repeat qs", "-1", "repeat_questions must not be negative"),
+        ("cleanups", "-3", "cleanups must not be negative"),
         (
             "report reworks",
             "-2",
@@ -1642,6 +1702,27 @@ fn the_scorecard_form_puts_each_count_refusal_under_its_field() {
         refused_under(&mut h, label, says);
         assert_eq!(h.ui.data.order(id).unwrap().scorecard, None, "{label}");
     }
+}
+
+// The score is a 1..5 select; a score gig-core refuses still lands under it.
+#[test]
+fn the_scorecard_form_puts_gig_cores_score_refusal_under_the_score() {
+    let mut h = Harness::new();
+    let id = h.register("tk-score", Some(1000));
+    h.deliver(id);
+    h.paid("tk-score");
+    h.key(KeyCode::Char('k'));
+    submit_past_checks(&mut h, |f| Action::Scorecard {
+        slug: "tk-score".into(),
+        decisions: f.get("decisions"),
+        repeat_questions: f.get("repeat qs"),
+        cleanups: f.get("cleanups"),
+        report_reworks: f.get("report reworks"),
+        score: "7".into(),
+        note: f.get("note"),
+    });
+    refused_under(&mut h, "score", "score must be 1..5");
+    assert_eq!(h.ui.data.order(id).unwrap().scorecard, None);
 }
 
 #[test]
@@ -1676,6 +1757,27 @@ fn the_new_order_form_refuses_under_the_field_gig_core_names() {
     refused_under(&mut h, "slug", "already exists; pass --adopt");
     assert!(h.ui.data.orders.is_empty(), "nothing registered");
     assert_eq!(std::fs::read_dir(&dev).unwrap().count(), 0);
+    std::fs::remove_dir(&dev).unwrap();
+    // gig-core's own refusals of the title, the price and the type.
+    let new_order = |title: &'static str, price: &'static str, project_type: &'static str| {
+        move |f: &Form| {
+            Action::NewOrder(actions::NewOrder {
+                slug: f.get("slug"),
+                title: title.into(),
+                price: price.into(),
+                project_type: project_type.into(),
+                ..actions::NewOrder::default()
+            })
+        }
+    };
+    submit_past_checks(&mut h, new_order(" ", "", "tool"));
+    refused_under(&mut h, "title", "title is empty");
+    submit_past_checks(&mut h, new_order("Fresh", "-5", "tool"));
+    refused_under(&mut h, "price", "price must not be negative");
+    submit_past_checks(&mut h, new_order("Fresh", "", "poster"));
+    refused_under(&mut h, "type", "poster");
+    assert!(h.ui.data.orders.is_empty(), "nothing registered");
+    assert!(!dev.exists());
 }
 
 #[test]
@@ -1703,6 +1805,40 @@ fn the_draft_and_promote_forms_refuse_a_taken_slug() {
     assert!(h.form().field("slug").unwrap().locked);
     assert_eq!(h.ui.data.open_drafts().count(), 1);
     assert_eq!(h.ui.data.orders.len(), 1);
+    // A draft directory left on disk without its row: gig-core refuses the
+    // new draft's slug.
+    h.key(KeyCode::Esc);
+    h.closed_quietly();
+    std::fs::create_dir_all(h.ctx.config.general.drafts_dir().join("tk-stray")).unwrap();
+    h.key(KeyCode::Char('D'));
+    h.chars("tk-stray");
+    h.ctrl('s');
+    refused_under(&mut h, "slug", "tk-stray already exists");
+    // A type gig-core does not know lands under the type select.
+    submit_past_checks(&mut h, |f| Action::NewDraft {
+        slug: "tk-typed".into(),
+        title: f.get("title"),
+        material: f.get("material"),
+        project_type: "poster".into(),
+    });
+    refused_under(&mut h, "type", "unknown ProjectType: \"poster\"");
+    assert_eq!(h.ui.data.drafts.len(), 1);
+}
+
+// The draft was dropped elsewhere (the CLI, an agent) while its promote
+// form was open: gig-core refuses the slug, which names the draft.
+#[test]
+fn promoting_a_draft_dropped_meanwhile_is_refused_under_the_slug() {
+    let mut h = Harness::new();
+    drafts_new(&h.ctx, "tk-gone");
+    h.refresh();
+    let id = h.ui.data.open_drafts().next().unwrap().id;
+    h.ui.selected_draft = Some(id);
+    h.key(KeyCode::Char('P'));
+    gig_core::services::drafts::drop(&h.ctx, "tk-gone", "no budget", true).unwrap();
+    h.ctrl('s');
+    refused_under(&mut h, "slug", "draft tk-gone is dropped");
+    assert!(h.ui.data.orders.is_empty());
 }
 
 #[test]
@@ -1723,10 +1859,22 @@ fn the_artifact_form_refuses_a_path_under_it() {
     std::fs::create_dir_all(&dir).unwrap();
     h.chars(&dir.display().to_string());
     h.key(KeyCode::Enter);
-    let r = h.ui.result.clone().unwrap();
-    assert_eq!(r.kind, ResultKind::Refused, "{}", r.text);
-    assert!(h.error_under("path").is_some(), "{}", r.text);
+    refused_under(&mut h, "path", "is not a regular file");
+    // Nor is a file that is not there.
+    h.chars("/missing.pdf");
+    h.key(KeyCode::Enter);
+    refused_under(&mut h, "path", "missing.pdf is not accessible");
     assert!(h.ui.data.order(id).unwrap().artifacts.is_empty());
+    // A closed order is no fault of the path: the line says so, and no
+    // field is marked.
+    std::fs::write(dir.join("fine.pdf"), "pdf").unwrap();
+    h.backspaces("missing.pdf".len());
+    h.chars("fine.pdf");
+    orders::cancel(&h.ctx, Some("tk-dir"), "gone", true).unwrap();
+    h.key(KeyCode::Enter);
+    let r = h.result(ResultKind::Refused);
+    assert!(r.starts_with("invalid_state: "), "{r}");
+    assert!(h.form().fields.iter().all(|f| f.error.is_none()));
 }
 
 fn drafts_new(ctx: &Ctx, slug: &str) {
