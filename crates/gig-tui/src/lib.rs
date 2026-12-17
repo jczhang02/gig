@@ -179,7 +179,15 @@ pub fn run(opts: Opts) -> Result<()> {
     let (theme, warning) = catalog.pick(theme_name(&settings, appearance));
     let mode = theme::ColorMode::detect(|k| std::env::var(k).ok());
     let theme = theme.for_mode(mode);
-    let mut app = app::App::new(ctx, &settings, theme, catalog, mode, appearance);
+    let mut app = app::App::new(
+        ctx,
+        &settings,
+        theme,
+        catalog,
+        mode,
+        appearance,
+        data::Calendar::Local,
+    );
     app.refresh();
     if let Some(order) = here {
         app.ui.preselect(order.id);

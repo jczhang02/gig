@@ -1,9 +1,9 @@
 //! Application state, global key routing (spec section 2), and the event loop.
 
 use crate::actions::{self, Action, Created, Effect};
-use crate::clipboard::Clipboard;
+use crate::clipboard::{Clipboard, Copied};
 use crate::commands::{self, Subject};
-use crate::data::{Entry, EntryKey, JobCache, OrderRow, Snapshot};
+use crate::data::{Calendar, Entry, EntryKey, JobCache, OrderRow, Snapshot};
 use crate::dialog::{Dialog, Then};
 use crate::dock::{Busy, Focus, InputMode, Panel, ResultLine};
 use crate::form::Form;
@@ -27,6 +27,7 @@ use gig_core::delivery::{uploader_by_name, Uploader};
 use gig_core::models::Draft;
 use gig_core::services::Ctx;
 use gig_core::Result;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 // Quote drafts are the last group of Orders (TUI-SPEC 3.1), so there is
@@ -230,6 +231,39 @@ pub enum Outcome {
     ToggleMouse,
     /// Not a key of this app state: the current view may use it.
     Unhandled(KeyEvent),
+}
+
+// Split from `App::settle` because only the event loop holds the
+// terminal, the system clipboard and the uploaders built from the config;
+// tests drive the same routing and stand in for these.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Needs {
+    Quit,
+    Redraw,
+    EditField(usize),
+    EditFile(PathBuf),
+    // Not `EditFile`: the editor is followed by the picker on the copy,
+    // not by a refresh.
+    EditTheme(PathBuf),
+    Copy(Clip),
+    Upload(UploadJob),
+}
+
+// The result line says where the link went, so a copy carries the line it
+// ends in: a plain copy's (`y`, a link click) or a finished upload's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Clip {
+    Link(String),
+    Upload(UploadJob, upload::Uploaded),
+}
+
+impl Clip {
+    pub fn link(&self) -> &str {
+        match self {
+            Clip::Link(link) => link,
+            Clip::Upload(_, done) => done.link.as_deref().unwrap_or_default(),
+        }
+    }
 }
 
 impl UiState {
@@ -551,7 +585,8 @@ impl UiState {
     /// New snapshot. When the selected row left the list (cancelled,
     /// archived, promoted), the selection moves to its nearest neighbour
     /// that is still there instead of jumping to the first row.
-    pub fn replace_data(&mut self, data: Snapshot) {
+    // Crate-only: tests reach it through `App::refresh`, as the loop does.
+    pub(crate) fn replace_data(&mut self, data: Snapshot) {
         let before = self.list_keys();
         let at = self
             .selected_key()
@@ -1249,6 +1284,7 @@ pub struct App {
     worker: Option<upload::Worker>,
     /// JOB.md parses kept between refreshes.
     jobs: JobCache,
+    calendar: Calendar,
     late_reply: terminal::LateReply,
 }
 
@@ -1275,6 +1311,7 @@ impl App {
         catalog: Catalog,
         mode: ColorMode,
         appearance: Appearance,
+        calendar: Calendar,
     ) -> Self {
         let stamps = Stamps::scan(&ctx.paths.themes_dir());
         let ui = UiState {
@@ -1297,6 +1334,7 @@ impl App {
             clipboard: Clipboard::default(),
             worker: None,
             jobs: JobCache::default(),
+            calendar,
             late_reply: terminal::LateReply::default(),
         };
         app.set_refresh(settings.refresh_seconds);
@@ -1581,8 +1619,7 @@ impl App {
     /// Reload the snapshot. Errors land in the activity line; nothing is
     /// retried.
     pub fn refresh(&mut self) {
-        let zone = gig_core::clock::Zone::local();
-        match Snapshot::load_cached(&self.ctx, &zone, &zone.today(), &mut self.jobs) {
+        match Snapshot::load(&self.ctx, &self.calendar, &mut self.jobs) {
             Ok(data) => {
                 self.ui.replace_data(data);
                 self.ui.error = None;
@@ -1654,8 +1691,8 @@ impl App {
                 // next key; make it read them now.
                 terminal::nudge();
             }
-            if self.poll_upload() {
-                redraw = true;
+            if let Some(clip) = self.poll_upload() {
+                self.copy(clip);
             }
             if self
                 .ui
@@ -1710,15 +1747,25 @@ impl App {
 
     /// Carry out the outcomes that need no terminal (settings, the theme
     /// picker, refresh); the others are handed back.
-    pub fn settle(&mut self, outcome: Outcome) -> Option<Outcome> {
+    pub fn settle(&mut self, outcome: Outcome) -> Option<Needs> {
         match outcome {
             Outcome::Refresh => {
                 self.refresh();
                 self.check_themes();
+                None
             }
-            Outcome::OpenSettings => self.open_settings(),
-            Outcome::OpenPicker(key) => self.open_picker(key),
-            Outcome::WriteSetting { key, raw } => self.write_setting(key, &raw),
+            Outcome::OpenSettings => {
+                self.open_settings();
+                None
+            }
+            Outcome::OpenPicker(key) => {
+                self.open_picker(key);
+                None
+            }
+            Outcome::WriteSetting { key, raw } => {
+                self.write_setting(key, &raw);
+                None
+            }
             Outcome::ToggleMouse => {
                 let on = !self.running.mouse;
                 if self.set_mouse(on) {
@@ -1728,11 +1775,14 @@ impl App {
                         "mouse off, the terminal selects text; M turns it on"
                     }));
                 }
+                None
             }
-            Outcome::None | Outcome::Unhandled(_) => {}
-            other => return Some(other),
+            Outcome::Act(effect) => self.apply(effect),
+            Outcome::CopyTheme(name) => self.copy_theme(&name).map(Needs::EditTheme),
+            Outcome::Quit | Outcome::QuitAnyway => Some(Needs::Quit),
+            Outcome::Redraw => Some(Needs::Redraw),
+            Outcome::None | Outcome::Unhandled(_) => None,
         }
-        None
     }
 
     /// Carry out what a key asked for; true means quit.
@@ -1742,36 +1792,59 @@ impl App {
         if outcome == Outcome::Refresh {
             self.redetect();
         }
-        let Some(outcome) = self.settle(outcome) else {
-            return Ok(false);
+        // Slow calls first draw a spinner in the activity line, and keys
+        // typed while the UI thread was blocked are dropped so they cannot
+        // act on what the call opens.
+        let busy = match &outcome {
+            Outcome::Act(Effect::Call(action)) => action.busy_text(),
+            _ => None,
         };
-        match outcome {
-            Outcome::Quit | Outcome::QuitAnyway => return Ok(true),
-            Outcome::Redraw => terminal::full_clear(term)?,
-            Outcome::Act(effect) => self.apply(effect, term)?,
-            Outcome::CopyTheme(name) => {
-                if let Some(path) = self.copy_theme(&name) {
-                    match self.suspend(term, || crate::editor::edit_file(&path))? {
-                        Ok(()) => {}
-                        Err(e) if crate::editor::is_exit_failure(&e) => {}
-                        Err(e) => self.editor_failed(e),
-                    }
-                    self.after_theme_edit(&path);
-                }
-            }
-            _ => {}
+        if let Some(text) = busy {
+            self.ui.busy = Some(Busy {
+                text: text.into(),
+                since: Instant::now(),
+            });
+            self.draw(term)?;
         }
-        Ok(false)
+        let needs = self.settle(outcome);
+        if busy.is_some() {
+            self.ui.busy = None;
+            while event::poll(Duration::ZERO)? {
+                event::read()?;
+            }
+        }
+        match needs {
+            Some(needs) => self.carry_out(needs, term),
+            None => Ok(false),
+        }
     }
 
     /// Carry out an action effect. gig-core calls end with a refresh whether
     /// they succeeded or were refused (spec section 4).
-    pub fn apply(&mut self, effect: Effect, term: &mut Term) -> Result<()> {
+    fn apply(&mut self, effect: Effect) -> Option<Needs> {
         match effect {
-            Effect::None => {}
-            Effect::Refresh => self.refresh(),
-            Effect::Call(action) => self.call(&action, term)?,
-            Effect::EditField(index) => {
+            Effect::None => None,
+            Effect::Refresh => {
+                self.refresh();
+                None
+            }
+            Effect::Call(action) => {
+                actions::perform(&self.ctx, &mut self.ui, &action);
+                self.refresh();
+                None
+            }
+            Effect::EditField(index) => Some(Needs::EditField(index)),
+            Effect::EditFile(path) => Some(Needs::EditFile(path)),
+            Effect::Copy(link) => Some(Needs::Copy(Clip::Link(link))),
+            Effect::Upload(job) => Some(Needs::Upload(job)),
+        }
+    }
+
+    fn carry_out(&mut self, needs: Needs, term: &mut Term) -> Result<bool> {
+        match needs {
+            Needs::Quit => return Ok(true),
+            Needs::Redraw => terminal::full_clear(term)?,
+            Needs::EditField(index) => {
                 let initial = actions::field_text(&self.ui, index);
                 // A failed editor (`:cq`) leaves the field as it was and
                 // keeps the half-filled form; an editor that cannot be
@@ -1784,27 +1857,30 @@ impl App {
                     Err(e) => self.editor_failed(e),
                 }
             }
-            Effect::EditFile(path) => {
+            Needs::EditFile(path) => {
                 if let Err(e) = self.suspend(term, || crate::editor::edit_file(&path))? {
                     self.editor_failed(e);
                 }
                 self.refresh();
             }
-            Effect::Copy(link) => {
-                self.ui.result = Some(match self.copy(&link) {
-                    Ok(how) => ResultLine::done(how.words()).with_link(link),
-                    Err(_) => ResultLine::refused("not copied").with_link(link),
-                });
+            Needs::EditTheme(path) => {
+                match self.suspend(term, || crate::editor::edit_file(&path))? {
+                    Ok(()) => {}
+                    Err(e) if crate::editor::is_exit_failure(&e) => {}
+                    Err(e) => self.editor_failed(e),
+                }
+                self.after_theme_edit(&path);
             }
-            Effect::Upload(job) => self.upload(job),
+            Needs::Copy(clip) => self.copy(clip),
+            Needs::Upload(job) => self.upload(job),
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Confirmed `u` or `U`: build the uploader the dialog chose (a
     /// secrets or config error is shown verbatim at once) and start the
     /// upload on the worker thread.
-    fn upload(&mut self, job: UploadJob) {
+    pub fn upload(&mut self, job: UploadJob) {
         match uploader_by_name(&self.ctx.config, &self.ctx.paths, &job.uploader) {
             Ok(uploader) => self.start_upload(job, uploader),
             Err(e) => self.ui.result = Some(ResultLine::refusal(&e)),
@@ -1832,17 +1908,13 @@ impl App {
         }
     }
 
-    // True when something changed, so the loop redraws.
-    pub fn poll_upload(&mut self) -> bool {
-        let Some(worker) = &self.worker else {
-            return false;
-        };
+    // A finished upload's link comes back for the clipboard, which only
+    // the loop holds.
+    pub fn poll_upload(&mut self) -> Option<Clip> {
+        let worker = self.worker.as_ref()?;
         let job = worker.job.clone();
-        let msgs = worker.drain();
-        if msgs.is_empty() {
-            return false;
-        }
-        for msg in msgs {
+        let mut clip = None;
+        for msg in worker.drain() {
             match msg {
                 upload::Msg::Progress { sent, total } => {
                     if let Some(r) = &mut self.ui.upload {
@@ -1850,46 +1922,29 @@ impl App {
                         r.total = total;
                     }
                 }
-                upload::Msg::Done(result) => self.finish_upload(&job, result),
+                upload::Msg::Done(result) => clip = self.finish_upload(&job, result),
             }
         }
-        true
+        clip
     }
 
-    fn finish_upload(&mut self, job: &UploadJob, result: Result<upload::Uploaded>) {
+    fn finish_upload(&mut self, job: &UploadJob, result: Result<upload::Uploaded>) -> Option<Clip> {
         self.worker = None;
         self.ui.end_upload();
-        self.ui.result = Some(match result {
+        let clip = match result {
+            // Its line says whether the link reached the clipboard.
+            Ok(done) if done.link.is_some() => Some(Clip::Upload(job.clone(), done)),
             Ok(done) => {
-                let copied = done.link.clone().map(|link| self.copy(&link));
-                upload::result_line(job, &done, copied)
+                self.ui.result = Some(upload::result_line(job, &done, None));
+                None
             }
-            Err(e) => ResultLine::refusal(&e),
-        });
-        self.refresh();
-    }
-
-    /// Run a gig-core call, then refresh. Slow calls first draw a spinner
-    /// in the activity line, and keys typed while the UI thread was blocked
-    /// are dropped so they cannot act on what the call opens.
-    fn call(&mut self, action: &Action, term: &mut Term) -> Result<()> {
-        let busy = action.busy_text();
-        if let Some(text) = busy {
-            self.ui.busy = Some(Busy {
-                text: text.into(),
-                since: Instant::now(),
-            });
-            self.draw(term)?;
-        }
-        actions::perform(&self.ctx, &mut self.ui, action);
-        if busy.is_some() {
-            self.ui.busy = None;
-            while event::poll(Duration::ZERO)? {
-                event::read()?;
+            Err(e) => {
+                self.ui.result = Some(ResultLine::refusal(&e));
+                None
             }
-        }
+        };
         self.refresh();
-        Ok(())
+        clip
     }
 
     fn draw(&self, term: &mut Term) -> Result<()> {
@@ -1955,8 +2010,20 @@ impl App {
 
     /// `y` and finished uploads: the link to the clipboard, else to the
     /// terminal's through OSC 52 on the screen's own output.
-    fn copy(&mut self, link: &str) -> std::io::Result<crate::clipboard::Copied> {
-        self.clipboard.copy(link, &mut std::io::stdout())
+    fn copy(&mut self, clip: Clip) {
+        let how = self.clipboard.copy(clip.link(), &mut std::io::stdout());
+        self.copied(clip, how);
+    }
+
+    // Public so tests can stand in for the clipboard.
+    pub fn copied(&mut self, clip: Clip, how: std::io::Result<Copied>) {
+        self.ui.result = Some(match clip {
+            Clip::Link(link) => match how {
+                Ok(how) => ResultLine::done(how.words()).with_link(link),
+                Err(_) => ResultLine::refused("not copied").with_link(link),
+            },
+            Clip::Upload(job, done) => upload::result_line(&job, &done, Some(how)),
+        });
     }
 }
 

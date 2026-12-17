@@ -7,20 +7,23 @@
 // into pull requests.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use gig_core::config::{Config, Paths};
+use gig_core::clock::Zone;
+use gig_core::config::{Config, Paths, Tui};
 use gig_core::db;
 use gig_core::models::{Channel, OrderStatus, PackageKind, PackageStatus, ProjectType};
 use gig_core::repo::{artifacts, events, orders as repo_orders, packages};
 use gig_core::services::{drafts, orders, packages as package_service, Ctx};
-use gig_tui::actions::{self, Effect};
-use gig_tui::app::{Outcome, UiState, View};
-use gig_tui::data::Snapshot;
+use gig_tui::actions;
+use gig_tui::app::{App, Clip, UiState, View};
+use gig_tui::clipboard::Copied;
+use gig_tui::data::{Calendar, Snapshot};
 use gig_tui::dock::{Busy, Focus, InputMode, Panel, ResultLine};
 use gig_tui::icons::Icons;
 use gig_tui::text::width;
-use gig_tui::theme::Theme;
+use gig_tui::theme::{Appearance, ColorMode, Theme};
+use gig_tui::themes::Catalog;
 use gig_tui::ui::{self, RenderCx};
-use gig_tui::upload::{self, Running, UploadJob, UploadKind, Uploaded};
+use gig_tui::upload::{Running, UploadJob, UploadKind, Uploaded};
 use gig_tui::views::detail::Item;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
@@ -455,10 +458,28 @@ fn fixture(root: &Path) -> Ctx {
     ctx
 }
 
+// The dashboard over the fixture, its snapshots computed for TODAY, so key
+// presses run through its own routing and refresh.
+fn app_over(ctx: Ctx) -> App {
+    let catalog = Catalog::load(&ctx.paths.themes_dir());
+    App::new(
+        ctx,
+        &Tui::default(),
+        Theme::GIG_DARK,
+        catalog,
+        ColorMode::TrueColor,
+        Appearance::Dark,
+        Calendar::Pinned {
+            zone: Zone::utc(),
+            today: TODAY.into(),
+        },
+    )
+}
+
 // The order with packages, JOB.md entries and client questions is
 // selected, so its expansion shows every kind of line.
 fn base_state(ctx: &Ctx, now: Instant) -> UiState {
-    let data = Snapshot::load_at(ctx, &gig_core::clock::Zone::utc(), TODAY).unwrap();
+    let data = Snapshot::load_at(ctx, &Zone::utc(), TODAY).unwrap();
     let soil = repo_orders::resolve(&ctx.conn, "lake-sediment-paper-opt").unwrap();
     UiState {
         data,
@@ -469,25 +490,24 @@ fn base_state(ctx: &Ctx, now: Instant) -> UiState {
     }
 }
 
-// Keys as the app routes them; gig-core calls run as `App::apply` runs
-// them, against the fixture.
-fn drive(ctx: &Ctx, mut ui: UiState, keys: &[KeyCode]) -> UiState {
+// Keys through the app's routing from `ui`; gig-core calls run against
+// the fixture. The frames are drawn at the fixture's `now`, so the refresh
+// time `ui` started with stays.
+fn drive(app: &mut App, ui: UiState, keys: &[KeyCode]) -> UiState {
+    let refreshed_at = ui.refreshed_at;
+    app.ui = ui;
     for &code in keys {
         let mods = match code {
             KeyCode::Char(c) if c.is_ascii_uppercase() => KeyModifiers::SHIFT,
             _ => KeyModifiers::NONE,
         };
-        match ui.handle_key(KeyEvent::new(code, mods)) {
-            Outcome::Act(Effect::Call(action)) => {
-                actions::perform(ctx, &mut ui, &action);
-                ui.replace_data(
-                    Snapshot::load_at(ctx, &gig_core::clock::Zone::utc(), TODAY).unwrap(),
-                );
-            }
-            Outcome::None | Outcome::Act(Effect::None) => {}
-            other => panic!("{code:?} asked for {other:?}"),
+        let outcome = app.ui.handle_key(KeyEvent::new(code, mods));
+        if let Some(needs) = app.settle(outcome) {
+            panic!("{code:?} asked for {needs:?}");
         }
     }
+    let mut ui = std::mem::take(&mut app.ui);
+    ui.refreshed_at = refreshed_at;
     ui
 }
 
@@ -507,7 +527,7 @@ fn select(base: &UiState, slug: &str) -> UiState {
 }
 
 // The command menu and every numbered dialog, opened by their keys.
-fn dialogs(ctx: &Ctx, base: &UiState) -> Vec<(&'static str, &'static str, UiState)> {
+fn dialogs(app: &mut App, base: &UiState) -> Vec<(&'static str, &'static str, UiState)> {
     let queued = select(base, "kb-png-compress");
     let bllc = select(base, "pump-full-hydraulics");
     let report = "segment-report.pdf";
@@ -521,43 +541,43 @@ fn dialogs(ctx: &Ctx, base: &UiState) -> Vec<(&'static str, &'static str, UiStat
     discard.extend(text("pcb-defect"));
     discard.push(KeyCode::Esc);
     let mut out = vec![
-        ("orders", "menu", drive(ctx, base.clone(), &text("/"))),
+        ("orders", "menu", drive(app, base.clone(), &text("/"))),
         (
             "orders",
             "dialog-start",
-            drive(ctx, queued.clone(), &text("s")),
+            drive(app, queued.clone(), &text("s")),
         ),
         (
             "orders",
             "dialog-paid",
-            drive(ctx, base.clone(), &text("p")),
+            drive(app, base.clone(), &text("p")),
         ),
-        ("orders", "dialog-cancel", drive(ctx, queued, &cancel)),
+        ("orders", "dialog-cancel", drive(app, queued, &cancel)),
         (
             "orders",
             "dialog-archive",
-            drive(ctx, select(base, "ftir-polymer-analysis"), &text("A")),
+            drive(app, select(base, "ftir-polymer-analysis"), &text("A")),
         ),
         (
             "orders",
             "dialog-upload-pick",
-            drive(ctx, bllc.clone(), &text("u")),
+            drive(app, bllc.clone(), &text("u")),
         ),
         (
             "orders",
             "dialog-upload",
-            drive(ctx, bllc.clone(), &text("u1")),
+            drive(app, bllc.clone(), &text("u1")),
         ),
         (
             "orders",
             "dialog-sent",
-            drive(ctx, bllc.clone(), &text("m1")),
+            drive(app, bllc.clone(), &text("m1")),
         ),
-        ("orders", "dialog-artifact", drive(ctx, bllc, &artifact)),
+        ("orders", "dialog-artifact", drive(app, bllc, &artifact)),
         (
             "orders",
             "dialog-discard",
-            drive(ctx, base.clone(), &discard),
+            drive(app, base.clone(), &discard),
         ),
     ];
     for (_, name, ui) in &out[1..] {
@@ -568,7 +588,7 @@ fn dialogs(ctx: &Ctx, base: &UiState) -> Vec<(&'static str, &'static str, UiStat
         assert!(!d.choices.is_empty(), "{name}");
     }
     // A command that does not apply, highlighted in the menu.
-    let mut dim = drive(ctx, base.clone(), &text("/can"));
+    let mut dim = drive(app, base.clone(), &text("/can"));
     dim.menu_row = 0;
     out.push(("orders", "menu-dim", dim));
     out
@@ -577,7 +597,7 @@ fn dialogs(ctx: &Ctx, base: &UiState) -> Vec<(&'static str, &'static str, UiStat
 // The docked forms, opened by their keys and typed into: the new order
 // form with a slug gig-core's snapshot already holds, a note of three
 // lines, and every other form as it opens.
-fn forms(ctx: &Ctx, base: &UiState) -> Vec<(&'static str, &'static str, UiState)> {
+fn forms(app: &mut App, base: &UiState) -> Vec<(&'static str, &'static str, UiState)> {
     let queued = select(base, "kb-png-compress");
     let bllc = select(base, "pump-full-hydraulics");
     let paid = select(base, "ftir-polymer-analysis");
@@ -613,22 +633,22 @@ fn forms(ctx: &Ctx, base: &UiState) -> Vec<(&'static str, &'static str, UiState)
         (
             "orders",
             "form-new-error",
-            drive(ctx, base.clone(), &new_error),
+            drive(app, base.clone(), &new_error),
         ),
-        ("orders", "form-note", drive(ctx, base.clone(), &note)),
-        ("orders", "form-paid", drive(ctx, base.clone(), &text("p2"))),
-        ("orders", "form-price", drive(ctx, base.clone(), &text("$"))),
-        ("orders", "form-change", drive(ctx, bllc.clone(), &change)),
-        ("orders", "form-score", drive(ctx, paid, &text("k"))),
-        ("orders", "form-cancel", drive(ctx, queued, &cancel)),
+        ("orders", "form-note", drive(app, base.clone(), &note)),
+        ("orders", "form-paid", drive(app, base.clone(), &text("p2"))),
+        ("orders", "form-price", drive(app, base.clone(), &text("$"))),
+        ("orders", "form-change", drive(app, bllc.clone(), &change)),
+        ("orders", "form-score", drive(app, paid, &text("k"))),
+        ("orders", "form-cancel", drive(app, queued, &cancel)),
         (
             "orders",
             "form-sent",
-            drive(ctx, bllc.clone(), &text("m11")),
+            drive(app, bllc.clone(), &text("m11")),
         ),
-        ("orders", "form-artifact", drive(ctx, bllc, &artifact)),
-        ("orders", "form-draft", drive(ctx, base.clone(), &text("D"))),
-        ("orders", "form-promote", drive(ctx, promote, &text("P"))),
+        ("orders", "form-artifact", drive(app, bllc, &artifact)),
+        ("orders", "form-draft", drive(app, base.clone(), &text("D"))),
+        ("orders", "form-promote", drive(app, promote, &text("P"))),
     ];
     for (_, name, ui) in &out {
         assert!(
@@ -651,12 +671,12 @@ fn forms(ctx: &Ctx, base: &UiState) -> Vec<(&'static str, &'static str, UiState)
 // its link, a checked one offering Upload, the same while an upload runs
 // (no Upload, a warning fact), and a Delivery Artifact.
 fn detail_dialogs(
-    ctx: &Ctx,
+    app: &mut App,
     base: &UiState,
     running: &Running,
 ) -> Vec<(&'static str, &'static str, UiState)> {
-    let open = |ui: UiState, item: fn(&Item) -> bool| {
-        let mut ui = drive(ctx, ui, &[KeyCode::Enter]);
+    let mut open = |ui: UiState, item: fn(&Item) -> bool| {
+        let mut ui = drive(app, ui, &[KeyCode::Enter]);
         assert!(ui.detail_open);
         ui.detail.focus = ui
             .detail_items()
@@ -664,7 +684,7 @@ fn detail_dialogs(
             .position(item)
             .expect("the item in Detail");
         ui.detail.follow = true;
-        drive(ctx, ui, &[KeyCode::Enter])
+        drive(app, ui, &[KeyCode::Enter])
     };
     let package = |i: &Item| matches!(i, Item::Package(_));
     let artifact = |i: &Item| matches!(i, Item::Artifact(_));
@@ -717,14 +737,14 @@ fn running_upload(now: Instant) -> Running {
 // An upload on the worker thread: the spinner row with its time and
 // bytes, the quit dialog it brings up, and the result line of a Pan Share.
 fn uploads(
-    ctx: &Ctx,
+    app: &mut App,
     base: &UiState,
     running: &Running,
 ) -> Vec<(&'static str, &'static str, UiState)> {
     let job = running.job.clone();
     let mut uploading = select(base, "pump-full-hydraulics");
     uploading.upload = Some(running.clone());
-    let quit = drive(ctx, uploading.clone(), &text("q"));
+    let quit = drive(app, uploading.clone(), &text("q"));
     assert!(
         quit.dialog.as_ref().is_some_and(|d| d.quits()),
         "quit dialog"
@@ -737,9 +757,10 @@ fn uploads(
         copied_to: None,
         not_recorded: None,
     };
-    let copied = Some(Ok(gig_tui::clipboard::Copied::Clipboard));
-    let mut uploaded = base.clone();
-    uploaded.result = Some(upload::result_line(&job, &pan, copied));
+    // The finished upload's link, taken by the clipboard.
+    app.ui = base.clone();
+    app.copied(Clip::Upload(job, pan), Ok(Copied::Clipboard));
+    let uploaded = std::mem::take(&mut app.ui);
     vec![
         ("orders", "uploading", uploading),
         ("orders", "dialog-quit", quit),
@@ -1068,9 +1089,9 @@ fn fixed_root() -> PathBuf {
 #[test]
 fn shots_of_every_view_and_dock_state() {
     let root = fixed_root();
-    let ctx = fixture(&root);
+    let mut app = app_over(fixture(&root));
     let now = Instant::now();
-    let base = base_state(&ctx, now);
+    let base = base_state(&app.ctx, now);
     let running = running_upload(now);
     assert!(
         base.data.orders.len() == ORDERS.len() && base.data.open_drafts().count() == 1,
@@ -1081,10 +1102,10 @@ fn shots_of_every_view_and_dock_state() {
     let mut written = 0;
     let all: Vec<_> = states(&base)
         .into_iter()
-        .chain(dialogs(&ctx, &base))
-        .chain(forms(&ctx, &base))
-        .chain(uploads(&ctx, &base, &running))
-        .chain(detail_dialogs(&ctx, &base, &running))
+        .chain(dialogs(&mut app, &base))
+        .chain(forms(&mut app, &base))
+        .chain(uploads(&mut app, &base, &running))
+        .chain(detail_dialogs(&mut app, &base, &running))
         .collect();
     let count = all.len();
     for (view, state_name, state) in all {

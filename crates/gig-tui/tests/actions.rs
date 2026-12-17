@@ -5,17 +5,19 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use gig_core::clock;
-use gig_core::config::{Config, Paths};
+use gig_core::config::{Config, Paths, Tui};
 use gig_core::db;
 use gig_core::models::{DraftStatus, OrderStatus, ProjectType};
 use gig_core::repo::orders as repo_orders;
 use gig_core::services::{orders, Ctx};
 use gig_tui::actions::{self, Action, Effect};
-use gig_tui::app::{Outcome, UiState, View};
-use gig_tui::data::Snapshot;
+use gig_tui::app::{App, Needs, Outcome, View};
+use gig_tui::data::Calendar;
 use gig_tui::dialog::Dialog;
 use gig_tui::dock::{Focus, InputMode, ResultKind};
 use gig_tui::form::Form;
+use gig_tui::theme::{Appearance, ColorMode, Theme};
+use gig_tui::themes::Catalog;
 use std::path::Path;
 use tempfile::TempDir;
 
@@ -55,34 +57,34 @@ fn test_ctx(root: &Path) -> Ctx {
 
 struct Harness {
     _dir: TempDir,
-    ctx: Ctx,
-    ui: UiState,
-    /// Effects other than calls, for assertions.
-    effects: Vec<Effect>,
+    app: App,
+    // What the event loop would do next on the terminal, the clipboard or
+    // an uploader, for assertions.
+    left: Vec<Needs>,
 }
 
 impl Harness {
     fn new() -> Self {
         let dir = TempDir::new().unwrap();
         let ctx = test_ctx(dir.path());
-        let mut h = Self {
-            _dir: dir,
+        let catalog = Catalog::load(&ctx.paths.themes_dir());
+        let mut app = App::new(
             ctx,
-            ui: UiState::default(),
-            effects: Vec::new(),
-        };
-        h.refresh();
-        h
+            &Tui::default(),
+            Theme::DARK,
+            catalog,
+            ColorMode::TrueColor,
+            Appearance::Dark,
+            Calendar::Local,
+        );
+        app.refresh();
+        Self {
+            _dir: dir,
+            app,
+            left: Vec::new(),
+        }
     }
 
-    // As App::refresh: a row that left the list moves the selection to
-    // its neighbour and closes its Detail.
-    fn refresh(&mut self) {
-        self.ui.replace_data(Snapshot::load(&self.ctx).unwrap());
-    }
-
-    /// One key through the app's routing; calls run as `App::apply` runs
-    /// them (perform, then refresh).
     fn key(&mut self, code: KeyCode) {
         self.route(KeyEvent::new(code, KeyModifiers::NONE));
     }
@@ -92,16 +94,8 @@ impl Harness {
     }
 
     fn route(&mut self, key: KeyEvent) {
-        match self.ui.handle_key(key) {
-            Outcome::Act(Effect::Call(action)) => {
-                actions::perform(&self.ctx, &mut self.ui, &action);
-                self.refresh();
-            }
-            Outcome::Act(Effect::None) => {}
-            Outcome::Act(e) => self.effects.push(e),
-            Outcome::Refresh => self.refresh(),
-            _ => {}
-        }
+        let outcome = self.app.ui.handle_key(key);
+        self.left.extend(self.app.settle(outcome));
     }
 
     fn chars(&mut self, s: &str) {
@@ -117,12 +111,12 @@ impl Harness {
     }
 
     fn order(&self, slug: &str) -> gig_core::models::Order {
-        repo_orders::resolve(&self.ctx.conn, slug).unwrap()
+        repo_orders::resolve(&self.app.ctx.conn, slug).unwrap()
     }
 
     fn register(&mut self, slug: &str, price: Option<i64>) -> i64 {
         let created = orders::new(
-            &self.ctx,
+            &self.app.ctx,
             &orders::NewOrderInput {
                 slug,
                 title: "Title",
@@ -141,45 +135,45 @@ impl Harness {
             },
         )
         .unwrap();
-        self.refresh();
+        self.app.refresh();
         created.order.id
     }
 
     fn deliver(&mut self, id: i64) {
-        repo_orders::set_text(&self.ctx.conn, id, "started_at", Some(&clock::now())).unwrap();
-        repo_orders::set_text(&self.ctx.conn, id, "delivered_at", Some(&clock::now())).unwrap();
-        repo_orders::set_status(&self.ctx.conn, id, OrderStatus::Delivered).unwrap();
-        self.refresh();
+        repo_orders::set_text(&self.app.ctx.conn, id, "started_at", Some(&clock::now())).unwrap();
+        repo_orders::set_text(&self.app.ctx.conn, id, "delivered_at", Some(&clock::now())).unwrap();
+        repo_orders::set_status(&self.app.ctx.conn, id, OrderStatus::Delivered).unwrap();
+        self.app.refresh();
     }
 
     fn paid(&mut self, slug: &str) {
-        orders::paid(&self.ctx, Some(slug), None, None, None, None).unwrap();
-        self.refresh();
+        orders::paid(&self.app.ctx, Some(slug), None, None, None, None).unwrap();
+        self.app.refresh();
     }
 
     // A write succeeded: a green result line says so (no write is silent)
     // and nothing waits to be closed.
     fn done(&mut self, says: &str) {
-        let r = self.ui.result.clone().expect("a result line");
+        let r = self.app.ui.result.clone().expect("a result line");
         assert_eq!(r.kind, ResultKind::Done, "{}", r.text);
         assert!(r.text.contains(says), "{says:?} in {:?}", r.text);
-        assert_eq!(self.ui.dialog, None);
-        assert_eq!(self.ui.form, None);
-        self.ui.result = None;
+        assert_eq!(self.app.ui.dialog, None);
+        assert_eq!(self.app.ui.form, None);
+        self.app.ui.result = None;
     }
 
     // Nothing open and nothing said: a No, a Keep it, an Esc.
     fn closed_quietly(&self) {
-        assert_eq!(self.ui.dialog, None);
-        assert_eq!(self.ui.form, None);
-        assert_eq!(self.ui.result, None);
+        assert_eq!(self.app.ui.dialog, None);
+        assert_eq!(self.app.ui.form, None);
+        assert_eq!(self.app.ui.result, None);
     }
 
     fn dialog(&self) -> &Dialog {
-        self.ui.dialog.as_ref().unwrap_or_else(|| {
+        self.app.ui.dialog.as_ref().unwrap_or_else(|| {
             panic!(
                 "a dialog, got form {:?} result {:?}",
-                self.ui.form, self.ui.result
+                self.app.ui.form, self.app.ui.result
             )
         })
     }
@@ -205,10 +199,10 @@ impl Harness {
     }
 
     fn form(&self) -> &Form {
-        self.ui.form.as_ref().unwrap_or_else(|| {
+        self.app.ui.form.as_ref().unwrap_or_else(|| {
             panic!(
                 "a form, got result {:?} and dialog {:?}",
-                self.ui.result, self.ui.dialog
+                self.app.ui.result, self.app.ui.dialog
             )
         })
     }
@@ -220,7 +214,7 @@ impl Harness {
 
     // The result line of a refusal or a warning, taken.
     fn result(&mut self, kind: ResultKind) -> String {
-        let r = self.ui.result.take().expect("a result line");
+        let r = self.app.ui.result.take().expect("a result line");
         assert_eq!(r.kind, kind, "{}", r.text);
         r.full_text()
     }
@@ -228,19 +222,19 @@ impl Harness {
     // After `/new`: the result line, then the new order's Detail with the
     // files it got.
     fn created(&mut self, slug: &str) -> (String, Vec<String>) {
-        let r = self.ui.result.take().expect("a result line");
+        let r = self.app.ui.result.take().expect("a result line");
         // gig-core's warnings (a defaulted cut ratio) turn it amber; they
         // are also listed in the Detail.
-        let c = self.ui.created.clone().expect("the files it got");
+        let c = self.app.ui.created.clone().expect("the files it got");
         let kind = if c.warnings.is_empty() {
             ResultKind::Done
         } else {
             ResultKind::Warning
         };
         assert_eq!(r.kind, kind, "{}", r.text);
-        assert!(self.ui.detail_open, "the new order's Detail");
-        assert_eq!(self.ui.view, View::Orders);
-        let shown = self.ui.subject().order().map(|r| r.order.slug.clone());
+        assert!(self.app.ui.detail_open, "the new order's Detail");
+        assert_eq!(self.app.ui.view, View::Orders);
+        let shown = self.app.ui.subject().order().map(|r| r.order.slug.clone());
         assert_eq!(shown.as_deref(), Some(slug));
         assert_eq!(c.slug, slug);
         (r.text, c.files)
@@ -254,7 +248,7 @@ fn paid_yes_records_the_recorded_price_paid_today() {
     let mut h = Harness::new();
     let id = h.register("tk-paid", Some(80_000));
     h.deliver(id);
-    h.ui.selected = Some(id);
+    h.app.ui.selected = Some(id);
     h.key(KeyCode::Char('p'));
     let today = clock::today();
     assert_eq!(h.dialog().title, "Record payment");
@@ -272,11 +266,14 @@ fn paid_yes_records_the_recorded_price_paid_today() {
     let o = h.order("tk-paid");
     assert_eq!(o.status, OrderStatus::Paid);
     assert_eq!(o.paid_at.as_deref(), Some(today.as_str()));
-    let until = clock::date_plus_days(&today, h.ctx.config.general.warranty_days).unwrap();
+    let until = clock::date_plus_days(&today, h.app.ctx.config.general.warranty_days).unwrap();
     assert_eq!(o.warranty_until.as_deref(), Some(until.as_str()));
     assert_eq!(o.price_minor, Some(80_000));
     // The snapshot refreshed after the call.
-    assert_eq!(h.ui.data.order(id).unwrap().order.status, OrderStatus::Paid);
+    assert_eq!(
+        h.app.ui.data.order(id).unwrap().order.status,
+        OrderStatus::Paid
+    );
 }
 
 #[test]
@@ -286,7 +283,7 @@ fn paid_option_2_opens_the_form_for_another_amount_or_date() {
     h.deliver(id);
     h.key(KeyCode::Char('p'));
     h.key(KeyCode::Char('2'));
-    assert_eq!(h.ui.dialog, None);
+    assert_eq!(h.app.ui.dialog, None);
     assert_eq!(h.form().get("date"), clock::today());
     assert_eq!(h.form().get("amount"), "800.00");
     h.backspaces(10);
@@ -323,7 +320,7 @@ fn paid_no_and_esc_record_nothing() {
     // A price-less order says so; Yes still records the payment.
     let bare = h.register("tk-bare", None);
     h.deliver(bare);
-    h.ui.selected = Some(bare);
+    h.app.ui.selected = Some(bare);
     h.key(KeyCode::Char('p'));
     assert!(
         h.dialog_text().contains("no price recorded"),
@@ -342,21 +339,21 @@ fn refusals_are_shown_verbatim_and_change_nothing() {
     h.key(KeyCode::Char('p'));
     // The CLI records the payment while the dialog is open: gig-core
     // refuses the second one, code first, and nothing is left open.
-    orders::paid(&h.ctx, Some("tk-stale"), None, None, None, None).unwrap();
+    orders::paid(&h.app.ctx, Some("tk-stale"), None, None, None, None).unwrap();
     h.key(KeyCode::Char('1'));
     let text = h.result(ResultKind::Refused);
     assert_eq!(
         text,
         "invalid_state: invalid state: order is already paid; pass --received or --warranty-start"
     );
-    assert_eq!(h.ui.dialog, None);
+    assert_eq!(h.app.ui.dialog, None);
     // A command that does not apply says why in amber and opens nothing.
     h.key(KeyCode::Char('p'));
     assert_eq!(
         h.result(ResultKind::Warning),
         "/paid needs a delivered order"
     );
-    assert_eq!(h.ui.dialog, None);
+    assert_eq!(h.app.ui.dialog, None);
 }
 
 // ---- /start: 1 Start, 2 No ----
@@ -441,9 +438,49 @@ fn cancel_needs_a_reason_before_it_asks() {
     h.register("tk-empty", None);
     h.key(KeyCode::Char('x'));
     h.key(KeyCode::Enter);
-    assert_eq!(h.ui.dialog, None, "no dialog offers a cancel sure to fail");
+    assert_eq!(
+        h.app.ui.dialog, None,
+        "no dialog offers a cancel sure to fail"
+    );
     refused_under(&mut h, "reason", "reason is empty");
     assert_eq!(h.order("tk-empty").status, OrderStatus::Queued);
+}
+
+// A cancelled order leaves Orders for History. The refresh after the call
+// moves the selection to the row below it rather than back to the top,
+// and closes a Detail the order was shown in.
+#[test]
+fn slash_cancel_moves_the_selection_to_the_next_row() {
+    let mut h = Harness::new();
+    for slug in ["tk-one", "tk-two", "tk-three", "tk-four"] {
+        h.register(slug, None);
+    }
+    let listed =
+        |h: &Harness| -> Vec<i64> { h.app.ui.order_list().iter().map(|r| r.order.id).collect() };
+    let before = listed(&h);
+    let cancel = |h: &mut Harness| {
+        h.chars("/cancel");
+        h.key(KeyCode::Enter);
+        h.chars("client left");
+        h.key(KeyCode::Enter);
+        assert_eq!(h.options(), ["Cancel the order", "Keep it"]);
+        h.key(KeyCode::Char('1'));
+        h.done("is cancelled");
+    };
+    h.app.ui.selected = Some(before[1]);
+    cancel(&mut h);
+    assert_eq!(listed(&h), [before[0], before[2], before[3]]);
+    assert_eq!(h.app.ui.selected, Some(before[2]), "the next row");
+    // From its Detail: back to the list, on the row below.
+    h.key(KeyCode::Enter);
+    assert!(h.app.ui.detail_open);
+    cancel(&mut h);
+    assert!(!h.app.ui.detail_open);
+    assert_eq!(listed(&h), [before[0], before[3]]);
+    assert_eq!(h.app.ui.selected, Some(before[3]));
+    let history: Vec<i64> = h.app.ui.data.history().iter().map(|r| r.order.id).collect();
+    assert!(history.contains(&before[1]) && history.contains(&before[2]));
+    assert!(h.left.is_empty(), "{:?}", h.left);
 }
 
 // ---- the discard dialog: 1 Discard, 2 Keep editing ----
@@ -491,7 +528,7 @@ fn the_menu_runs_the_highlighted_command() {
     h.deliver(id);
     // `/pa` highlights /paid; Enter opens its dialog.
     h.chars("/pa");
-    assert_eq!(h.ui.focus, Focus::Input(InputMode::Command));
+    assert_eq!(h.app.ui.focus, Focus::Input(InputMode::Command));
     h.key(KeyCode::Enter);
     assert_eq!(h.dialog().title, "Record payment");
     h.key(KeyCode::Char('1'));
@@ -500,7 +537,7 @@ fn the_menu_runs_the_highlighted_command() {
     h.chars("/s");
     h.key(KeyCode::Down);
     h.key(KeyCode::Tab);
-    let completed = h.ui.command.clone();
+    let completed = h.app.ui.command.clone();
     assert!(
         completed.starts_with('/') && completed.len() > 2,
         "{completed}"
@@ -508,7 +545,7 @@ fn the_menu_runs_the_highlighted_command() {
     // A command that does not apply is still listed and says why.
     h.key(KeyCode::Esc);
     h.chars("/start");
-    let items = h.ui.menu_items();
+    let items = h.app.ui.menu_items();
     assert_eq!(items[0].cmd.name, "start");
     assert_eq!(items[0].applies, Err("needs a queued or delivered order"));
     h.key(KeyCode::Enter);
@@ -516,8 +553,8 @@ fn the_menu_runs_the_highlighted_command() {
         h.result(ResultKind::Warning),
         "/start needs a queued or delivered order"
     );
-    assert_eq!(h.ui.focus, Focus::List);
-    assert_eq!(h.ui.dialog, None);
+    assert_eq!(h.app.ui.focus, Focus::List);
+    assert_eq!(h.app.ui.dialog, None);
     // Nothing matches: refused, as an unknown name.
     h.chars("/zzz");
     h.key(KeyCode::Enter);
@@ -554,7 +591,7 @@ fn a_taken_slug_is_refused_in_the_form() {
     h.ctrl('s');
     let e = h.error_under("slug").unwrap();
     assert!(e.starts_with("invalid slug \"tk-takeX Y\""), "{e}");
-    assert_eq!(h.ui.data.orders.len(), 1, "nothing written");
+    assert_eq!(h.app.ui.data.orders.len(), 1, "nothing written");
 }
 
 #[test]
@@ -620,7 +657,7 @@ fn new_order_scaffolds_like_the_cli() {
     assert_eq!(o.material_path.as_deref(), Some("/mnt/virtiofs/42"));
     assert_eq!(o.platform.as_deref(), Some("xianyu"));
     assert_eq!(o.client_words.as_deref(), Some("please\ndenoise"));
-    let dev = h.ctx.config.general.dev_root.join("tk-new");
+    let dev = h.app.ctx.config.general.dev_root.join("tk-new");
     for f in [
         ".gig/JOB.md",
         ".gig/QUOTE.md",
@@ -640,8 +677,8 @@ fn new_order_scaffolds_like_the_cli() {
     assert!(text.contains(".gig/JOB.md"), "{text}");
     // Esc goes back to the list with the new order selected.
     h.key(KeyCode::Esc);
-    assert!(!h.ui.detail_open && h.ui.created.is_none());
-    assert_eq!(h.ui.selected, Some(o.id));
+    assert!(!h.app.ui.detail_open && h.app.ui.created.is_none());
+    assert_eq!(h.app.ui.selected, Some(o.id));
 }
 
 #[test]
@@ -660,32 +697,31 @@ fn drafts_new_and_promote() {
     h.key(KeyCode::Right); // none -> tool
     h.key(KeyCode::Enter);
     h.done("created draft tk-draft");
-    assert_eq!(h.ui.view, View::Orders);
-    let slugs: Vec<&str> = h.ui.entries().iter().map(|e| e.slug()).collect();
+    assert_eq!(h.app.ui.view, View::Orders);
+    let slugs: Vec<&str> = h.app.ui.entries().iter().map(|e| e.slug()).collect();
     assert_eq!(slugs, ["tk-order", "tk-draft"]);
     // The last NOTES.md line is read for the expansion.
-    let d = h.ui.data.open_drafts().next().unwrap().clone();
+    let d = h.app.ui.data.open_drafts().next().unwrap().clone();
     let notes = Path::new(&d.notes_dir).join("NOTES.md");
     let body: String = (1..=50).map(|i| format!("line {i}\n")).collect();
     std::fs::write(&notes, format!("{body}\n\n")).unwrap();
-    h.refresh();
+    h.app.refresh();
     assert_eq!(
-        h.ui.data.last_notes_line.get(&d.id).map(String::as_str),
+        h.app.ui.data.last_notes_line.get(&d.id).map(String::as_str),
         Some("line 50")
     );
 
     // Down onto the draft; Enter opens its Detail, which shows NOTES.md,
     // read only.
     h.key(KeyCode::Down);
-    assert_eq!(h.ui.selected_draft().map(|x| x.id), Some(d.id));
-    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-    assert_eq!(h.ui.handle_key(enter), Outcome::None);
-    assert!(h.ui.detail_open);
-    assert_eq!(h.ui.subject().draft().map(|x| x.id), Some(d.id));
-    let text = h.ui.data.draft_notes.get(&d.id).cloned().unwrap();
+    assert_eq!(h.app.ui.selected_draft().map(|x| x.id), Some(d.id));
+    h.key(KeyCode::Enter);
+    assert!(h.app.ui.detail_open);
+    assert_eq!(h.app.ui.subject().draft().map(|x| x.id), Some(d.id));
+    let text = h.app.ui.data.draft_notes.get(&d.id).cloned().unwrap();
     assert!(text.starts_with(&body), "the whole file");
     h.key(KeyCode::Esc);
-    assert!(!h.ui.detail_open);
+    assert!(!h.app.ui.detail_open);
     assert!(std::fs::read_to_string(&notes).unwrap().starts_with(&body));
 
     // Order keys do not apply to a draft and say so.
@@ -707,12 +743,14 @@ fn drafts_new_and_promote() {
     let o = h.order("tk-draft");
     assert_eq!(o.title, "Draft title!");
     assert_eq!(o.material_path.as_deref(), Some("/mnt/m"));
-    let d =
-        h.ui.data
-            .drafts
-            .iter()
-            .find(|d| d.slug == "tk-draft")
-            .unwrap();
+    let d = h
+        .app
+        .ui
+        .data
+        .drafts
+        .iter()
+        .find(|d| d.slug == "tk-draft")
+        .unwrap();
     assert_eq!(d.status, DraftStatus::Promoted);
     assert_eq!(d.promoted_order_id, Some(o.id));
 }
@@ -738,7 +776,7 @@ fn archive_preview_reports_in_a_dialog_and_moves_nothing() {
     assert_eq!(h.order("tk-arch").status, OrderStatus::Paid);
     // A queued order is not one to archive.
     h.register("tk-queued", None);
-    h.ui.selected = Some(h.order("tk-queued").id);
+    h.app.ui.selected = Some(h.order("tk-queued").id);
     h.key(KeyCode::Char('A'));
     assert_eq!(
         h.result(ResultKind::Warning),
@@ -768,18 +806,18 @@ fn other_forms_reach_gig_core() {
     h.key(KeyCode::Char('c'));
     h.chars("add a");
     h.ctrl('e');
-    let Some(Effect::EditField(i)) = h.effects.pop() else {
+    let Some(Needs::EditField(i)) = h.left.pop() else {
         panic!("editor effect expected")
     };
-    assert_eq!(actions::field_text(&h.ui, i), "add a");
-    actions::set_edited_field(&mut h.ui, i, "add a CLI\nand a GUI");
+    assert_eq!(actions::field_text(&h.app.ui, i), "add a");
+    actions::set_edited_field(&mut h.app.ui, i, "add a CLI\nand a GUI");
     h.key(KeyCode::Tab);
     h.backspaces(1);
     h.chars("20");
     h.key(KeyCode::Enter);
     h.done("recorded a requirement change for tk-misc");
     assert_eq!(h.order("tk-misc").price_minor, Some(17_000));
-    let changes = &h.ui.data.order(id).unwrap().requirement_changes;
+    let changes = &h.app.ui.data.order(id).unwrap().requirement_changes;
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].description, "add a CLI\nand a GUI");
 
@@ -800,8 +838,8 @@ fn other_forms_reach_gig_core() {
 
     // `e` needs a JOB.md, so the editor never creates one ...
     h.key(KeyCode::Char('e'));
-    assert!(h.effects.is_empty());
-    assert_eq!(h.ui.dialog, None);
+    assert!(h.left.is_empty());
+    assert_eq!(h.app.ui.dialog, None);
     assert_eq!(h.result(ResultKind::Warning), "/edit needs .gig/JOB.md");
     // ... and opens `<dev_path>/.gig/JOB.md` when it is there.
     let dev = h.order("tk-misc").dev_path.unwrap();
@@ -809,7 +847,7 @@ fn other_forms_reach_gig_core() {
     std::fs::create_dir_all(job.parent().unwrap()).unwrap();
     std::fs::write(&job, "# x\n").unwrap();
     h.key(KeyCode::Char('e'));
-    assert_eq!(h.effects.pop(), Some(Effect::EditFile(job)));
+    assert_eq!(h.left.pop(), Some(Needs::EditFile(job)));
     h.key(KeyCode::Char('y'));
     assert_eq!(
         h.result(ResultKind::Warning),
@@ -831,7 +869,7 @@ fn other_forms_reach_gig_core() {
     h.chars("smooth");
     h.key(KeyCode::Enter);
     h.done("saved the scorecard of tk-misc");
-    let sc = h.ui.data.order(id).unwrap().scorecard.clone().unwrap();
+    let sc = h.app.ui.data.order(id).unwrap().scorecard.clone().unwrap();
     assert_eq!(sc.decisions, Some(2));
     assert_eq!(sc.score, Some(4));
     assert_eq!(sc.note.as_deref(), Some("smooth"));
@@ -842,11 +880,14 @@ fn other_forms_reach_gig_core() {
 use gig_core::delivery::{uploader_by_name, UploadOpts, UploadResult, Uploader};
 use gig_core::models::{Channel, PackageKind, PackageStatus};
 use gig_core::services::packages;
-use gig_tui::upload::{self, Msg, UploadJob, UploadKind};
+use gig_tui::app::Clip;
+use gig_tui::clipboard::Copied;
+use gig_tui::upload::{UploadJob, UploadKind, Uploaded};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
 /// Reports three parts through the progress callback, then waits until the
 /// drawing side has seen the last report, so the test is not timing bound.
 struct FakeUploader {
@@ -899,64 +940,67 @@ impl Uploader for FakeUploader {
     }
 }
 
-// Each progress report goes to `seen` as it arrives, so a fake can be
-// released by what the dashboard saw.
-fn collect(
-    worker: &upload::Worker,
-    mut seen: impl FnMut(u64, u64),
-) -> (gig_core::Result<upload::Uploaded>, Vec<(u64, u64)>) {
-    let mut ticks = Vec::new();
+// Takes the worker's messages as the event loop does at each spinner
+// frame, until the upload ends. Each progress the spinner row shows goes
+// to `seen` as it shows, so a fake can be released by what the dashboard
+// saw. Returns the link the loop would copy and the progress shown.
+fn poll_to_end(h: &mut Harness, mut seen: impl FnMut(u64, u64)) -> (Option<Clip>, Vec<(u64, u64)>) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut shown = Vec::new();
     loop {
-        match worker
-            .wait(Duration::from_secs(10))
-            .expect("the worker went quiet")
-        {
-            Msg::Progress { sent, total } => {
-                seen(sent, total);
-                ticks.push((sent, total));
-            }
-            Msg::Done(result) => return (result, ticks),
+        let clip = h.app.poll_upload();
+        let Some(running) = &h.app.ui.upload else {
+            return (clip, shown);
+        };
+        let now = (running.sent, running.total);
+        if now.1 > 0 && shown.last() != Some(&now) {
+            seen(now.0, now.1);
+            shown.push(now);
         }
+        assert!(Instant::now() < deadline, "the worker went quiet");
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
-/// Run a confirmed upload the way `App::start_upload` does, minus the
-/// terminal: a worker thread with its own connection, its messages taken
-/// as they come. Returns the result and the progress reports seen.
-fn run_upload(
-    h: &mut Harness,
-    job: &UploadJob,
-) -> (gig_core::Result<upload::Uploaded>, Vec<(u64, u64)>) {
+// The link of a finished upload, which the loop hands to the clipboard;
+// here the clipboard takes it.
+fn copied(h: &mut Harness, clip: Option<Clip>) -> Uploaded {
+    let Some(clip) = clip else {
+        panic!("a link to copy, result {:?}", h.app.ui.result)
+    };
+    let Clip::Upload(_, done) = clip.clone() else {
+        panic!("an upload's link, got {clip:?}")
+    };
+    h.app.copied(clip, Ok(Copied::Clipboard));
+    done
+}
+
+// A confirmed upload through the app, with a fake uploader that waits
+// until the spinner row has shown its last report.
+fn run_upload(h: &mut Harness, job: UploadJob) -> (Uploaded, Vec<(u64, u64)>) {
     let fake = FakeUploader::new();
     let seen_done = fake.seen_done.clone();
-    let worker = upload::spawn(
-        h.ctx.paths.clone(),
-        h.ctx.config.clone(),
-        job.clone(),
-        Box::new(fake),
-    )
-    .unwrap();
-    let out = collect(&worker, |sent, total| {
-        if total > 0 && sent == total {
+    h.app.start_upload(job, Box::new(fake));
+    let (clip, shown) = poll_to_end(h, |sent, total| {
+        if sent == total {
             seen_done.store(true, Ordering::SeqCst);
         }
     });
-    h.refresh();
-    out
+    (copied(h, clip), shown)
 }
 
 /// An order in progress with a checked package `<slug>-v1` of `kind`.
 fn with_checked_package(h: &mut Harness, slug: &str, kind: PackageKind) -> (i64, String) {
     let id = h.register(slug, Some(50_000));
-    orders::start(&h.ctx, Some(slug)).unwrap();
+    orders::start(&h.app.ctx, Some(slug)).unwrap();
     let dev = PathBuf::from(h.order(slug).dev_path.unwrap());
     let pkg = format!("{slug}-v1");
     let dir = dev.join("delivery").join(&pkg);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("manual.pdf"), "pdf bytes").unwrap();
-    packages::build_package(&h.ctx, Some(slug), &pkg, kind, true, &[]).unwrap();
-    h.refresh();
-    h.ui.selected = Some(id);
+    packages::build_package(&h.app.ctx, Some(slug), &pkg, kind, true, &[]).unwrap();
+    h.app.refresh();
+    h.app.ui.selected = Some(id);
     (id, pkg)
 }
 
@@ -964,7 +1008,7 @@ fn with_checked_package(h: &mut Harness, slug: &str, kind: PackageKind) -> (i64,
 /// `[delivery.baidupcs]` pointing at `bin`: configured, so it is offered
 /// whatever this machine's PATH holds.
 fn with_uploaders(h: &mut Harness, bin: &Path) {
-    let d = &mut h.ctx.config.delivery;
+    let d = &mut h.app.ctx.config.delivery;
     d.uploader = "s3:a".into();
     for name in ["a", "b"] {
         d.s3.insert(
@@ -987,8 +1031,8 @@ fn with_uploaders(h: &mut Harness, bin: &Path) {
 }
 
 fn upload_job(h: &mut Harness) -> UploadJob {
-    match h.effects.pop() {
-        Some(Effect::Upload(job)) => job,
+    match h.left.pop() {
+        Some(Needs::Upload(job)) => job,
         other => panic!("upload effect expected, got {other:?}"),
     }
 }
@@ -1027,7 +1071,7 @@ fn the_uploader_dialog_offers_the_default_then_every_other_uploader() {
             package_id: pkg,
         }
     );
-    assert_eq!(h.ui.dialog, None);
+    assert_eq!(h.app.ui.dialog, None);
     // No uploads nothing; neither does Esc in the package dialog.
     h.key(KeyCode::Char('u'));
     h.key(KeyCode::Char('1'));
@@ -1036,7 +1080,7 @@ fn the_uploader_dialog_offers_the_default_then_every_other_uploader() {
     h.key(KeyCode::Char('u'));
     h.key(KeyCode::Esc);
     h.closed_quietly();
-    assert!(h.effects.is_empty());
+    assert!(h.left.is_empty());
 
     // The artifact dialog offers the same uploaders.
     let file = h._dir.path().join("report.pdf");
@@ -1057,7 +1101,7 @@ fn an_unset_default_offers_each_configured_uploader() {
     let mut h = Harness::new();
     let bin = h._dir.path().join("no-baidupcs-go-here");
     with_uploaders(&mut h, &bin);
-    h.ctx.config.delivery.uploader = String::new();
+    h.app.ctx.config.delivery.uploader = String::new();
     with_checked_package(&mut h, "tk-none", PackageKind::Full);
     h.key(KeyCode::Char('u'));
     h.key(KeyCode::Char('1'));
@@ -1071,7 +1115,7 @@ fn an_unset_default_offers_each_configured_uploader() {
             "No"
         ]
     );
-    assert!(h.effects.is_empty());
+    assert!(h.left.is_empty());
 }
 
 /// The chosen uploader is the one `App::upload` builds and runs: here a fake
@@ -1085,7 +1129,7 @@ fn the_job_runs_with_the_chosen_uploader_and_shows_the_pwd() {
     let fake = FakeBaidupcs::install(h._dir.path()).unwrap();
     with_uploaders(&mut h, &fake.bin());
     let (id, pkg) = with_checked_package(&mut h, "tk-pan", PackageKind::Full);
-    let zip = gig_core::repo::packages::find(&h.ctx.conn, id, &pkg)
+    let zip = gig_core::repo::packages::find(&h.app.ctx.conn, id, &pkg)
         .unwrap()
         .unwrap()
         .zip_path;
@@ -1102,30 +1146,21 @@ fn the_job_runs_with_the_chosen_uploader_and_shows_the_pwd() {
     h.key(KeyCode::Char('2'));
     let job = upload_job(&mut h);
 
-    let uploader = uploader_by_name(&h.ctx.config, &h.ctx.paths, &job.uploader).unwrap();
-    assert_eq!(uploader.name(), "baidupcs");
-    let worker = upload::spawn(
-        h.ctx.paths.clone(),
-        h.ctx.config.clone(),
-        job.clone(),
-        uploader,
-    )
-    .unwrap();
-    let (done, ticks) = collect(&worker, |_, total| {
-        if total > 0 && !gate.exists() {
+    h.app.upload(job);
+    let (clip, shown) = poll_to_end(&mut h, |_, _| {
+        if !gate.exists() {
             std::fs::write(&gate, "").unwrap();
         }
     });
-    let done = done.unwrap();
-    h.refresh();
+    let done = copied(&mut h, clip);
 
     // The fake's progress lines describe 50 MiB: those are the bytes the
     // spinner row showed before the upload finished.
     assert!(
-        ticks
+        shown
             .iter()
             .any(|&(sent, total)| total == fake::SIZE && sent > 0),
-        "{ticks:?}"
+        "{shown:?}"
     );
     assert!(
         fake.calls().iter().any(|c| c.starts_with("upload ")),
@@ -1136,8 +1171,7 @@ fn the_job_runs_with_the_chosen_uploader_and_shows_the_pwd() {
     assert_eq!(done.link.as_deref(), Some(link.as_str()));
     assert_eq!(done.pwd.as_deref(), Some(fake::PWD));
     // The result line names the extraction code and carries the link.
-    let copied = Some(Ok(gig_tui::clipboard::Copied::Clipboard));
-    let r = upload::result_line(&job, &done, copied);
+    let r = h.app.ui.result.clone().expect("the result line");
     assert_eq!(r.kind, ResultKind::Done);
     assert!(
         r.text
@@ -1147,7 +1181,7 @@ fn the_job_runs_with_the_chosen_uploader_and_shows_the_pwd() {
     );
     assert_eq!(r.link.as_deref(), Some(link.as_str()));
 
-    let row = h.ui.data.order(id).unwrap();
+    let row = h.app.ui.data.order(id).unwrap();
     let p = row.packages.iter().find(|p| p.package_id == pkg).unwrap();
     assert_eq!(p.channel, Some(Channel::Pan));
     assert_eq!(p.uploader.as_deref(), Some("baidupcs"));
@@ -1173,21 +1207,24 @@ fn upload_package_shows_progress_and_delivers() {
     let job = upload_job(&mut h);
     assert_eq!(job.uploader, "s3:a");
 
-    let (result, ticks) = run_upload(&mut h, &job);
-    let done = result.unwrap();
-    assert!(ticks.contains(&(30, 30)), "{ticks:?}");
+    let (done, shown) = run_upload(&mut h, job);
+    assert!(shown.contains(&(30, 30)), "{shown:?}");
     assert!(
-        ticks.windows(2).all(|w| w[0].0 <= w[1].0),
-        "progress only grows: {ticks:?}"
+        shown.windows(2).all(|w| w[0].0 <= w[1].0),
+        "progress only grows: {shown:?}"
     );
     assert_eq!(done.link.as_deref(), Some("https://go.test/abc"));
     assert_eq!(done.order_status, Some(OrderStatus::Delivered));
-    let r = upload::result_line(&job, &done, None);
-    assert!(r.text.ends_with("order delivered"), "{}", r.text);
+    let r = h.app.ui.result.clone().expect("the result line");
+    assert_eq!(
+        r.text,
+        "uploaded tk-up-v1 \u{b7} copied \u{b7} order delivered"
+    );
+    assert_eq!(r.link.as_deref(), Some("https://go.test/abc"));
 
     // The state transition went through gig-core.
     assert_eq!(h.order("tk-up").status, OrderStatus::Delivered);
-    let row = h.ui.data.order(id).unwrap();
+    let row = h.app.ui.data.order(id).unwrap();
     let p = row.packages.iter().find(|p| p.package_id == pkg).unwrap();
     assert_eq!(p.status, PackageStatus::Sent);
     assert_eq!(p.channel, Some(Channel::Oss));
@@ -1200,7 +1237,7 @@ fn upload_package_shows_progress_and_delivers() {
 
     // Sent packages are no longer offered: an amber line, no dialog.
     h.key(KeyCode::Char('u'));
-    assert_eq!(h.ui.dialog, None);
+    assert_eq!(h.app.ui.dialog, None);
     assert_eq!(
         h.result(ResultKind::Warning),
         "/upload needs a checked package"
@@ -1220,30 +1257,29 @@ fn upload_refusals_are_shown_before_the_uploader_dialog() {
     let text = h.result(ResultKind::Refused);
     assert!(text.starts_with("needs_check: "), "{text}");
     assert!(text.contains("changed since it was checked"), "{text}");
-    assert_eq!(h.ui.dialog, None);
+    assert_eq!(h.app.ui.dialog, None);
     assert_eq!(h.order("tk-stale").status, OrderStatus::InProgress);
 }
 
 #[test]
 fn no_uploader_configured_is_an_error_not_a_panic() {
-    let h = Harness::new();
+    let mut h = Harness::new();
     // A fresh home: the default is unset.
     let job = UploadJob::new(
         UploadKind::Package {
             slug: "tk".into(),
             package_id: "tk-v1".into(),
         },
-        &h.ctx.config.delivery.uploader,
+        &h.app.ctx.config.delivery.uploader,
     );
-    let e = match uploader_by_name(&h.ctx.config, &h.ctx.paths, &job.uploader) {
+    let e = match uploader_by_name(&h.app.ctx.config, &h.app.ctx.paths, &job.uploader) {
         Ok(_) => panic!("a fresh home has no uploader"),
         Err(e) => e,
     };
-    // `App::upload` shows exactly this red line: the code, then the
-    // message verbatim.
-    let r = gig_tui::dock::ResultLine::refusal(&e);
-    assert_eq!(r.kind, ResultKind::Refused);
-    assert_eq!(r.text, format!("{}: {e}", e.code()));
+    // A red line: the code, then gig-core's message verbatim.
+    h.app.upload(job);
+    assert_eq!(h.app.ui.upload, None);
+    assert_eq!(h.result(ResultKind::Refused), format!("{}: {e}", e.code()));
 }
 
 // ---- /sent: package, then 1 Phone, 2 Other, 3 No, then the note ----
@@ -1272,7 +1308,7 @@ fn sent_by_phone_with_a_note() {
         "{}",
         o.notes
     );
-    let p = &h.ui.data.order(o.id).unwrap().packages[0];
+    let p = &h.app.ui.data.order(o.id).unwrap().packages[0];
     assert_eq!(p.channel, Some(Channel::Phone));
 }
 
@@ -1289,7 +1325,7 @@ fn sent_other_without_a_note_keeps_a_preview_order_in_progress() {
     let o = h.order("tk-prev");
     assert_eq!(o.status, OrderStatus::InProgress);
     assert!(!o.notes.contains("via other"), "an empty note writes none");
-    let p = &h.ui.data.order(o.id).unwrap().packages[0];
+    let p = &h.app.ui.data.order(o.id).unwrap().packages[0];
     assert_eq!(p.channel, Some(Channel::Other));
     assert_eq!(p.status, PackageStatus::Sent);
 }
@@ -1315,7 +1351,7 @@ fn sent_no_and_esc_record_nothing() {
     h.key(KeyCode::Esc);
     h.closed_quietly();
     assert_eq!(h.order("tk-unsent").status, OrderStatus::InProgress);
-    let p = &h.ui.data.order(id).unwrap().packages[0];
+    let p = &h.app.ui.data.order(id).unwrap().packages[0];
     assert_eq!(p.status, PackageStatus::Checked);
 }
 
@@ -1325,9 +1361,9 @@ fn upload_artifact_from_a_typed_path() {
     let bin = h._dir.path().join("no-baidupcs-go-here");
     with_uploaders(&mut h, &bin);
     let id = h.register("tk-art", None);
-    orders::start(&h.ctx, Some("tk-art")).unwrap();
-    h.refresh();
-    h.ui.selected = Some(id);
+    orders::start(&h.app.ctx, Some("tk-art")).unwrap();
+    h.app.refresh();
+    h.app.ui.selected = Some(id);
     let file = h._dir.path().join("report.pdf");
     std::fs::write(&file, "report").unwrap();
 
@@ -1344,12 +1380,11 @@ fn upload_artifact_from_a_typed_path() {
     h.key(KeyCode::Char('1'));
     let job = upload_job(&mut h);
     assert_eq!(job.label(), "Uploading report.pdf");
-    let (result, ticks) = run_upload(&mut h, &job);
-    let done = result.unwrap();
-    assert!(!ticks.is_empty());
+    let (done, shown) = run_upload(&mut h, job);
+    assert!(!shown.is_empty());
     assert_eq!(done.order_status, None);
     assert_eq!(done.link.as_deref(), Some("https://go.test/abc"));
-    let row = h.ui.data.order(id).unwrap();
+    let row = h.app.ui.data.order(id).unwrap();
     assert_eq!(row.artifacts.len(), 1);
     assert_eq!(
         row.artifacts[0].short_url.as_deref(),
@@ -1418,31 +1453,31 @@ fn pastes_type_text_and_never_run_keys() {
     let mut h = Harness::new();
     h.register("tk-paste", Some(1000));
     // In the list a paste does nothing: no `s`, `x` or `A` runs.
-    h.ui.handle_paste("start x Archive\ny");
-    assert_eq!(h.ui.dialog, None);
+    h.app.ui.handle_paste("start x Archive\ny");
+    assert_eq!(h.app.ui.dialog, None);
     assert_eq!(h.order("tk-paste").status, OrderStatus::Queued);
     // Into the cancel form: the newline does not submit, `y` is text.
     h.key(KeyCode::Char('x'));
-    h.ui.handle_paste("client left\ny\n");
+    h.app.ui.handle_paste("client left\ny\n");
     assert_eq!(h.form().get("reason"), "client left y");
     assert_eq!(h.order("tk-paste").status, OrderStatus::Queued);
     // Nor into a dialog: a pasted digit chooses nothing.
     h.key(KeyCode::Enter);
-    h.ui.handle_paste("1");
-    assert!(h.ui.dialog.is_some());
+    h.app.ui.handle_paste("1");
+    assert!(h.app.ui.dialog.is_some());
     h.key(KeyCode::Esc);
     assert_eq!(h.order("tk-paste").status, OrderStatus::Queued);
     // Into the filter.
     h.key(KeyCode::Char('f'));
-    assert_eq!(h.ui.focus, Focus::Input(InputMode::Filter));
-    h.ui.handle_paste("tk-pa\n");
-    assert_eq!(h.ui.filter(), "tk-pa");
+    assert_eq!(h.app.ui.focus, Focus::Input(InputMode::Filter));
+    h.app.ui.handle_paste("tk-pa\n");
+    assert_eq!(h.app.ui.filter(), "tk-pa");
     // Chords type nothing into the filter; Ctrl+U clears it.
-    h.ui.handle_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL));
-    h.ui.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT));
-    assert_eq!(h.ui.filter(), "tk-pa");
-    h.ui.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
-    assert_eq!(h.ui.filter(), "");
+    h.ctrl('h');
+    h.route(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT));
+    assert_eq!(h.app.ui.filter(), "tk-pa");
+    h.ctrl('u');
+    assert_eq!(h.app.ui.filter(), "");
 }
 
 // ---- every form: a refused value shows under its field, nothing written ----
@@ -1465,13 +1500,13 @@ fn refused_under(h: &mut Harness, label: &str, says: &str) {
 // The form's own check catches most values before any call; gig-core
 // still decides, and its refusal names the field. This submits the docked
 // form as `form_key` does once its checks pass, so a value only gig-core
-// refuses reaches it with the form waiting to come back.
+// refuses reaches it with the form waiting to come back; the call then
+// runs as the app runs every call.
 fn submit_past_checks(h: &mut Harness, action: impl Fn(&Form) -> Action) {
-    let form = h.ui.form.take().expect("a docked form");
+    let form = h.app.ui.form.take().expect("a docked form");
     let call = action(&form);
-    h.ui.last_form = Some(form);
-    actions::perform(&h.ctx, &mut h.ui, &call);
-    h.refresh();
+    h.app.ui.last_form = Some(form);
+    assert_eq!(h.app.settle(Outcome::Act(Effect::Call(call))), None);
 }
 
 #[test]
@@ -1607,7 +1642,7 @@ fn the_change_form_refuses_a_delta_that_has_no_price_or_goes_below_zero() {
     h.key(KeyCode::Esc);
     h.key(KeyCode::Char('1'));
     let id = h.register("tk-small", Some(80_000));
-    h.ui.selected = Some(id);
+    h.app.ui.selected = Some(id);
     h.key(KeyCode::Char('c'));
     h.chars("drop most");
     h.key(KeyCode::Tab);
@@ -1632,7 +1667,14 @@ fn the_change_form_refuses_an_empty_description_and_a_bad_delta() {
     h.chars("2o");
     h.ctrl('s');
     refused_under(&mut h, "price delta", "invalid amount \"2o\"");
-    assert!(h.ui.data.order(id).unwrap().requirement_changes.is_empty());
+    assert!(h
+        .app
+        .ui
+        .data
+        .order(id)
+        .unwrap()
+        .requirement_changes
+        .is_empty());
     assert_eq!(h.order("tk-chg").price_minor, Some(1000));
 }
 
@@ -1673,7 +1715,7 @@ fn the_scorecard_form_refuses_counts_under_them() {
     h.chars("-1");
     h.ctrl('s');
     refused_under(&mut h, "decisions", "decisions must not be negative");
-    assert_eq!(h.ui.data.order(id).unwrap().scorecard, None);
+    assert_eq!(h.app.ui.data.order(id).unwrap().scorecard, None);
 }
 
 // Every message gig-core words after a scorecard field lands under it.
@@ -1700,7 +1742,7 @@ fn the_scorecard_form_puts_each_count_refusal_under_its_field() {
         h.chars(typed);
         h.ctrl('s');
         refused_under(&mut h, label, says);
-        assert_eq!(h.ui.data.order(id).unwrap().scorecard, None, "{label}");
+        assert_eq!(h.app.ui.data.order(id).unwrap().scorecard, None, "{label}");
     }
 }
 
@@ -1722,7 +1764,7 @@ fn the_scorecard_form_puts_gig_cores_score_refusal_under_the_score() {
         note: f.get("note"),
     });
     refused_under(&mut h, "score", "score must be 1..5");
-    assert_eq!(h.ui.data.order(id).unwrap().scorecard, None);
+    assert_eq!(h.app.ui.data.order(id).unwrap().scorecard, None);
 }
 
 #[test]
@@ -1750,12 +1792,12 @@ fn the_new_order_form_refuses_under_the_field_gig_core_names() {
     h.backspaces(2);
     h.chars("Fresh");
     // gig-core refuses a slug whose project directory is already there.
-    let dev = h.ctx.config.general.dev_root.join("tk-fresh");
+    let dev = h.app.ctx.config.general.dev_root.join("tk-fresh");
     std::fs::create_dir_all(&dev).unwrap();
     h.key(KeyCode::Backspace);
     h.ctrl('s');
     refused_under(&mut h, "slug", "already exists; pass --adopt");
-    assert!(h.ui.data.orders.is_empty(), "nothing registered");
+    assert!(h.app.ui.data.orders.is_empty(), "nothing registered");
     assert_eq!(std::fs::read_dir(&dev).unwrap().count(), 0);
     std::fs::remove_dir(&dev).unwrap();
     // gig-core's own refusals of the title, the price and the type.
@@ -1776,7 +1818,7 @@ fn the_new_order_form_refuses_under_the_field_gig_core_names() {
     refused_under(&mut h, "price", "price must not be negative");
     submit_past_checks(&mut h, new_order("Fresh", "", "poster"));
     refused_under(&mut h, "type", "poster");
-    assert!(h.ui.data.orders.is_empty(), "nothing registered");
+    assert!(h.app.ui.data.orders.is_empty(), "nothing registered");
     assert!(!dev.exists());
 }
 
@@ -1789,27 +1831,27 @@ fn the_draft_and_promote_forms_refuse_a_taken_slug() {
     h.chars("tk-order");
     h.ctrl('s');
     refused_under(&mut h, "slug", "an order named tk-order already exists");
-    assert_eq!(h.ui.data.drafts.len(), 0);
+    assert_eq!(h.app.ui.data.drafts.len(), 0);
     h.key(KeyCode::Esc);
     h.key(KeyCode::Char('1'));
     // A draft to promote, whose project directory is already taken: the
     // refusal sits under the locked slug, and the draft stays open.
-    drafts_new(&h.ctx, "tk-promo");
-    h.refresh();
-    let id = h.ui.data.open_drafts().next().unwrap().id;
-    h.ui.selected_draft = Some(id);
-    std::fs::create_dir_all(h.ctx.config.general.dev_root.join("tk-promo")).unwrap();
+    drafts_new(&h.app.ctx, "tk-promo");
+    h.app.refresh();
+    let id = h.app.ui.data.open_drafts().next().unwrap().id;
+    h.app.ui.selected_draft = Some(id);
+    std::fs::create_dir_all(h.app.ctx.config.general.dev_root.join("tk-promo")).unwrap();
     h.key(KeyCode::Char('P'));
     h.ctrl('s');
     refused_under(&mut h, "slug", "already exists");
     assert!(h.form().field("slug").unwrap().locked);
-    assert_eq!(h.ui.data.open_drafts().count(), 1);
-    assert_eq!(h.ui.data.orders.len(), 1);
+    assert_eq!(h.app.ui.data.open_drafts().count(), 1);
+    assert_eq!(h.app.ui.data.orders.len(), 1);
     // A draft directory left on disk without its row: gig-core refuses the
     // new draft's slug.
     h.key(KeyCode::Esc);
     h.closed_quietly();
-    std::fs::create_dir_all(h.ctx.config.general.drafts_dir().join("tk-stray")).unwrap();
+    std::fs::create_dir_all(h.app.ctx.config.general.drafts_dir().join("tk-stray")).unwrap();
     h.key(KeyCode::Char('D'));
     h.chars("tk-stray");
     h.ctrl('s');
@@ -1822,7 +1864,7 @@ fn the_draft_and_promote_forms_refuse_a_taken_slug() {
         project_type: "poster".into(),
     });
     refused_under(&mut h, "type", "unknown ProjectType: \"poster\"");
-    assert_eq!(h.ui.data.drafts.len(), 1);
+    assert_eq!(h.app.ui.data.drafts.len(), 1);
 }
 
 // The draft was dropped elsewhere (the CLI, an agent) while its promote
@@ -1830,15 +1872,15 @@ fn the_draft_and_promote_forms_refuse_a_taken_slug() {
 #[test]
 fn promoting_a_draft_dropped_meanwhile_is_refused_under_the_slug() {
     let mut h = Harness::new();
-    drafts_new(&h.ctx, "tk-gone");
-    h.refresh();
-    let id = h.ui.data.open_drafts().next().unwrap().id;
-    h.ui.selected_draft = Some(id);
+    drafts_new(&h.app.ctx, "tk-gone");
+    h.app.refresh();
+    let id = h.app.ui.data.open_drafts().next().unwrap().id;
+    h.app.ui.selected_draft = Some(id);
     h.key(KeyCode::Char('P'));
-    gig_core::services::drafts::drop(&h.ctx, "tk-gone", "no budget", true).unwrap();
+    gig_core::services::drafts::drop(&h.app.ctx, "tk-gone", "no budget", true).unwrap();
     h.ctrl('s');
     refused_under(&mut h, "slug", "draft tk-gone is dropped");
-    assert!(h.ui.data.orders.is_empty());
+    assert!(h.app.ui.data.orders.is_empty());
 }
 
 #[test]
@@ -1847,9 +1889,9 @@ fn the_artifact_form_refuses_a_path_under_it() {
     let bin = h._dir.path().join("no-baidupcs-go-here");
     with_uploaders(&mut h, &bin);
     let id = h.register("tk-dir", None);
-    orders::start(&h.ctx, Some("tk-dir")).unwrap();
-    h.refresh();
-    h.ui.selected = Some(id);
+    orders::start(&h.app.ctx, Some("tk-dir")).unwrap();
+    h.app.refresh();
+    h.app.ui.selected = Some(id);
     // An empty path is refused before any call.
     h.key(KeyCode::Char('U'));
     h.key(KeyCode::Enter);
@@ -1864,13 +1906,13 @@ fn the_artifact_form_refuses_a_path_under_it() {
     h.chars("/missing.pdf");
     h.key(KeyCode::Enter);
     refused_under(&mut h, "path", "missing.pdf is not accessible");
-    assert!(h.ui.data.order(id).unwrap().artifacts.is_empty());
+    assert!(h.app.ui.data.order(id).unwrap().artifacts.is_empty());
     // A closed order is no fault of the path: the line says so, and no
     // field is marked.
     std::fs::write(dir.join("fine.pdf"), "pdf").unwrap();
     h.backspaces("missing.pdf".len());
     h.chars("fine.pdf");
-    orders::cancel(&h.ctx, Some("tk-dir"), "gone", true).unwrap();
+    orders::cancel(&h.app.ctx, Some("tk-dir"), "gone", true).unwrap();
     h.key(KeyCode::Enter);
     let r = h.result(ResultKind::Refused);
     assert!(r.starts_with("invalid_state: "), "{r}");

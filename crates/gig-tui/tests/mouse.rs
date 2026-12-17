@@ -6,7 +6,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use gig_core::config::{Config, Paths, Tui};
 use gig_core::db;
 use gig_core::services::Ctx;
-use gig_tui::app::{App, Outcome, View};
+use gig_tui::app::{App, Needs, View};
+use gig_tui::data::Calendar;
 use gig_tui::dock::{Focus, InputMode};
 use gig_tui::theme::{Appearance, ColorMode};
 use gig_tui::themes::Catalog;
@@ -44,6 +45,7 @@ fn app_in(dir: &Path, settings: &Tui) -> App {
         catalog,
         ColorMode::TrueColor,
         appearance,
+        Calendar::Local,
     );
     app.refresh();
     app
@@ -69,7 +71,7 @@ fn find(screen: &[String], needle: &str) -> (u16, u16) {
 }
 
 /// Draw, click `needle`, then settle what needs no terminal.
-fn click(app: &mut App, needle: &str, now: Instant) -> Option<Outcome> {
+fn click(app: &mut App, needle: &str, now: Instant) -> Option<Needs> {
     let (x, y) = find(&draw(app), needle);
     let ev = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -81,7 +83,7 @@ fn click(app: &mut App, needle: &str, now: Instant) -> Option<Outcome> {
     app.settle(outcome)
 }
 
-fn press(app: &mut App, code: KeyCode, mods: KeyModifiers) -> Option<Outcome> {
+fn press(app: &mut App, code: KeyCode, mods: KeyModifiers) -> Option<Needs> {
     let outcome = app.ui.handle_key(KeyEvent::new(code, mods));
     app.settle(outcome)
 }
@@ -170,7 +172,7 @@ fn the_status_line_switches_views_and_the_input_box_takes_a_command() {
     app.settle(out);
     assert!(app.ui.form.is_some());
     let out = app.ui.handle_mouse(at(3), t0 + second);
-    assert!(matches!(app.settle(out), Some(Outcome::Act(_))));
+    assert_eq!(app.settle(out), None);
     assert!(app.ui.form.is_none());
 }
 
@@ -285,19 +287,6 @@ fn register(app: &mut App, slug: &str, title: &str) -> i64 {
     created.order.id
 }
 
-// A click, then what the loop does with a gig-core call: run it and
-// refresh, as `App::apply` does.
-fn click_and_run(app: &mut App, needle: &str, now: Instant) -> Option<Outcome> {
-    match click(app, needle, now) {
-        Some(Outcome::Act(gig_tui::actions::Effect::Call(action))) => {
-            gig_tui::actions::perform(&app.ctx, &mut app.ui, &action);
-            app.refresh();
-            None
-        }
-        other => other,
-    }
-}
-
 #[test]
 fn detail_items_focus_on_click_and_open_their_dialog_on_a_double_click() {
     let dir = TempDir::new().unwrap();
@@ -338,7 +327,7 @@ fn detail_items_focus_on_click_and_open_their_dialog_on_a_double_click() {
     // Its option `Mark sent by hand` checks the package through gig-core
     // and asks for the channel, as `m` does in the list.
     assert_eq!(
-        click_and_run(
+        click(
             &mut app,
             "2. Mark sent by hand",
             t0 + Duration::from_secs(3)
@@ -348,16 +337,7 @@ fn detail_items_focus_on_click_and_open_their_dialog_on_a_double_click() {
     let d = app.ui.dialog.clone().expect("the channel dialog");
     assert_eq!(d.title, "Mark a package sent");
     click(&mut app, "1. Phone", t0 + Duration::from_secs(5));
-    let out = app
-        .ui
-        .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    match app.settle(out) {
-        Some(Outcome::Act(gig_tui::actions::Effect::Call(action))) => {
-            gig_tui::actions::perform(&app.ctx, &mut app.ui, &action);
-            app.refresh();
-        }
-        other => panic!("the sent call, got {other:?}"),
-    }
+    assert_eq!(press(&mut app, KeyCode::Enter, KeyModifiers::NONE), None);
     let r = app.ui.result.clone().expect("a result line");
     assert!(
         r.text

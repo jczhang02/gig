@@ -131,6 +131,7 @@ Targets decided in issue 07: in Detail a click on a package, artifact or link ro
 - Render tests with ratatui's `TestBackend` for every view and dock state at 60x16, 80x24, 120x36 and 200x50, for every built-in theme: no cell outside the frame, no panic, key texts present.
 - Snapshot artifact: `cargo test -p gig-tui --test shots` renders the fixture database at 80x24 and 120x36 in gig-dark and gig-light, every view and dock state, and writes SVG files to `target/tui-shots/`. The same files go into PR descriptions.
 - Action tests through gig-core in a temp `GIG_HOME`: each dialog option, each form submit and refusal; uploads through a `folder:` uploader (**Folder Copy**, a real filesystem target) on the worker thread.
+- Every harness (actions, uploads, mouse, settings, the snapshot artifact) drives the app's own routing: `UiState::handle_key` or `handle_mouse`, then `App::settle`, which runs the gig-core call and the refresh after it. Only what needs the real terminal, the clipboard or an uploader comes back (`app::Needs`: quit, repaint, `$EDITOR`, a copy, an upload); the test stands in for it. No harness copies the routing or the refresh.
 - Theme tests: contrast thresholds over every built-in, chip colours, OSC 11 reply parsing (`rgb:1e1e/1e1e/2e2e` and short forms, BEL and ST terminators), the dark/light split by relative luminance, the timeout path.
 
 ## 11. Out of scope
