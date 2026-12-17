@@ -11,6 +11,7 @@ repository.workspace = true
 [dependencies]
 gig-core = { path = "../gig-core" }
 ratatui = { workspace = true }
+ratatui-textarea = { workspace = true }
 crossterm = { workspace = true }
 unicode-width = { workspace = true }
 unicode-segmentation = { workspace = true }

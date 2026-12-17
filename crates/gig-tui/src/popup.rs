@@ -1,235 +1,18 @@
-//! Action popups: forms, messages (an upload's link, a new order's files,
-//! a NOTES.md tail) and upload progress. Confirmations are numbered dialogs
-//! in the dock (`dialog`). Pure state plus drawing; the gig-core calls and
-//! the $EDITOR round trip live in `actions` and `app`.
+//! Action popups: messages (an upload's link, a new order's files, a
+//! NOTES.md tail) and upload progress. Confirmations are numbered dialogs
+//! and forms are docked in the dock (`dialog`, `form`). Pure state plus
+//! drawing; the gig-core calls live in `actions` and `app`.
 
-use crate::actions::FormKind;
-use crate::mouse::{Hits, Pane, Target};
+use crate::mouse::{Hits, Pane};
 use crate::text;
 use crate::theme::Theme;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use ratatui::Frame;
 use std::cell::Cell;
-
-/// One input of a form.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Field {
-    pub label: String,
-    pub kind: FieldKind,
-    /// Shown but not editable (the slug when promoting a draft).
-    pub locked: bool,
-    /// Validation message drawn under the field; submit is refused
-    /// while any field has one.
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FieldKind {
-    /// Single line typed in place.
-    Text(String),
-    /// One of `options`; Left/Right/Space cycle.
-    Select { options: Vec<String>, idx: usize },
-    /// Space toggles.
-    Toggle(bool),
-    /// Multi-line text edited in $EDITOR (Enter opens it).
-    Editor(String),
-}
-
-impl Field {
-    pub fn text(label: &str, value: impl Into<String>) -> Self {
-        Self::new(label, FieldKind::Text(value.into()))
-    }
-
-    pub fn select(label: &str, options: &[&str], selected: &str) -> Self {
-        let idx = options.iter().position(|o| *o == selected).unwrap_or(0);
-        Self::new(
-            label,
-            FieldKind::Select {
-                options: options.iter().map(|s| s.to_string()).collect(),
-                idx,
-            },
-        )
-    }
-
-    pub fn toggle(label: &str, on: bool) -> Self {
-        Self::new(label, FieldKind::Toggle(on))
-    }
-
-    pub fn editor(label: &str, value: impl Into<String>) -> Self {
-        Self::new(label, FieldKind::Editor(value.into()))
-    }
-
-    fn new(label: &str, kind: FieldKind) -> Self {
-        Self {
-            label: label.to_string(),
-            kind,
-            locked: false,
-            error: None,
-        }
-    }
-
-    pub fn locked(mut self) -> Self {
-        self.locked = true;
-        self
-    }
-
-    /// Text value of the field: the typed text, the chosen option, or
-    /// "yes"/"no" for a toggle.
-    pub fn value(&self) -> &str {
-        match &self.kind {
-            FieldKind::Text(s) | FieldKind::Editor(s) => s,
-            FieldKind::Select { options, idx } => options.get(*idx).map_or("", String::as_str),
-            FieldKind::Toggle(on) => {
-                if *on {
-                    "yes"
-                } else {
-                    "no"
-                }
-            }
-        }
-    }
-
-    pub fn is_on(&self) -> bool {
-        matches!(self.kind, FieldKind::Toggle(true))
-    }
-}
-
-/// A form: labelled fields, one focused, submitted with Enter.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Form {
-    pub title: String,
-    pub kind: FormKind,
-    pub fields: Vec<Field>,
-    pub focus: usize,
-    // The values it opened with: Esc on a form that differs asks before
-    // dropping what was typed.
-    initial: Vec<String>,
-}
-
-impl Form {
-    pub fn new(title: impl Into<String>, kind: FormKind, fields: Vec<Field>) -> Self {
-        let initial = fields.iter().map(|f| f.value().to_string()).collect();
-        let mut f = Self {
-            title: title.into(),
-            kind,
-            fields,
-            focus: 0,
-            initial,
-        };
-        if f.fields.first().is_some_and(|x| x.locked) {
-            f.move_focus(1);
-        }
-        f
-    }
-
-    pub fn changed(&self) -> bool {
-        self.fields
-            .iter()
-            .map(Field::value)
-            .ne(self.initial.iter().map(String::as_str))
-    }
-
-    /// Value of the field labelled `label`; empty when absent.
-    pub fn get(&self, label: &str) -> &str {
-        self.field(label).map_or("", Field::value)
-    }
-
-    pub fn field(&self, label: &str) -> Option<&Field> {
-        self.fields.iter().find(|f| f.label == label)
-    }
-
-    pub fn field_mut(&mut self, label: &str) -> Option<&mut Field> {
-        self.fields.iter_mut().find(|f| f.label == label)
-    }
-
-    /// Replace the focused-or-named field's text (used after $EDITOR returns).
-    pub fn set_text(&mut self, idx: usize, value: String) {
-        if let Some(f) = self.fields.get_mut(idx) {
-            match &mut f.kind {
-                FieldKind::Text(s) | FieldKind::Editor(s) => *s = value,
-                _ => {}
-            }
-        }
-    }
-
-    /// Pasted text (newlines already removed) into the focused text field.
-    pub fn paste(&mut self, text: &str) {
-        if let Some(f) = self.fields.get_mut(self.focus) {
-            if let (false, FieldKind::Text(s)) = (f.locked, &mut f.kind) {
-                s.push_str(text);
-            }
-        }
-    }
-
-    /// Move to the next (or previous) unlocked field, wrapping.
-    fn move_focus(&mut self, delta: isize) {
-        let n = self.fields.len();
-        if n == 0 {
-            return;
-        }
-        for step in 1..=n {
-            let i = (self.focus as isize + delta * step as isize).rem_euclid(n as isize) as usize;
-            if !self.fields[i].locked {
-                self.focus = i;
-                return;
-            }
-        }
-    }
-
-    fn key(&mut self, key: KeyEvent) -> PopupKey {
-        match key.code {
-            KeyCode::Tab | KeyCode::Down => self.move_focus(1),
-            KeyCode::BackTab | KeyCode::Up => self.move_focus(-1),
-            KeyCode::Enter => {
-                return match self.fields.get(self.focus).map(|f| &f.kind) {
-                    Some(FieldKind::Editor(_)) => PopupKey::EditField(self.focus),
-                    _ => PopupKey::Submit,
-                };
-            }
-            code => {
-                let Some(f) = self.fields.get_mut(self.focus) else {
-                    return PopupKey::None;
-                };
-                if f.locked {
-                    return PopupKey::None;
-                }
-                f.error = None;
-                match (&mut f.kind, code) {
-                    (FieldKind::Text(s), KeyCode::Char(c))
-                        if !key
-                            .modifiers
-                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                    {
-                        s.push(c)
-                    }
-                    (FieldKind::Text(s), KeyCode::Backspace) => {
-                        s.pop();
-                    }
-                    (FieldKind::Select { options, idx }, KeyCode::Right | KeyCode::Char(' ')) => {
-                        *idx = (*idx + 1) % options.len().max(1)
-                    }
-                    (FieldKind::Select { options, idx }, KeyCode::Left) => {
-                        let n = options.len().max(1);
-                        *idx = (*idx + n - 1) % n
-                    }
-                    (
-                        FieldKind::Toggle(on),
-                        KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right,
-                    ) => *on = !*on,
-                    (FieldKind::Editor(_), KeyCode::Char('e')) => {
-                        return PopupKey::EditField(self.focus)
-                    }
-                    _ => {}
-                }
-            }
-        }
-        PopupKey::None
-    }
-}
 
 /// Vertical scroll of a long popup body. `max` is written by the renderer
 /// (it knows the wrapped height), so keys clamp against the last drawn size.
@@ -271,7 +54,6 @@ impl Scroll {
 /// What a popup shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Popup {
-    Form(Form),
     /// A running upload. Drawn by the blocking upload loop, which reads no
     /// keys, so it never closes by key.
     Progress {
@@ -300,10 +82,6 @@ pub enum Popup {
 pub enum PopupKey {
     None,
     Close,
-    /// Enter in a form.
-    Submit,
-    /// Open $EDITOR on the form field at this index.
-    EditField(usize),
 }
 
 impl Popup {
@@ -332,7 +110,6 @@ impl Popup {
             return PopupKey::Close;
         }
         match self {
-            Popup::Form(form) => form.key(key),
             Popup::Progress { .. } => PopupKey::None,
             Popup::Message { scroll, .. } => match key.code {
                 KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char(' ') => PopupKey::Close,
@@ -348,7 +125,7 @@ impl Popup {
 /// Frame and title colour of a popup (TUI-DESIGN.md section 12.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
-    /// Forms, information, the theme picker: `border`.
+    /// Information, the theme picker: `border`.
     Plain,
     /// A running upload: `warranty`.
     External,
@@ -465,8 +242,7 @@ pub fn open(
     }
 }
 
-/// Outer widths of section 12.1, before clamping to the frame.
-const FORM_WIDTH: u16 = 64;
+/// Outer width of section 12.1, before clamping to the frame.
 const NOTE_WIDTH: u16 = 56;
 
 /// A key hint line: keys bold `key`, labels `muted`, pairs 2 apart.
@@ -485,7 +261,6 @@ pub(crate) fn hint_line(t: &Theme, pairs: &[(&str, &str)]) -> Line<'static> {
 pub fn render(frame: &mut Frame, area: Rect, popup: &Popup, theme: &Theme, hits: &Hits) {
     let t = theme;
     let (width, tone) = match popup {
-        Popup::Form(_) => (FORM_WIDTH, Tone::Plain),
         Popup::Progress { .. } => (NOTE_WIDTH, Tone::External),
         Popup::Message { .. } => (NOTE_WIDTH, Tone::Plain),
     };
@@ -493,20 +268,6 @@ pub fn render(frame: &mut Frame, area: Rect, popup: &Popup, theme: &Theme, hits:
     // Content width inside the frame and the padding.
     let inner_w = usize::from(width.saturating_sub(2 + 4)).max(1);
     let (title, body, footer, scroll): (String, Vec<Line>, Line, Option<&Scroll>) = match popup {
-        Popup::Form(form) => (
-            form.title.clone(),
-            form_lines(form, t, inner_w),
-            hint_line(
-                t,
-                &[
-                    ("Tab", "next"),
-                    ("Space", "choose"),
-                    ("Enter", "submit"),
-                    ("Esc", "cancel"),
-                ],
-            ),
-            None,
-        ),
         Popup::Progress {
             title,
             sent,
@@ -534,25 +295,9 @@ pub fn render(frame: &mut Frame, area: Rect, popup: &Popup, theme: &Theme, hits:
     let inner = open(frame, area, width, want, &title, tone, t, hits);
     let footer_y = inner.bottom().saturating_sub(1);
     let body_h = inner.height.saturating_sub(2);
-    // Mouse: the body scrolls under the wheel; fields are clickable (a
-    // form never scrolls: forms fit by design).
+    // Mouse: the body scrolls under the wheel.
     if let Some(m) = hits.map().modal {
         hits.pane(m, Pane::Popup);
-    }
-    let band_x = inner.x.saturating_sub(PAD_X);
-    let band_w = inner.width + 2 * PAD_X;
-    if let Popup::Form(form) = popup {
-        let mut row = 0u16;
-        for (i, f) in form.fields.iter().enumerate() {
-            let h = 1 + u16::from(f.error.is_some());
-            let top = row.min(body_h);
-            let h = h.min(body_h - top);
-            hits.add(
-                Rect::new(band_x, inner.y + top, band_w, h),
-                Target::Field(i),
-            );
-            row += 1 + u16::from(f.error.is_some());
-        }
     }
     if inner.height > 0 {
         hits.hints(inner.x, footer_y, &footer, inner.right());
@@ -577,26 +322,6 @@ pub fn render(frame: &mut Frame, area: Rect, popup: &Popup, theme: &Theme, hits:
             format!("   \u{2193} {hidden} more")
         };
         footer.push_span(Span::styled(more, t.muted()));
-    }
-    // The form cursor: the real terminal cursor in the focused value.
-    if let Popup::Form(form) = popup {
-        if let Some((row, col)) = form_cursor(form, inner_w) {
-            let y = inner.y + row as u16;
-            if y < inner.y + body_h {
-                frame.set_cursor_position((inner.x + col as u16, y));
-            }
-        }
-        // The focus band spans the row inside the frame, marker included.
-        if let Some(row) = form_focus_row(form) {
-            let y = inner.y + row as u16;
-            if y < inner.y + body_h && !t.no_color() {
-                let buf = frame.buffer_mut();
-                let x0 = inner.x.saturating_sub(PAD_X);
-                for x in x0..inner.right() + PAD_X {
-                    buf[(x, y)].set_bg(t.sel);
-                }
-            }
-        }
     }
     frame.render_widget(
         Paragraph::new(body).scroll((offset, 0)),
@@ -625,8 +350,7 @@ fn fact(line: &str) -> Option<(&str, &str)> {
     is_label.then_some((k, v))
 }
 
-/// Rows of text wrapped at `width`, indented `lead` cells (the 2-cell
-/// padding that holds the form marker).
+/// Rows of text wrapped at `width`, indented by the 2-cell padding.
 fn rows(text: &str, style: Style, width: usize) -> Vec<Line<'static>> {
     text.split('\n')
         .flat_map(|l| text::wrap(l, width))
@@ -670,127 +394,6 @@ fn message_lines(lines: &[String], t: &Theme, width: usize) -> Vec<Line<'static>
             }
         } else {
             out.extend(rows(l, t.text(), width));
-        }
-    }
-    out
-}
-
-/// Label column width in forms.
-const LABEL: usize = 14;
-
-/// ASCII hint text shown in an empty, unfocused field.
-fn placeholder(label: &str) -> Option<&'static str> {
-    Some(match label {
-        "slug" => "slug, lowercase-with-dashes",
-        "title" => "short human title",
-        "price" | "amount" => "e.g. 800",
-        "price delta" => "e.g. 200 or -100",
-        "date" => "YYYY-MM-DD",
-        "material" | "path" => "~/path/to/file",
-        "platform" => "xianyu, taobao, ...",
-        _ => return None,
-    })
-}
-
-/// Row of the focused field.
-fn form_focus_row(form: &Form) -> Option<usize> {
-    let mut row = 0;
-    for (i, f) in form.fields.iter().enumerate() {
-        if i == form.focus && !f.locked {
-            return Some(row);
-        }
-        row += 1 + usize::from(f.error.is_some());
-    }
-    None
-}
-
-/// Row and column (from the content edge) of the cursor in the focused
-/// text field.
-fn form_cursor(form: &Form, width: usize) -> Option<(usize, usize)> {
-    let row = form_focus_row(form)?;
-    let f = form.fields.get(form.focus)?;
-    let FieldKind::Text(s) = &f.kind else {
-        return None;
-    };
-    let value_w = width.saturating_sub(LABEL + 2);
-    let shown = text::width(&text::tail(s, value_w.saturating_sub(1)));
-    Some((row, LABEL + 2 + shown))
-}
-
-fn form_lines(form: &Form, t: &Theme, width: usize) -> Vec<Line<'static>> {
-    let mut out = Vec::new();
-    let value_w = width.saturating_sub(LABEL + 2);
-    let italic_dim = t.dim().add_modifier(Modifier::ITALIC);
-    for (i, f) in form.fields.iter().enumerate() {
-        let focused = i == form.focus && !f.locked;
-        let label_style = if focused { t.text() } else { t.muted() };
-        let value_style = if f.locked { t.muted() } else { t.text() };
-        let mut spans = vec![
-            if focused {
-                Span::styled(crate::views::SELECTED_MARK, t.accent())
-            } else {
-                Span::raw(" ")
-            },
-            Span::raw(" "),
-            Span::styled(
-                format!("{:>LABEL$}", text::truncate(&f.label, LABEL)),
-                label_style,
-            ),
-            Span::raw("  "),
-        ];
-        match &f.kind {
-            FieldKind::Text(s) if s.is_empty() && !focused => {
-                if let Some(p) = placeholder(&f.label) {
-                    spans.push(Span::styled(p, italic_dim));
-                }
-            }
-            FieldKind::Text(s) => {
-                // Long input keeps its end (and the cursor) in view.
-                let shown = if focused {
-                    text::tail(s, value_w.saturating_sub(1))
-                } else {
-                    text::truncate(s, value_w)
-                };
-                spans.push(Span::styled(shown, value_style));
-            }
-            FieldKind::Select { options, idx } => {
-                let v = options.get(*idx).map_or("", String::as_str);
-                spans.push(Span::styled("\u{2039} ", t.muted()));
-                spans.push(Span::styled(
-                    text::truncate(v, value_w.saturating_sub(4)),
-                    value_style,
-                ));
-                spans.push(Span::styled(" \u{203a}", t.muted()));
-            }
-            FieldKind::Toggle(on) => {
-                let (box_, word) = if *on { ("[x]", "yes") } else { ("[ ]", "no") };
-                spans.push(Span::styled(box_, t.muted()));
-                spans.push(Span::styled(format!(" {word}"), value_style));
-            }
-            FieldKind::Editor(s) if s.trim().is_empty() => {
-                spans.push(Span::styled("Enter opens $EDITOR", italic_dim));
-            }
-            FieldKind::Editor(s) => {
-                let first = s.lines().next().unwrap_or("");
-                let more = s.lines().count().saturating_sub(1);
-                let tail = if more > 0 {
-                    format!("  (+{more} {})", if more == 1 { "line" } else { "lines" })
-                } else {
-                    String::new()
-                };
-                spans.push(Span::styled(
-                    text::truncate(first, value_w.saturating_sub(text::width(&tail))),
-                    value_style,
-                ));
-                spans.push(Span::styled(tail, t.muted()));
-            }
-        }
-        out.push(Line::from(spans));
-        if let Some(e) = &f.error {
-            out.push(Line::from(vec![
-                Span::raw(" ".repeat(2 + LABEL + 2)),
-                Span::styled(text::truncate(&format!("! {e}"), value_w), t.error()),
-            ]));
         }
     }
     out
@@ -854,77 +457,10 @@ fn progress_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossterm::event::KeyModifiers;
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
-    }
-
-    fn form() -> Form {
-        Form::new(
-            "t",
-            FormKind::NewDraft,
-            vec![
-                Field::text("slug", "fixed").locked(),
-                Field::text("title", ""),
-                Field::select("type", &["tool", "custom"], "custom"),
-                Field::toggle("flag", false),
-                Field::editor("words", ""),
-            ],
-        )
-    }
-
-    #[test]
-    fn focus_skips_locked_fields_and_wraps() {
-        let mut f = form();
-        assert_eq!(f.focus, 1);
-        for _ in 0..4 {
-            f.key(key(KeyCode::Tab));
-        }
-        assert_eq!(f.focus, 1, "wrapped past the locked slug");
-        f.key(key(KeyCode::BackTab));
-        assert_eq!(f.focus, 4);
-    }
-
-    #[test]
-    fn typing_selecting_toggling() {
-        let mut f = form();
-        for c in "图 q1".chars() {
-            f.key(key(KeyCode::Char(c)));
-        }
-        f.key(key(KeyCode::Backspace));
-        assert_eq!(f.get("title"), "图 q");
-        f.key(key(KeyCode::Tab));
-        f.key(key(KeyCode::Right));
-        assert_eq!(f.get("type"), "tool");
-        f.key(key(KeyCode::Left));
-        assert_eq!(f.get("type"), "custom");
-        f.key(key(KeyCode::Tab));
-        f.key(key(KeyCode::Char(' ')));
-        assert!(f.field("flag").unwrap().is_on());
-        f.key(key(KeyCode::Tab));
-        assert_eq!(f.key(key(KeyCode::Enter)), PopupKey::EditField(4));
-        f.set_text(4, "a\nb".into());
-        assert_eq!(f.get("words"), "a\nb");
-        f.key(key(KeyCode::Tab));
-        assert_eq!(f.key(key(KeyCode::Enter)), PopupKey::Submit);
-        assert_eq!(f.get("slug"), "fixed");
-    }
-
-    #[test]
-    fn a_form_knows_when_it_differs_from_how_it_opened() {
-        let mut f = form();
-        assert!(!f.changed());
-        f.key(key(KeyCode::Char('x')));
-        assert!(f.changed());
-        f.key(key(KeyCode::Backspace));
-        assert!(!f.changed(), "typed and deleted again");
-        f.key(key(KeyCode::Tab));
-        f.key(key(KeyCode::Right));
-        assert!(f.changed(), "another option");
-        f.key(key(KeyCode::Left));
-        assert!(!f.changed());
-        f.set_text(4, "words".into());
-        assert!(f.changed(), "text back from $EDITOR");
     }
 
     #[test]
@@ -932,7 +468,6 @@ mod tests {
         use ratatui::backend::TestBackend;
         use ratatui::Terminal;
         let popups = [
-            Popup::Form(form()),
             Popup::message("m", vec!["x".repeat(300)]),
             Popup::Progress {
                 title: "uploading a-v1".into(),
@@ -956,26 +491,6 @@ mod tests {
                 let text: String = buf.content().iter().map(|c| c.symbol()).collect();
                 assert!(text.contains('\u{256d}'), "rounded corner at {w}x{h}");
             }
-        }
-        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        term.draw(|f| render(f, f.area(), &popups[0], &Theme::DARK, &Hits::default()))
-            .unwrap();
-        let text: String = term
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|c| c.symbol())
-            .collect();
-        for label in [
-            "slug",
-            "title",
-            "\u{2039} custom \u{203a}",
-            "[ ] no",
-            "Enter opens $EDITOR",
-            "Esc cancel",
-        ] {
-            assert!(text.contains(label), "{label}");
         }
     }
 

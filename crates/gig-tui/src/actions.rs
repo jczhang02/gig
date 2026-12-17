@@ -12,19 +12,21 @@ use crate::app::UiState;
 use crate::data::OrderRow;
 use crate::dialog::{Dialog, Fact, Then, Tone};
 use crate::dock::ResultLine;
-use crate::popup::{Field, Form, Popup, PopupKey};
+use crate::form::{Field, Form, FormKey};
+use crate::popup::{Popup, PopupKey};
 use crate::upload::{self, UploadJob, UploadKind};
 use crate::views::status_word;
+use gig_core::clock;
 use gig_core::config::Delivery;
 use gig_core::delivery::{DryRunUploader, UploaderName};
 use gig_core::models::{Channel, Draft, OrderStatus, PackageKind, ProjectType};
 use gig_core::money::{format_minor, parse_amount};
 use gig_core::repo::orders as repo_orders;
-use gig_core::services::{archive, artifacts, drafts, orders, packages, Ctx};
+use gig_core::services::{archive, artifacts, drafts, orders, packages, validate_slug, Ctx};
 use gig_core::{Error, Result};
 use std::path::PathBuf;
 
-/// Which form a popup is, and the order it belongs to.
+/// Which form is docked, and the order it belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormKind {
     Paid {
@@ -34,6 +36,9 @@ pub enum FormKind {
         slug: String,
     },
     Change {
+        slug: String,
+    },
+    Note {
         slug: String,
     },
     Scorecard {
@@ -157,12 +162,8 @@ pub enum Effect {
     Refresh,
     /// Run a gig-core call (`perform`), then refresh.
     Call(Action),
-    /// Open $EDITOR on field `index` of the open form.
+    /// Ctrl+E: open $EDITOR on field `index` of the docked form.
     EditField(usize),
-    /// Open $EDITOR on an empty note for this order, then `orders::note`.
-    EditNote {
-        slug: String,
-    },
     /// Open $EDITOR on a file in place (JOB.md), then refresh.
     EditFile(PathBuf),
     /// Put a link on the clipboard, or show it when there is none.
@@ -214,9 +215,13 @@ pub fn draft_notes(ui: &mut UiState) {
     });
 }
 
+// The form docks in place of the input box and takes every key, as a
+// dialog does.
 pub fn open(ui: &mut UiState, form: Form) {
     ui.dialog = None;
-    ui.popup = Some(Popup::Form(form));
+    ui.focus = crate::dock::Focus::List;
+    ui.command.clear();
+    ui.form = Some(form);
 }
 
 fn price_fact(o: &gig_core::models::Order, rest: String) -> Fact {
@@ -519,118 +524,179 @@ fn require_uploader(default: &str, names: Vec<String>) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// A key while a popup is open. Esc closes any popup; a form with changes
-/// asks first.
+/// A key while a popup (a message, upload progress) is open: Esc, Enter,
+/// q or Space close a message, the scroll keys scroll it.
 pub fn popup_key(ui: &mut UiState, key: crossterm::event::KeyEvent) -> Effect {
     let Some(popup) = ui.popup.as_mut() else {
         return Effect::None;
     };
-    let left = match &*popup {
-        Popup::Form(form) => Some(form.focus),
-        _ => None,
+    if popup.handle_key(key) == PopupKey::Close {
+        ui.popup = None;
+    }
+    Effect::None
+}
+
+// Leaving a filled field checks it, so a refused value shows before
+// submit; Esc on a changed form asks first, as typing is work to lose.
+pub fn form_key(ui: &mut UiState, key: crossterm::event::KeyEvent) -> Effect {
+    let Some(form) = ui.form.as_mut() else {
+        return Effect::None;
     };
-    let out = popup.handle_key(key);
-    // Leaving the slug field checks it, so the error shows before submit
-    // (section 12.3). An empty slug is only reported on submit.
-    if let (Some(from), Some(Popup::Form(form))) = (left, ui.popup.as_ref()) {
-        let is_slug = form.fields.get(from).is_some_and(|f| f.label == "slug");
-        if form.focus != from && is_slug && !form.fields[from].value().trim().is_empty() {
-            let mut form = form.clone();
-            validate(ui, &mut form);
-            ui.popup = Some(Popup::Form(form));
-        }
+    let from = form.focus;
+    let out = form.key(key);
+    if form.focus != from {
+        check_left(ui, from);
     }
     match out {
-        PopupKey::None => Effect::None,
-        PopupKey::Close => {
-            match ui.popup.take() {
-                Some(Popup::Form(form)) if form.changed() => ui.open_dialog(discard_dialog(form)),
+        FormKey::None => Effect::None,
+        FormKey::Editor(i) => Effect::EditField(i),
+        FormKey::Close => {
+            match ui.form.take() {
+                Some(form) if form.changed() => ui.open_dialog(discard_dialog(form)),
                 _ => ui.last_form = None,
             }
             Effect::None
         }
-        PopupKey::EditField(i) => Effect::EditField(i),
-        PopupKey::Submit => match ui.popup.take() {
-            Some(Popup::Form(form)) => {
-                let kept = form.clone();
-                let effect = submit(ui, form);
-                // Kept until the call succeeds (see `perform`).
+        FormKey::Submit => {
+            let Some(form) = ui.form.take() else {
+                return Effect::None;
+            };
+            let kept = form.clone();
+            let effect = submit(ui, form);
+            // Kept until the call succeeds (see `perform`).
+            if matches!(effect, Effect::Call(_)) {
                 ui.last_form = Some(kept);
-                effect
             }
-            other => {
-                ui.popup = other;
-                Effect::None
-            }
-        },
+            effect
+        }
     }
 }
 
 /// A click on form field `i` (a locked field keeps the focus where it
-/// is). Leaving a filled slug field checks it, as Tab does.
+/// is). Leaving a filled field checks it, as Tab does.
 pub fn focus_field(ui: &mut UiState, i: usize) {
-    let Some(Popup::Form(form)) = ui.popup.as_mut() else {
+    let Some(form) = ui.form.as_mut() else {
         return;
     };
-    if form.fields.get(i).is_none_or(|f| f.locked) || form.focus == i {
-        return;
-    }
     let from = form.focus;
-    form.focus = i;
-    let is_slug = form.fields.get(from).is_some_and(|f| f.label == "slug");
-    if is_slug && !form.fields[from].value().trim().is_empty() {
-        let mut form = form.clone();
-        validate(ui, &mut form);
-        ui.popup = Some(Popup::Form(form));
+    form.focus_on(i);
+    if form.focus != from {
+        check_left(ui, from);
     }
 }
 
-/// Checks that need no database round trip: the slug of a new order or
-/// draft is valid and free. Each problem is set on its field; true when
-/// there is none.
-fn validate(ui: &UiState, form: &mut Form) -> bool {
-    let taken: Vec<&str> = match form.kind {
-        FormKind::NewOrder => ui
-            .data
-            .orders
-            .iter()
-            .map(|r| r.order.slug.as_str())
-            .collect(),
-        FormKind::NewDraft => ui.data.drafts.iter().map(|d| d.slug.as_str()).collect(),
-        _ => return true,
+// An empty field is only reported on submit: tabbing past it is not an
+// answer yet.
+fn check_left(ui: &mut UiState, from: usize) {
+    let Some(form) = ui.form.as_ref() else {
+        return;
     };
-    let Some(field) = form.field_mut("slug") else {
-        return true;
+    let Some(field) = form.fields.get(from) else {
+        return;
     };
-    if field.locked {
-        return true;
+    if field.value().trim().is_empty() {
+        return;
     }
-    let slug = field.value().trim().to_string();
-    field.error = if slug.is_empty() {
-        Some("slug is required".into())
-    } else if gig_core::services::validate_slug(&slug).is_err() {
-        Some("lowercase letters, digits, - _ . only".into())
-    } else if taken.contains(&slug.as_str()) {
-        Some("slug already exists".into())
-    } else {
-        None
-    };
-    field.error.is_none()
+    let error = check(ui, &form.kind, field)
+        .err()
+        .map(|e| field_message(&e));
+    if let Some(f) = ui.form.as_mut().and_then(|f| f.fields.get_mut(from)) {
+        f.error = error;
+    }
+}
+
+// gig-core's messages name the counts by these, not by the form's labels.
+const COUNTS: [(&str, &str); 4] = [
+    ("decisions", "decisions"),
+    ("repeat qs", "repeat_questions"),
+    ("cleanups", "cleanups"),
+    ("report reworks", "report_reworks"),
+];
+
+fn core_name(label: &str) -> Option<&'static str> {
+    COUNTS.iter().find(|(l, _)| *l == label).map(|(_, n)| *n)
+}
+
+// gig-core's own parsers (and the snapshot's slugs), so a value gig-core
+// would refuse is caught before anything is written.
+fn check(ui: &UiState, kind: &FormKind, field: &Field) -> Result<()> {
+    if field.locked {
+        return Ok(());
+    }
+    let value = field.value();
+    let v = value.trim();
+    match (kind, field.label.as_str()) {
+        (FormKind::NewOrder | FormKind::NewDraft, "slug") => {
+            validate_slug(v)?;
+            if slug_taken(ui, kind, v) {
+                return Err(Error::InvalidInput("slug already exists".into()));
+            }
+        }
+        (FormKind::Price { .. }, "amount") => {
+            parse_amount(v)?;
+        }
+        (_, "amount" | "price" | "price delta") if !v.is_empty() => {
+            parse_amount(v)?;
+        }
+        (FormKind::Paid { .. }, "date") if !v.is_empty() => {
+            clock::parse_date(v)?;
+        }
+        (FormKind::Scorecard { .. }, label) => {
+            if let Some(name) = core_name(label) {
+                count(name, v)?;
+            }
+        }
+        (FormKind::Artifact { .. }, "path") if v.is_empty() => {
+            return Err(Error::InvalidInput("path is empty".into()));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn slug_taken(ui: &UiState, kind: &FormKind, slug: &str) -> bool {
+    match kind {
+        FormKind::NewOrder => ui.data.orders.iter().any(|r| r.order.slug == slug),
+        FormKind::NewDraft => ui.data.drafts.iter().any(|d| d.slug == slug),
+        _ => false,
+    }
+}
+
+// Without the `invalid input:` gig-core's display adds: the result line
+// keeps the code, and the field has few cells.
+pub fn field_message(e: &Error) -> String {
+    match e {
+        Error::InvalidInput(m) => m.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Every field checked, each problem set on its field; the first one
+/// back for the result line.
+fn validate(ui: &UiState, form: &mut Form) -> Option<Error> {
+    let mut first = None;
+    for i in 0..form.fields.len() {
+        let result = check(ui, &form.kind, &form.fields[i]);
+        let f = &mut form.fields[i];
+        f.error = result.as_ref().err().map(field_message);
+        if let (Err(e), None) = (result, &first) {
+            first = Some((i, e));
+        }
+    }
+    let (i, e) = first?;
+    form.focus_on(i);
+    Some(e)
 }
 
 /// A submitted form: a call, or (for cancel) the dialog that confirms it.
+/// A value gig-core's parsers refuse stops it here, under its field.
 fn submit(ui: &mut UiState, mut form: Form) -> Effect {
-    if !validate(ui, &mut form) {
-        let which = form
-            .fields
-            .iter()
-            .find_map(|f| f.error.as_ref().map(|e| format!("{}: {e}", f.label)))
-            .unwrap_or_default();
-        ui.result = Some(ResultLine::refused(which));
-        ui.popup = Some(Popup::Form(form));
+    if let Some(e) = validate(ui, &mut form) {
+        ui.result = Some(ResultLine::refusal(&e));
+        ui.form = Some(form);
         return Effect::None;
     }
-    let f = |label: &str| form.get(label).to_string();
+    let f = |label: &str| form.get(label);
     let action = match &form.kind {
         FormKind::Paid { slug } => Action::Paid {
             slug: slug.clone(),
@@ -646,6 +712,10 @@ fn submit(ui: &mut UiState, mut form: Form) -> Effect {
             slug: slug.clone(),
             description: f("description"),
             delta: f("price delta"),
+        },
+        FormKind::Note { slug } => Action::Note {
+            slug: slug.clone(),
+            text: f("text"),
         },
         FormKind::Scorecard { slug } => Action::Scorecard {
             slug: slug.clone(),
@@ -663,7 +733,10 @@ fn submit(ui: &mut UiState, mut form: Form) -> Effect {
                 .iter()
                 .find(|r| r.order.slug == *slug)
                 .map_or(String::new(), |r| r.order.title.clone());
-            let d = cancel_dialog(slug, &title, form.get("reason"));
+            let d = cancel_dialog(slug, &title, &form.get("reason"));
+            // The dialog's Cancel the order may still be refused: the reason
+            // form comes back then, as typed.
+            ui.last_form = Some(form);
             ui.open_dialog(d);
             return Effect::None;
         }
@@ -679,7 +752,7 @@ fn submit(ui: &mut UiState, mut form: Form) -> Effect {
         }),
         FormKind::Artifact { slug } => Action::ArtifactPreview {
             slug: slug.clone(),
-            path: resolve_artifact_path(ui, slug, form.get("path")),
+            path: resolve_artifact_path(ui, slug, &form.get("path")),
         },
         FormKind::NewOrder => Action::NewOrder(NewOrder {
             slug: f("slug"),
@@ -725,35 +798,68 @@ fn resolve_artifact_path(ui: &UiState, slug: &str, typed: &str) -> String {
     }
 }
 
-/// Text back from $EDITOR for field `index` of the open form.
-pub fn set_edited_field(ui: &mut UiState, index: usize, text: String) {
-    if let Some(Popup::Form(form)) = ui.popup.as_mut() {
+/// Text back from $EDITOR for field `index` of the docked form.
+pub fn set_edited_field(ui: &mut UiState, index: usize, text: &str) {
+    if let Some(form) = ui.form.as_mut() {
         form.set_text(index, text);
     }
 }
 
-/// Current text of field `index` of the open form, for $EDITOR.
+/// Current text of field `index` of the docked form, for $EDITOR.
 pub fn field_text(ui: &UiState, index: usize) -> String {
-    match &ui.popup {
-        Some(Popup::Form(form)) => form
-            .fields
-            .get(index)
-            .map_or(String::new(), |f| f.value().to_string()),
-        _ => String::new(),
-    }
+    ui.form
+        .as_ref()
+        .and_then(|f| f.fields.get(index))
+        .map_or_else(String::new, Field::value)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
     Done(String),
-    // Boxed: a form is ten times the size of a result line.
+    // Boxed: a dialog is ten times the size of a result line.
     Popup(Box<Popup>),
     Dialog(Box<Dialog>),
 }
 
+// The field travels with the error so the reopened form can show the
+// message where the refused value is.
+#[derive(Debug)]
+pub struct Refusal {
+    pub error: Error,
+    pub field: Option<&'static str>,
+}
+
+impl From<Error> for Refusal {
+    fn from(error: Error) -> Self {
+        Self { error, field: None }
+    }
+}
+
+// A parse of one field alone: its refusal can only be about that field.
+fn at(label: &'static str) -> impl Fn(Error) -> Refusal {
+    move |error| Refusal {
+        error,
+        field: Some(label),
+    }
+}
+
+// gig-core's service refusals carry no field, but word their messages
+// after the input (`reason is empty`, `score must be 1..5`).
+fn naming(fields: &'static [(&'static str, &'static str)]) -> impl Fn(Error) -> Refusal {
+    move |error| {
+        let text = error.to_string();
+        let field = fields
+            .iter()
+            .find(|(needle, _)| text.contains(needle))
+            .map(|(_, label)| *label);
+        Refusal { error, field }
+    }
+}
+
 /// Run `action` and show the outcome: a result line, a dialog or a popup,
 /// or the refusal verbatim as a red result line with the refused form
-/// back, as typed. The caller refreshes the snapshot afterwards either way.
+/// back, as typed, the message under the field it refused. The caller
+/// refreshes the snapshot afterwards either way.
 pub fn perform(ctx: &Ctx, ui: &mut UiState, action: &Action) {
     match run(ctx, action) {
         Ok(Reply::Done(text)) => {
@@ -768,9 +874,15 @@ pub fn perform(ctx: &Ctx, ui: &mut UiState, action: &Action) {
             ui.open_dialog(*d);
             ui.last_form = None;
         }
-        Err(e) => {
-            ui.result = Some(ResultLine::refusal(&e));
-            ui.popup = ui.last_form.take().map(Popup::Form);
+        Err(r) => {
+            ui.result = Some(ResultLine::refusal(&r.error));
+            let Some(mut form) = ui.last_form.take() else {
+                return;
+            };
+            if let Some(label) = r.field {
+                form.refuse(label, field_message(&r.error));
+            }
+            open(ui, form);
         }
     }
 }
@@ -780,15 +892,19 @@ fn order_title(ctx: &Ctx, slug: &str) -> Result<String> {
 }
 
 /// The gig-core call behind `action`, with the same arguments the CLI passes.
-pub fn run(ctx: &Ctx, action: &Action) -> Result<Reply> {
+pub fn run(ctx: &Ctx, action: &Action) -> std::result::Result<Reply, Refusal> {
     match action {
         Action::Start { slug } => {
             let o = orders::start(ctx, Some(slug))?;
             Ok(Reply::Done(format!("started {slug}: now {}", o.status)))
         }
         Action::Paid { slug, date, amount } => {
-            let amount = opt_amount(amount)?;
-            let o = orders::paid(ctx, Some(slug), non_empty(date), amount, None, None)?;
+            let date = non_empty(date);
+            if let Some(d) = date {
+                clock::parse_date(d).map_err(at("date"))?;
+            }
+            let amount = opt_amount(amount).map_err(at("amount"))?;
+            let o = orders::paid(ctx, Some(slug), date, amount, None, None)?;
             let mut parts = vec![format!("{slug} is {}", o.status)];
             if let Some(p) = &o.paid_at {
                 parts.push(format!("paid {p}"));
@@ -803,7 +919,9 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Reply> {
             amount,
             reason,
         } => {
-            let o = orders::price(ctx, Some(slug), parse_amount(amount)?, reason.trim())?;
+            let amount = parse_amount(amount).map_err(at("amount"))?;
+            let o = orders::price(ctx, Some(slug), amount, reason.trim())
+                .map_err(naming(&[("price must", "amount")]))?;
             Ok(Reply::Done(format!(
                 "{slug} price is now {}",
                 minor_text(o.price_minor)
@@ -814,15 +932,16 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Reply> {
             description,
             delta,
         } => {
-            let delta = opt_amount(delta)?.unwrap_or(0);
-            let shown = orders::change(ctx, Some(slug), description, delta)?;
+            let delta = opt_amount(delta).map_err(at("price delta"))?.unwrap_or(0);
+            let shown = orders::change(ctx, Some(slug), description, delta)
+                .map_err(naming(&[("description is empty", "description")]))?;
             Ok(Reply::Done(format!(
                 "recorded a requirement change for {slug} \u{b7} price {}",
                 minor_text(shown.order.price_minor)
             )))
         }
         Action::Note { slug, text } => {
-            orders::note(ctx, Some(slug), text)?;
+            orders::note(ctx, Some(slug), text).map_err(naming(&[("note is empty", "text")]))?;
             Ok(Reply::Done(format!("added a note to {slug}")))
         }
         Action::Scorecard {
@@ -834,22 +953,28 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Reply> {
             score,
             note,
         } => {
-            orders::scorecard(
-                ctx,
-                Some(slug),
-                &orders::ScorecardInput {
-                    decisions: count("decisions", decisions)?,
-                    repeat_questions: count("repeat_questions", repeat_questions)?,
-                    cleanups: count("cleanups", cleanups)?,
-                    report_reworks: count("report_reworks", report_reworks)?,
-                    score: count("score", score)?,
-                    note: non_empty(note).map(str::to_string),
-                },
-            )?;
+            let input = orders::ScorecardInput {
+                decisions: count("decisions", decisions).map_err(at("decisions"))?,
+                repeat_questions: count("repeat_questions", repeat_questions)
+                    .map_err(at("repeat qs"))?,
+                cleanups: count("cleanups", cleanups).map_err(at("cleanups"))?,
+                report_reworks: count("report_reworks", report_reworks)
+                    .map_err(at("report reworks"))?,
+                score: count("score", score).map_err(at("score"))?,
+                note: non_empty(note).map(str::to_string),
+            };
+            orders::scorecard(ctx, Some(slug), &input).map_err(naming(&[
+                ("score must", "score"),
+                ("decisions must", "decisions"),
+                ("repeat_questions must", "repeat qs"),
+                ("cleanups must", "cleanups"),
+                ("report_reworks must", "report reworks"),
+            ]))?;
             Ok(Reply::Done(format!("saved the scorecard of {slug}")))
         }
         Action::Cancel { slug, reason } => {
-            let r = orders::cancel(ctx, Some(slug), reason, true)?;
+            let r = orders::cancel(ctx, Some(slug), reason, true)
+                .map_err(naming(&[("reason is empty", "reason")]))?;
             Ok(Reply::Done(format!("{slug} is {}", r.order.status)))
         }
         Action::ArchivePreview { slug } => {
@@ -917,10 +1042,15 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Reply> {
         }
         Action::ArtifactPreview { slug, path } => {
             if path.trim().is_empty() {
-                return Err(Error::InvalidInput("path is empty".into()));
+                return Err(at("path")(Error::InvalidInput("path is empty".into())));
             }
             let file = upload::expand_home(path);
-            let dry = artifacts::upload(ctx, Some(slug), &file, false, &DryRunUploader::default())?;
+            // Everything but the order's own state is about the file.
+            let dry = artifacts::upload(ctx, Some(slug), &file, false, &DryRunUploader::default())
+                .map_err(|e| {
+                    let field = (!matches!(e, Error::InvalidState(_))).then_some("path");
+                    Refusal { error: e, field }
+                })?;
             let uploaders = offered(&ctx.config.delivery)?;
             Ok(Reply::Dialog(Box::new(artifact_dialog(
                 slug,
@@ -931,8 +1061,8 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Reply> {
             ))))
         }
         Action::NewOrder(n) => {
-            let price_minor = opt_amount(&n.price)?;
-            let project_type = ProjectType::parse(&n.project_type)?;
+            let price_minor = opt_amount(&n.price).map_err(at("price"))?;
+            let project_type = ProjectType::parse(&n.project_type).map_err(at("type"))?;
             let created = orders::new(
                 ctx,
                 &orders::NewOrderInput {
@@ -951,7 +1081,13 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Reply> {
                     adopt_status: None,
                     no_scaffold: false,
                 },
-            )?;
+            )
+            .map_err(naming(&[
+                ("invalid slug", "slug"),
+                ("already exists", "slug"),
+                ("draft ", "slug"),
+                ("price must", "price"),
+            ]))?;
             Ok(Reply::Popup(Box::new(new_order_popup(&created))))
         }
         Action::NewDraft {
@@ -962,7 +1098,7 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Reply> {
         } => {
             let project_type = match project_type.trim() {
                 "" | NO_TYPE => None,
-                t => Some(ProjectType::parse(t)?),
+                t => Some(ProjectType::parse(t).map_err(at("type"))?),
             };
             let created = drafts::new(
                 ctx,
@@ -970,7 +1106,11 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Reply> {
                 non_empty(title),
                 non_empty(material),
                 project_type,
-            )?;
+            )
+            .map_err(naming(&[
+                ("invalid slug", "slug"),
+                ("already exists", "slug"),
+            ]))?;
             Ok(Reply::Done(format!(
                 "created draft {} \u{b7} notes {}",
                 created.draft.slug,
@@ -1060,7 +1200,7 @@ fn minor_text(m: Option<i64>) -> String {
 pub fn paid_form(row: &OrderRow, today: &str) -> Form {
     let o = &row.order;
     Form::new(
-        format!("paid {}", o.slug),
+        format!("Record payment \u{b7} {}", o.slug),
         FormKind::Paid {
             slug: o.slug.clone(),
         },
@@ -1074,7 +1214,7 @@ pub fn paid_form(row: &OrderRow, today: &str) -> Form {
 pub fn price_form(row: &OrderRow) -> Form {
     let o = &row.order;
     Form::new(
-        format!("price {}", o.slug),
+        format!("Change the price \u{b7} {}", o.slug),
         FormKind::Price {
             slug: o.slug.clone(),
         },
@@ -1088,14 +1228,25 @@ pub fn price_form(row: &OrderRow) -> Form {
 pub fn change_form(row: &OrderRow) -> Form {
     let o = &row.order;
     Form::new(
-        format!("requirement change {}", o.slug),
+        format!("Requirement change \u{b7} {}", o.slug),
         FormKind::Change {
             slug: o.slug.clone(),
         },
         vec![
-            Field::editor("description", ""),
+            Field::lines("description", ""),
             Field::text("price delta", "0"),
         ],
+    )
+}
+
+pub fn note_form(row: &OrderRow) -> Form {
+    let o = &row.order;
+    Form::new(
+        format!("Add a note \u{b7} {}", o.slug),
+        FormKind::Note {
+            slug: o.slug.clone(),
+        },
+        vec![Field::lines("text", "")],
     )
 }
 
@@ -1105,7 +1256,7 @@ pub fn scorecard_form(row: &OrderRow) -> Form {
     let n = |v: Option<i64>| v.unwrap_or(0).to_string();
     let score = s.and_then(|s| s.score).unwrap_or(3).to_string();
     Form::new(
-        format!("scorecard {}", o.slug),
+        format!("Scorecard \u{b7} {}", o.slug),
         FormKind::Scorecard {
             slug: o.slug.clone(),
         },
@@ -1123,7 +1274,7 @@ pub fn scorecard_form(row: &OrderRow) -> Form {
 pub fn cancel_form(row: &OrderRow) -> Form {
     let o = &row.order;
     Form::new(
-        format!("cancel {}", o.slug),
+        format!("Cancel order \u{b7} {}", o.slug),
         FormKind::Cancel {
             slug: o.slug.clone(),
         },
@@ -1135,7 +1286,7 @@ pub fn cancel_form(row: &OrderRow) -> Form {
 // nothing to say.
 pub fn sent_note_form(slug: &str, package_id: &str, channel: &str) -> Form {
     Form::new(
-        format!("sent {package_id} by {channel}"),
+        format!("Sent by {channel} \u{b7} {package_id}"),
         FormKind::SentNote {
             slug: slug.to_string(),
             package_id: package_id.to_string(),
@@ -1145,10 +1296,10 @@ pub fn sent_note_form(slug: &str, package_id: &str, channel: &str) -> Form {
     )
 }
 
-/// `U`: one typed path (no $EDITOR); `~/` is expanded.
+/// `U`: one typed path; `~/` is expanded.
 pub fn artifact_form(slug: &str) -> Form {
     Form::new(
-        format!("upload artifact {slug}"),
+        format!("Upload an artifact \u{b7} {slug}"),
         FormKind::Artifact {
             slug: slug.to_string(),
         },
@@ -1170,8 +1321,8 @@ pub fn new_order_form(draft: Option<&Draft>) -> Form {
         (slug, from_draft)
     };
     let title = match draft {
-        Some(d) => format!("promote draft {}", d.slug),
-        None => "new order".to_string(),
+        Some(d) => format!("Promote quote draft \u{b7} {}", d.slug),
+        None => "New order".to_string(),
     };
     Form::new(
         title,
@@ -1191,7 +1342,7 @@ pub fn new_order_form(draft: Option<&Draft>) -> Form {
                     .unwrap_or_default(),
             ),
             Field::text("platform", ""),
-            Field::editor("client words", ""),
+            Field::lines("client words", ""),
             from_draft,
         ],
     )
@@ -1201,7 +1352,7 @@ pub fn new_draft_form() -> Form {
     let mut types = vec![NO_TYPE];
     types.extend(project_types());
     Form::new(
-        "new draft",
+        "New quote draft",
         FormKind::NewDraft,
         vec![
             Field::text("slug", ""),

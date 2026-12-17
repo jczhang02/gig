@@ -147,18 +147,22 @@ fn the_status_line_switches_views_and_the_input_box_takes_a_command() {
         .ui
         .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(app.settle(outcome), None);
-    assert!(app.ui.popup.is_some());
-    // A click outside discards it.
+    assert!(app.ui.form.is_some());
+    // The form docks: a click in the dock's margin is still the dock, one
+    // above it, in the body, discards the untouched form.
     draw(&app);
-    let at = MouseEvent {
+    let at = |row| MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: 0,
-        row: H - 2,
+        row,
         modifiers: KeyModifiers::NONE,
     };
-    let out = app.ui.handle_mouse(at, t0);
+    let out = app.ui.handle_mouse(at(H - 2), t0);
+    app.settle(out);
+    assert!(app.ui.form.is_some());
+    let out = app.ui.handle_mouse(at(3), t0 + second);
     assert!(matches!(app.settle(out), Some(Outcome::Act(_))));
-    assert!(app.ui.popup.is_none());
+    assert!(app.ui.form.is_none());
 }
 
 #[test]

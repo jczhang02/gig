@@ -1,6 +1,6 @@
 // The bottom dock of TUI-SPEC section 2 and TUI-DESIGN section 13: the
 // activity line, then the input box (with the command menu under it) or
-// one docked panel (a dialog, the shortcuts), then the status line.
+// one docked panel (a dialog, a form, the shortcuts), then the status line.
 // Nothing here floats over the body; the body gets what the dock leaves.
 
 use crate::app::{UiState, View};
@@ -138,10 +138,13 @@ pub fn layout(area: Rect, state: &UiState) -> Dock {
     let activity = activity_rows(state);
     // The header row and the blank row under it are never given up.
     let room = area.height.saturating_sub(2 + activity + 1);
-    let middle = match (&state.dialog, state.focus) {
-        (Some(d), _) => crate::dialog::height(d).min(room),
-        (None, Focus::Panel(Panel::Shortcuts)) => crate::help::panel_height(state).min(room),
-        (None, Focus::Input(InputMode::Command)) => (INPUT_ROWS + menu_height(state)).min(room),
+    let middle = match (&state.dialog, &state.form, state.focus) {
+        (Some(d), _, _) => crate::dialog::height(d).min(room),
+        (None, Some(f), _) => crate::form::height(f, area.width).min(room),
+        (None, None, Focus::Panel(Panel::Shortcuts)) => crate::help::panel_height(state).min(room),
+        (None, None, Focus::Input(InputMode::Command)) => {
+            (INPUT_ROWS + menu_height(state)).min(room)
+        }
         _ => INPUT_ROWS.min(room),
     };
     let status_y = area.bottom().saturating_sub(1);
@@ -158,12 +161,14 @@ pub fn render(frame: &mut Frame, dock: &Dock, cx: &RenderCx) {
     // An open panel makes the whole dock modal: a click above it is Esc
     // (TUI-SPEC section 9), the status line buttons stay live.
     let panel = matches!(cx.state.focus, Focus::Panel(_));
-    if panel || cx.state.dialog.is_some() {
+    if panel || cx.state.dialog.is_some() || cx.state.form.is_some() {
         cx.state.hits.modal(dock.activity.union(dock.status));
     }
     render_activity(frame, dock.activity, cx);
     if let Some(d) = &cx.state.dialog {
         crate::dialog::render(frame, dock.middle, d, cx);
+    } else if let Some(f) = &cx.state.form {
+        crate::form::render(frame, dock.middle, f, cx);
     } else {
         match cx.state.focus {
             Focus::Panel(Panel::Shortcuts) => crate::help::render_panel(frame, dock.middle, cx),
