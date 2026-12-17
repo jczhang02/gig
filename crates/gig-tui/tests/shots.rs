@@ -716,6 +716,7 @@ fn uploads(
         link: Some("https://pan.baidu.com/s/1AbCdEfGhIjKlMnOpQr_xYQ?pwd=x7k2".into()),
         pwd: Some("x7k2".into()),
         copied_to: None,
+        not_recorded: None,
     };
     let copied = Some(Ok(gig_tui::clipboard::Copied::Clipboard));
     let mut uploaded = base.clone();

@@ -1016,6 +1016,19 @@ fn naming(fields: &'static [(&'static str, &'static str)]) -> impl Fn(Error) -> 
 /// back, as typed, the message under the field it refused. The caller
 /// refreshes the snapshot afterwards either way.
 pub fn perform(ctx: &Ctx, ui: &mut UiState, action: &Action) {
+    // Dialogs opened before the upload started can still offer these.
+    let lifecycle = match action {
+        Action::Start { slug }
+        | Action::Paid { slug, .. }
+        | Action::Cancel { slug, .. }
+        | Action::SentPreview { slug, .. } => Some(slug.as_str()),
+        Action::MarkSent(m) => Some(m.slug.as_str()),
+        _ => None,
+    };
+    if let Some(refusal) = upload::busy_with(ui.upload.as_ref(), lifecycle) {
+        ui.result = Some(refusal);
+        return;
+    }
     match run(ctx, action) {
         Ok(Reply::Done(text)) => {
             ui.result = Some(ResultLine::done(text));

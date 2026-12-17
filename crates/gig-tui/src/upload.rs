@@ -105,6 +105,8 @@ pub struct Uploaded {
     /// link already carries it).
     pub pwd: Option<String>,
     pub copied_to: Option<String>,
+    // gig-core kept a send recorded while the upload ran (TUI-SPEC 6).
+    pub not_recorded: Option<String>,
 }
 
 impl Uploaded {
@@ -127,6 +129,7 @@ impl Uploaded {
             link,
             pwd,
             copied_to,
+            not_recorded: None,
         }
     }
 }
@@ -163,8 +166,11 @@ pub fn result_line(
     if let Some(path) = &done.copied_to {
         parts.push(in_share(path));
     }
+    if let Some(why) = &done.not_recorded {
+        parts = vec![why.clone()];
+    }
     let text = parts.join(" \u{b7} ");
-    let line = if not_copied {
+    let line = if not_copied || done.not_recorded.is_some() {
         ResultLine::warning(text)
     } else {
         ResultLine::done(text)
@@ -196,6 +202,17 @@ pub fn refuse_second(running: &Running) -> ResultLine {
         "one upload at a time: {} has not finished",
         running.job.what()
     ))
+}
+
+// A refusal when `slug` is the order whose upload is running.
+pub fn busy_with(running: Option<&Running>, slug: Option<&str>) -> Option<ResultLine> {
+    let running = running?;
+    (Some(running.job.slug()) == slug).then(|| {
+        ResultLine::refused(format!(
+            "{} is uploading; wait for it to finish",
+            running.job.what()
+        ))
+    })
 }
 
 /// Packages of the order that can go out: checked and not yet sent.
@@ -407,14 +424,17 @@ fn run_job(
     match &job.kind {
         UploadKind::Package { slug, package_id } => {
             let r = packages::upload(ctx, Some(slug), package_id, true, uploader)?;
-            Ok(Uploaded::new(
-                package_id.clone(),
-                Some(r.order_status),
-                folder,
-                r.url,
-                r.short_url,
-                r.pwd,
-            ))
+            Ok(Uploaded {
+                not_recorded: r.not_recorded,
+                ..Uploaded::new(
+                    package_id.clone(),
+                    Some(r.order_status),
+                    folder,
+                    r.url,
+                    r.short_url,
+                    r.pwd,
+                )
+            })
         }
         UploadKind::Artifact { slug, path } => {
             let r = artifacts::upload(ctx, Some(slug), path, true, uploader)?;
@@ -522,6 +542,7 @@ mod tests {
             link: link.map(Into::into),
             pwd: pwd.map(Into::into),
             copied_to: copy.map(Into::into),
+            not_recorded: None,
         }
     }
 

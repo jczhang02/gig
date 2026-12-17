@@ -2568,9 +2568,17 @@ mod tests {
             s.form.as_ref().map(|f| f.get("text")),
             Some("half a note".into())
         );
-        // Another dialog stays open when an upload ends.
+        // Another dialog stays open when an upload ends. The uploading
+        // order itself refuses /paid until then.
         uploading(&mut s);
         s.form = None;
+        press(&mut s, KeyCode::Char('p'));
+        assert_eq!(s.dialog, None);
+        assert_eq!(
+            s.result.take().map(|r| r.text).as_deref(),
+            Some("o7-v1 is uploading; wait for it to finish")
+        );
+        s.selected = Some(6);
         press(&mut s, KeyCode::Char('p'));
         s.end_upload();
         assert_eq!(

@@ -99,7 +99,8 @@ fn look(t: &cli::TuiArgs) -> human::Look {
 /// fails exactly as before the dashboard existed: clap's missing-subcommand
 /// error, exit 2. `--list-themes` works anywhere.
 fn bare(t: &cli::TuiArgs) -> ! {
-    if !t.list_themes && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+    let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if !(t.list_themes || terminal) {
         // Exits with clap's missing-subcommand error (help on stderr, exit 2).
         cli::CommandRequired::parse();
     }

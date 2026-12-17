@@ -402,22 +402,26 @@ pub(crate) fn date_prefix(text: &str) -> Option<&str> {
 }
 
 /// Split `orders.notes` into entries. A note starts with `[stamp] text`
-/// (what `gig note` writes) or, in older notes, with a bare `YYYY-MM-DD text`
-/// or `YYYY-MM-DDThh:mm:ssZ text`. Other lines continue the previous note (a
-/// note text may contain newlines).
+/// (what `gig note` writes) or, in notes from before the first such line
+/// (v1), with a bare `YYYY-MM-DD text` or `YYYY-MM-DDThh:mm:ssZ text`.
+/// Other lines continue the previous note (a note text may contain
+/// newlines, and a line of it may start with a date).
 pub fn parse_notes(notes: &str) -> Vec<Note> {
     let mut out: Vec<Note> = Vec::new();
+    let mut stamped_seen = false;
     for line in notes.lines() {
         let bracketed = line
             .strip_prefix('[')
             .and_then(|rest| rest.split_once("] "))
             .filter(|(at, _)| date_prefix(at).is_some());
+        let legacy = !stamped_seen;
         let bare = || {
             let (at, text) = line.split_once(' ')?;
             let rest = at.get(10..)?;
-            (date_prefix(at).is_some() && (rest.is_empty() || rest.starts_with('T')))
+            (legacy && date_prefix(at).is_some() && (rest.is_empty() || rest.starts_with('T')))
                 .then_some((at, text))
         };
+        stamped_seen |= bracketed.is_some();
         let stamped = bracketed.or_else(bare);
         match (stamped, out.last_mut()) {
             (Some((at, text)), _) => out.push(Note {
@@ -925,6 +929,10 @@ pub(crate) mod tests {
         assert_eq!(n[0].at, "2026-09-01T10:00:00Z");
         assert_eq!(n[1].text, "second\nwith a second line");
         assert_eq!(n[2].text, "[bracket] text");
+        // A line of a gig note may start with a date; it stays in the note.
+        let n = parse_notes("[2026-12-17T14:56:08Z] client called\n2026-12-30 is the new deadline\n");
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].text, "client called\n2026-12-30 is the new deadline");
         let legacy = parse_notes("free text from v1\n");
         assert_eq!(legacy[0].at, "");
         assert_eq!(legacy[0].text, "free text from v1");
