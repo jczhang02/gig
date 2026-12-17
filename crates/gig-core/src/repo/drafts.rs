@@ -1,5 +1,5 @@
 use crate::models::{Draft, DraftStatus, ProjectType};
-use crate::{Error, Result};
+use crate::{Error, Field, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 const COLS: &str = "id, slug, title, material_path, project_type, notes_dir, status, drop_reason, notes_snapshot, promoted_order_id, created_at, closed_at";
@@ -55,7 +55,7 @@ pub fn insert(conn: &Connection, n: &NewDraft<'_>) -> Result<Draft> {
     )
     .map_err(|e| match e {
         rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation => {
-            Error::InvalidInput(format!("draft slug {} already exists", n.slug))
+            Error::InvalidInput(format!("draft slug {} already exists", n.slug)).at(Field::Slug)
         }
         other => Error::Db(other),
     })?;

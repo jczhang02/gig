@@ -227,6 +227,8 @@ Output envelope for every command:
 
 Error codes: `not_found`, `invalid_state`, `invalid_input`, `unsafe_package`, `needs_check`, `needs_yes`, `config`, `secrets`, `io`, `upload`, `legacy_db`.
 
+Inside gig-core an error may also name the input it refuses (`Error::at(Field)`: the slug, a price, a reason, a file path, ...), so the dashboard can show it under the form field; the envelope's `code` and `message` are those of the error without it, and the CLI prints no field.
+
 `<slug>` may be omitted where noted; then the order is resolved from the working directory (longest `dev_path` / `archive_path` prefix, component-wise).
 
 ### Drafts (before an order)

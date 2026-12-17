@@ -3,7 +3,7 @@
 use crate::models::{Draft, DraftStatus, ProjectType};
 use crate::repo::drafts as repo;
 use crate::services::{require_yes, validate_slug, Ctx};
-use crate::{clock, templates, Error, Result};
+use crate::{clock, templates, Error, Field, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -22,16 +22,15 @@ pub fn new(
 ) -> Result<DraftCreated> {
     validate_slug(slug)?;
     if crate::repo::orders::find_by_slug(&ctx.conn, slug)?.is_some() {
-        return Err(Error::InvalidInput(format!(
-            "an order named {slug} already exists"
-        )));
+        return Err(
+            Error::InvalidInput(format!("an order named {slug} already exists")).at(Field::Slug),
+        );
     }
     let dir = ctx.config.general.drafts_dir().join(slug);
     if dir.exists() {
-        return Err(Error::InvalidInput(format!(
-            "{} already exists",
-            dir.display()
-        )));
+        return Err(
+            Error::InvalidInput(format!("{} already exists", dir.display())).at(Field::Slug),
+        );
     }
     let tdir = &ctx.config.general.templates_dir;
     let text = templates::render(
@@ -254,5 +253,21 @@ mod tests {
             drop(&ctx, "pdf-rename", "x", true).unwrap_err().code(),
             "invalid_state"
         );
+    }
+
+    // The dashboard shows these under the slug field.
+    #[test]
+    fn slug_refusals_name_the_slug() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(root.path());
+        let slug_of = |slug| new(&ctx, slug, None, None, None).unwrap_err().field();
+        assert_eq!(slug_of("Bad Slug"), Some(Field::Slug));
+        crate::services::orders::tests::make(&ctx, "an-order");
+        assert_eq!(slug_of("an-order"), Some(Field::Slug));
+        std::fs::create_dir_all(ctx.config.general.drafts_dir().join("on-disk")).unwrap();
+        assert_eq!(slug_of("on-disk"), Some(Field::Slug));
+        let c = new(&ctx, "row-only", None, None, None).unwrap();
+        std::fs::remove_dir_all(c.notes_path.parent().unwrap()).unwrap();
+        assert_eq!(slug_of("row-only"), Some(Field::Slug));
     }
 }

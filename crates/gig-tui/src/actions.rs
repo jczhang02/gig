@@ -767,7 +767,7 @@ fn slug_taken(ui: &UiState, kind: &FormKind, slug: &str) -> bool {
 // Without the `invalid input:` gig-core's display adds: the result line
 // keeps the code, and the field has few cells.
 pub fn field_message(e: &Error) -> String {
-    match e {
+    match e.inner() {
         Error::InvalidInput(m) => m.clone(),
         other => other.to_string(),
     }

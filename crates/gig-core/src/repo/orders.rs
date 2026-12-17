@@ -1,5 +1,5 @@
 use crate::models::{Order, OrderStatus, ProjectType};
-use crate::{Error, Result};
+use crate::{Error, Field, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 const COLS: &str = "id, slug, title, material_path, platform, external_id, project_type, status, currency, price_minor, cut_ratio, dev_path, archive_path, client_words, notes, created_at, started_at, delivered_at, paid_at, received_at, warranty_until, archived_at, cancelled_at, cancel_reason, legacy_id";
@@ -84,7 +84,7 @@ pub fn insert(conn: &Connection, n: &NewOrder<'_>) -> Result<Order> {
     )
     .map_err(|e| match e {
         rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation => {
-            Error::InvalidInput(format!("order slug {} already exists", n.slug))
+            Error::InvalidInput(format!("order slug {} already exists", n.slug)).at(Field::Slug)
         }
         other => Error::Db(other),
     })?;
