@@ -8,6 +8,7 @@
 
 use crate::app::{UiState, View};
 use crate::data::{self, OrderRow};
+use crate::dock::ResultLine;
 use crate::popup::{Field, Form, Pick, PickFor, Popup, PopupKey};
 use crate::upload::{self, UploadJob, UploadKind};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -220,7 +221,7 @@ pub fn view_key(ui: &mut UiState, key: KeyEvent) -> Option<Effect> {
         'e' => match data::job_md_edit_path(&row.order) {
             Ok(p) => Effect::EditFile(p),
             Err(why) => {
-                ui.popup = Some(Popup::error_text("edit JOB.md", why));
+                ui.result = Some(ResultLine::refused(format!("edit JOB.md: {why}")));
                 Effect::None
             }
         },
@@ -233,12 +234,12 @@ pub fn view_key(ui: &mut UiState, key: KeyEvent) -> Option<Effect> {
     Some(effect)
 }
 
-/// `y`: copy `link`, or say on the message row that there is none.
+/// `y`: copy `link`, or say in the activity line that there is none.
 fn copy_link(ui: &mut UiState, slug: String, link: Option<String>) -> Effect {
     match link {
         Some(link) => Effect::Copy(link),
         None => {
-            ui.toast = Some(crate::app::Toast::warn(format!(
+            ui.result = Some(ResultLine::warning(format!(
                 "{slug} has no uploaded link yet"
             )));
             Effect::None
@@ -302,7 +303,13 @@ pub fn draft_notes(ui: &mut UiState, pane: bool) {
             // Opened at the end: the newest notes matter most.
             Popup::message_at_end(title, lines)
         }
-        None => Popup::error_text(title, format!("no NOTES.md in {}", d.notes_dir)),
+        None => {
+            ui.result = Some(ResultLine::refused(format!(
+                "{title}: no NOTES.md in {}",
+                d.notes_dir
+            )));
+            return;
+        }
     });
 }
 
@@ -335,22 +342,18 @@ fn open_pick(ui: &mut UiState, purpose: PickFor) -> Effect {
                 .collect()
         })
         .unwrap_or_default();
-    ui.popup = Some(if items.is_empty() {
-        Popup::message(
-            title,
-            vec![
-                format!("{slug} has no checked package to send."),
-                "Have the agent build and check one first.".into(),
-            ],
-        )
-    } else {
-        Popup::Pick(Pick {
-            title,
-            purpose,
-            items,
-            selected: 0,
-        })
-    });
+    if items.is_empty() {
+        ui.result = Some(ResultLine::warning(format!(
+            "{slug} has no checked package to send; have the agent build and check one first"
+        )));
+        return Effect::None;
+    }
+    ui.popup = Some(Popup::Pick(Pick {
+        title,
+        purpose,
+        items,
+        selected: 0,
+    }));
     Effect::None
 }
 
@@ -388,14 +391,8 @@ pub fn popup_key(ui: &mut UiState, key: KeyEvent) -> Effect {
     match out {
         PopupKey::None => Effect::None,
         PopupKey::Close => {
-            // Closing a refusal brings back the form that was refused, with
-            // everything typed; closing anything else forgets it.
-            let refused = matches!(ui.popup, Some(Popup::Message { error: true, .. }));
             ui.popup = None;
-            let form = ui.last_form.take();
-            if refused {
-                ui.popup = form.map(Popup::Form);
-            }
+            ui.last_form = None;
             Effect::None
         }
         PopupKey::EditField(i) => Effect::EditField(i),
@@ -480,7 +477,7 @@ fn submit(ui: &mut UiState, mut form: Form) -> Effect {
             .iter()
             .find_map(|f| f.error.as_ref().map(|e| format!("{}: {e}", f.label)))
             .unwrap_or_default();
-        ui.toast = Some(crate::app::Toast::error(which));
+        ui.result = Some(ResultLine::refused(which));
         ui.popup = Some(Popup::Form(form));
         return Effect::None;
     }
@@ -597,42 +594,51 @@ pub fn field_text(ui: &UiState, index: usize) -> String {
     }
 }
 
-/// Run `action` and put the outcome in a popup: the result, or the refusal
-/// verbatim. The caller refreshes the snapshot afterwards either way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reply {
+    Done(String),
+    // Boxed: a form is ten times the size of a result line.
+    Popup(Box<Popup>),
+}
+
+/// Run `action` and show the outcome: a result line or a popup, or the
+/// refusal verbatim as a red result line with the refused form back, as
+/// typed. The caller refreshes the snapshot afterwards either way.
 pub fn perform(ctx: &Ctx, ui: &mut UiState, action: &Action) {
     match run(ctx, action) {
-        Ok(Some(p)) => {
-            ui.popup = Some(p);
+        Ok(Reply::Done(text)) => {
+            ui.result = Some(ResultLine::done(text));
             ui.last_form = None;
         }
-        Ok(None) => ui.last_form = None,
-        // `last_form` stays: closing the refusal reopens the form.
-        Err(e) => ui.popup = Some(Popup::error(&e)),
+        Ok(Reply::Popup(p)) => {
+            ui.popup = Some(*p);
+            ui.last_form = None;
+        }
+        Err(e) => {
+            ui.result = Some(ResultLine::refusal(&e));
+            ui.popup = ui.last_form.take().map(Popup::Form);
+        }
     }
 }
 
 /// The gig-core call behind `action`, with the same arguments the CLI passes.
-/// Returns a popup when the result has something to show.
-pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
+pub fn run(ctx: &Ctx, action: &Action) -> Result<Reply> {
     match action {
         Action::Start { slug } => {
             let o = orders::start(ctx, Some(slug))?;
-            Ok(Some(done(
-                format!("start {slug}"),
-                vec![format!("started {slug}: now {}", o.status)],
-            )))
+            Ok(Reply::Done(format!("started {slug}: now {}", o.status)))
         }
         Action::Paid { slug, date, amount } => {
             let amount = opt_amount(amount)?;
             let o = orders::paid(ctx, Some(slug), non_empty(date), amount, None, None)?;
-            let mut lines = vec![format!("{slug} is {}", o.status)];
+            let mut parts = vec![format!("{slug} is {}", o.status)];
             if let Some(p) = &o.paid_at {
-                lines.push(format!("paid: {p}"));
+                parts.push(format!("paid {p}"));
             }
             if let Some(w) = &o.warranty_until {
-                lines.push(format!("warranty until {w}"));
+                parts.push(format!("warranty until {w}"));
             }
-            Ok(Some(done(format!("paid {slug}"), lines)))
+            Ok(Reply::Done(parts.join(" \u{b7} ")))
         }
         Action::Price {
             slug,
@@ -640,9 +646,9 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
             reason,
         } => {
             let o = orders::price(ctx, Some(slug), parse_amount(amount)?, reason.trim())?;
-            Ok(Some(done(
-                format!("price {slug}"),
-                vec![format!("{slug} price is now {}", minor_text(o.price_minor))],
+            Ok(Reply::Done(format!(
+                "{slug} price is now {}",
+                minor_text(o.price_minor)
             )))
         }
         Action::Change {
@@ -652,20 +658,14 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
         } => {
             let delta = opt_amount(delta)?.unwrap_or(0);
             let shown = orders::change(ctx, Some(slug), description, delta)?;
-            Ok(Some(done(
-                format!("change {slug}"),
-                vec![
-                    format!("recorded a requirement change for {slug}"),
-                    format!("price: {}", minor_text(shown.order.price_minor)),
-                ],
+            Ok(Reply::Done(format!(
+                "recorded a requirement change for {slug} \u{b7} price {}",
+                minor_text(shown.order.price_minor)
             )))
         }
         Action::Note { slug, text } => {
             orders::note(ctx, Some(slug), text)?;
-            Ok(Some(done(
-                format!("note {slug}"),
-                vec![format!("added a note to {slug}")],
-            )))
+            Ok(Reply::Done(format!("added a note to {slug}")))
         }
         Action::Scorecard {
             slug,
@@ -688,17 +688,11 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
                     note: non_empty(note).map(str::to_string),
                 },
             )?;
-            Ok(Some(done(
-                format!("scorecard {slug}"),
-                vec![format!("saved the scorecard of {slug}")],
-            )))
+            Ok(Reply::Done(format!("saved the scorecard of {slug}")))
         }
         Action::Cancel { slug, reason } => {
             let r = orders::cancel(ctx, Some(slug), reason, true)?;
-            Ok(Some(done(
-                format!("cancel {slug}"),
-                vec![format!("{slug} is {}", r.order.status)],
-            )))
+            Ok(Reply::Done(format!("{slug} is {}", r.order.status)))
         }
         Action::ArchivePreview { slug } => {
             let report = archive::archive(
@@ -712,7 +706,7 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
                     full: false,
                 },
             )?;
-            Ok(Some(archive_popup(&report)))
+            Ok(Reply::Popup(Box::new(archive_popup(&report))))
         }
         Action::UploadPreview { slug, package_id } => {
             let dry = packages::upload(
@@ -739,7 +733,7 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
             ];
             lines.extend(dry.warnings.iter().map(|w| format!("warning: {w}")));
             lines.push("The link is copied to the clipboard when done.".into());
-            Ok(Some(Popup::confirm(
+            Ok(Reply::Popup(Box::new(Popup::confirm(
                 format!("upload {package_id}"),
                 lines,
                 Effect::Upload(UploadJob::new(
@@ -749,7 +743,7 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
                     },
                     &ctx.config.delivery,
                 )),
-            )))
+            ))))
         }
         Action::SentPreview(m) => {
             let channel = Channel::parse(&m.channel)?;
@@ -775,11 +769,11 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
                 format!("note: {}", note.unwrap_or("(none)")),
             ];
             lines.extend(dry.warnings.iter().map(|w| format!("warning: {w}")));
-            Ok(Some(Popup::confirm(
+            Ok(Reply::Popup(Box::new(Popup::confirm(
                 format!("mark sent {}", m.package_id),
                 lines,
                 Effect::Call(Action::MarkSent(m.clone())),
-            )))
+            ))))
         }
         Action::MarkSent(m) => {
             let channel = Channel::parse(&m.channel)?;
@@ -791,12 +785,9 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
                 non_empty(&m.note),
                 true,
             )?;
-            Ok(Some(Popup::message(
-                format!("sent {}", m.package_id),
-                vec![
-                    format!("recorded {} as sent via {channel}", m.package_id),
-                    format!("order: {}", r.order_status),
-                ],
+            Ok(Reply::Done(format!(
+                "recorded {} as sent via {channel} \u{b7} order {}",
+                m.package_id, r.order_status
             )))
         }
         Action::ArtifactPreview { slug, path } => {
@@ -805,7 +796,7 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
             }
             let file = upload::expand_home(path);
             let dry = artifacts::upload(ctx, Some(slug), &file, false, &DryRunUploader::default())?;
-            Ok(Some(Popup::confirm(
+            Ok(Reply::Popup(Box::new(Popup::confirm(
                 format!("upload artifact {slug}"),
                 vec![
                     format!("Upload {} for {slug}?", dry.local_path),
@@ -824,7 +815,7 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
                     },
                     &ctx.config.delivery,
                 )),
-            )))
+            ))))
         }
         Action::NewOrder(n) => {
             let price_minor = opt_amount(&n.price)?;
@@ -848,7 +839,7 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
                     no_scaffold: false,
                 },
             )?;
-            Ok(Some(new_order_popup(&created)))
+            Ok(Reply::Popup(Box::new(new_order_popup(&created))))
         }
         Action::NewDraft {
             slug,
@@ -867,20 +858,13 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Option<Popup>> {
                 non_empty(material),
                 project_type,
             )?;
-            Ok(Some(Popup::message(
-                format!("draft {}", created.draft.slug),
-                vec![
-                    format!("created draft {}", created.draft.slug),
-                    format!("notes: {}", created.notes_path.display()),
-                ],
+            Ok(Reply::Done(format!(
+                "created draft {} \u{b7} notes {}",
+                created.draft.slug,
+                created.notes_path.display()
             )))
         }
     }
-}
-
-/// Result popup of a write, so no write goes unacknowledged.
-fn done(title: String, lines: Vec<String>) -> Popup {
-    Popup::done(title, lines)
 }
 
 impl Action {

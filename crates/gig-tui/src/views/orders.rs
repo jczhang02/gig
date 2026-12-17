@@ -9,7 +9,7 @@ use super::{
 use crate::data::{day_part, Group, OrderRow};
 use crate::mouse::{span_x, Target};
 use crate::text;
-use crate::ui::{RenderCx, WidthClass, MIN_TITLE};
+use crate::ui::{BodyClass, RenderCx, MIN_TITLE};
 use gig_core::models::OrderStatus;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
@@ -38,9 +38,9 @@ pub struct Columns {
 }
 
 impl Columns {
-    pub fn fit(width: usize, class: WidthClass, icons: bool) -> Self {
+    pub fn fit(width: usize, class: BodyClass, icons: bool) -> Self {
         let icon = if icons { 2 } else { 0 };
-        let next = class == WidthClass::Wide;
+        let next = class == BodyClass::Wide;
         let mut c = Self {
             icon,
             next,
@@ -103,12 +103,12 @@ impl Heading {
 pub fn render(frame: &mut Frame, area: Rect, cx: &RenderCx) {
     let t = cx.theme;
     let rows = cx.state.order_list();
-    let class = WidthClass::of(frame.area().width);
+    let class = BodyClass::of(frame.area().width);
     let cols = Columns::fit(usize::from(area.width), class, cx.icons.enabled);
     let header = header(cx, &cols);
     if rows.is_empty() {
         frame.render_widget(Paragraph::new(header), area);
-        let filter = &cx.state.filter().text;
+        let filter = cx.state.filter();
         let msg: &[&str] = if !filter.is_empty() {
             &["no order matches the filter", "Esc clears it"]
         } else if cx.state.show_closed {
@@ -267,12 +267,7 @@ fn row_line(cx: &RenderCx, c: &Columns, r: &OrderRow, selected: bool) -> Line<'s
     } else {
         ink
     };
-    spans.extend(highlighted(
-        &o.slug,
-        SLUG,
-        &cx.state.filter().text,
-        slug_style,
-    ));
+    spans.extend(highlighted(&o.slug, SLUG, cx.state.filter(), slug_style));
     spans.push(gap(GAP));
     let chip = if closed { ink } else { status_style(cx, r) };
     spans.push(cell(&status_chip(cx, o.status), STATUS, chip));
@@ -407,14 +402,14 @@ mod tests {
     fn column_budget_matches_the_design() {
         let icons = |w, class| Columns::fit(w, class, true);
         // 6.3: 80 columns (list 78) leave 21 for the title.
-        assert_eq!(icons(78, WidthClass::Narrow).title, 21);
-        assert_eq!(Columns::fit(78, WidthClass::Narrow, false).title, 23);
-        assert_eq!(icons(76, WidthClass::Medium).title, 19);
-        assert_eq!(icons(55, WidthClass::Medium).title, 0);
-        let wide = icons(114, WidthClass::Wide);
+        assert_eq!(icons(78, BodyClass::Narrow).title, 21);
+        assert_eq!(Columns::fit(78, BodyClass::Narrow, false).title, 23);
+        assert_eq!(icons(76, BodyClass::Medium).title, 19);
+        assert_eq!(icons(55, BodyClass::Medium).title, 0);
+        let wide = icons(114, BodyClass::Wide);
         assert!(wide.next);
         assert_eq!(wide.title, 40);
-        assert_eq!(icons(78, WidthClass::Narrow).fixed(), 55);
+        assert_eq!(icons(78, BodyClass::Narrow).fixed(), 55);
         assert_eq!(wide.fixed(), 72);
     }
 
@@ -433,10 +428,11 @@ mod tests {
                 state: &state,
                 theme: &Theme::DARK,
                 icons: &icons,
+                now: std::time::Instant::now(),
             };
             let rows = state.order_list();
             for width in 55..=250usize {
-                for class in [WidthClass::Narrow, WidthClass::Medium, WidthClass::Wide] {
+                for class in [BodyClass::Narrow, BodyClass::Medium, BodyClass::Wide] {
                     let cols = Columns::fit(width, class, icons.enabled);
                     if cols.fixed() > width {
                         continue;

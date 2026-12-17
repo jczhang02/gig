@@ -8,7 +8,7 @@ use super::{
     status_chip, status_style, window_start,
 };
 use crate::data::{day_part, Group, OrderRow};
-use crate::ui::{RenderCx, WidthClass, MIN_TITLE};
+use crate::ui::{BodyClass, RenderCx, MIN_TITLE};
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
@@ -29,10 +29,10 @@ pub struct Columns {
 }
 
 impl Columns {
-    pub fn fit(width: usize, class: WidthClass, icons: bool) -> Self {
+    pub fn fit(width: usize, class: BodyClass, icons: bool) -> Self {
         let mut c = Self {
             icon: if icons { 2 } else { 0 },
-            dates: class != WidthClass::Narrow,
+            dates: class != BodyClass::Narrow,
             title: 0,
         };
         let title = width.saturating_sub(c.fixed() + GAP);
@@ -50,7 +50,7 @@ impl Columns {
 pub fn render(frame: &mut Frame, area: Rect, cx: &RenderCx) {
     let t = cx.theme;
     let rows = cx.state.order_list();
-    let class = WidthClass::of(frame.area().width);
+    let class = BodyClass::of(frame.area().width);
     let c = Columns::fit(usize::from(area.width), class, cx.icons.enabled);
     let m = t.muted();
     let mut header = vec![
@@ -83,7 +83,7 @@ pub fn render(frame: &mut Frame, area: Rect, cx: &RenderCx) {
             height: area.height.saturating_sub(2),
             ..area
         };
-        let msg: &[&str] = if cx.state.filter().text.is_empty() {
+        let msg: &[&str] = if cx.state.filter().is_empty() {
             &["no orders yet", "N new order"]
         } else {
             &["no order matches the filter", "Esc clears it"]
@@ -137,12 +137,7 @@ fn row_line(cx: &RenderCx, r: &OrderRow, c: &Columns, selected: bool) -> Line<'s
     } else {
         ink
     };
-    spans.extend(highlighted(
-        &o.slug,
-        SLUG,
-        &cx.state.filter().text,
-        slug_style,
-    ));
+    spans.extend(highlighted(&o.slug, SLUG, cx.state.filter(), slug_style));
     spans.push(gap(GAP));
     let chip = if closed { ink } else { status_style(cx, r) };
     spans.push(cell(&status_chip(cx, o.status), STATUS, chip));
@@ -209,10 +204,11 @@ mod tests {
                 state: &state,
                 theme: &Theme::DARK,
                 icons: &icons,
+                now: std::time::Instant::now(),
             };
             let rows = state.order_list();
             for width in 58..=250usize {
-                let class = WidthClass::of(width as u16 + 2);
+                let class = BodyClass::of(width as u16 + 2);
                 let c = Columns::fit(width, class, icons.enabled);
                 assert!(c.title == 0 || c.title >= MIN_TITLE);
                 if width >= 78 {
@@ -223,8 +219,8 @@ mod tests {
                     assert!(w <= width.max(c.fixed()), "{w} > {width}");
                 }
             }
-            assert!(!Columns::fit(78, WidthClass::Narrow, true).dates);
-            assert!(Columns::fit(198, WidthClass::Wide, true).dates);
+            assert!(!Columns::fit(78, BodyClass::Narrow, true).dates);
+            assert!(Columns::fit(198, BodyClass::Wide, true).dates);
         }
     }
 }

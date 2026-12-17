@@ -6,6 +6,7 @@
 pub mod actions;
 pub mod app;
 pub mod data;
+pub mod dock;
 pub mod editor;
 pub mod help;
 pub mod icons;
@@ -21,6 +22,7 @@ pub mod ui;
 pub mod upload;
 pub mod views;
 
+use dock::ResultLine;
 use gig_core::config::{Paths, Tui, THEME_AUTO};
 use gig_core::services::Ctx;
 use gig_core::Result;
@@ -125,6 +127,20 @@ pub fn print_look() -> (Theme, icons::Icons) {
     (theme.for_mode(mode), icons::Icons::new(settings.icons))
 }
 
+// One amber line for everything the start has to say: the activity line
+// holds one result, and the second would replace the first unread.
+pub fn start_result(settings: &Tui, theme_warning: Option<String>) -> Option<ResultLine> {
+    let light = settings.light.map(|_| {
+        "[tui] light is ignored: theme = \"auto\" follows the terminal, theme_light names its light theme"
+            .to_string()
+    });
+    let parts: Vec<String> = theme_warning.into_iter().chain(light).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    Some(ResultLine::warning(parts.join(" \u{b7} ")))
+}
+
 /// `--list-themes`: every available name on `out`, one per line; broken
 /// theme files on `err` as `gig: theme <file>: <reason>`. Needs no database
 /// and no terminal.
@@ -163,9 +179,7 @@ pub fn run(opts: Opts) -> Result<()> {
     if let Some(order) = here {
         app.ui.preselect(order.id);
     }
-    if let Some(w) = warning {
-        app.ui.toast = Some(app::Toast::warn(w));
-    }
+    app.ui.result = start_result(&settings, warning);
     // TUI-SPEC 8.2: capture the mouse when `tui.mouse` says so.
     app.set_mouse(settings.mouse);
     app.run_loop(&mut term)
@@ -250,6 +264,34 @@ mod tests {
             ),
             ("tokyonight", "dracula", "catppuccin-latte")
         );
+    }
+
+    #[test]
+    fn the_start_names_an_old_light_key_in_one_amber_line() {
+        assert_eq!(start_result(&Tui::default(), None), None);
+        let old = Tui {
+            light: Some(true),
+            ..Tui::default()
+        };
+        let r = start_result(&old, None).unwrap();
+        assert_eq!(r.kind, dock::ResultKind::Warning);
+        assert!(r.text.starts_with("[tui] light is ignored"), "{}", r.text);
+        // `light = false` is just as dead.
+        let off = Tui {
+            light: Some(false),
+            ..Tui::default()
+        };
+        assert!(start_result(&off, None).is_some());
+        let both =
+            start_result(&old, Some("unknown theme \"nrod\", using gig-dark".into())).unwrap();
+        assert!(
+            both.text
+                .starts_with("unknown theme \"nrod\", using gig-dark \u{b7} [tui] light"),
+            "{}",
+            both.text
+        );
+        let theme_only = start_result(&Tui::default(), Some("x".into())).unwrap();
+        assert_eq!(theme_only.text, "x");
     }
 
     #[test]

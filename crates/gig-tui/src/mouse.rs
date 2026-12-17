@@ -4,11 +4,10 @@
 //! which pane the wheel scrolls (`Pane`) with the screen rectangle it took.
 //! Recording never changes what is drawn. A mouse event is then resolved
 //! against the last frame: the region recorded last wins, so a popup drawn
-//! over a list takes the click. Popups, the help and the theme picker open
-//! a modal layer (`Hits::modal`): only what is recorded after it counts,
-//! and a click outside its rectangle closes it as Esc would.
+//! over a list takes the click. Popups, the shortcuts panel and the theme
+//! picker open a modal layer (`Hits::modal`): only what is recorded after
+//! it counts, and a click outside its rectangle closes it as Esc would.
 
-use crate::app::View;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
@@ -24,11 +23,11 @@ pub const WHEEL_ROWS: u16 = 3;
 /// Something a click acts on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
-    /// A banner tab.
-    Tab(View),
-    /// A key hint (footer, popup buttons): the click presses the key, so it
-    /// goes through the same confirmations.
+    /// A key hint (status line, popup buttons): the click presses the key,
+    /// so it goes through the same confirmations.
     Key(KeyEvent),
+    // The unfocused input box: a click focuses it.
+    Input,
     /// A row of the Orders or History list.
     Order(i64),
     /// A row of the Drafts list.
@@ -60,8 +59,6 @@ pub enum Pane {
     Detail,
     /// The Settings overlay (moves its cursor).
     Settings,
-    /// The help popup.
-    Help,
     /// The theme picker (moves its cursor, previewing).
     Picker,
     /// An action popup: its body scrolls, a pick list moves.
@@ -406,6 +403,7 @@ mod events {
     use crate::actions::Effect;
     use crate::app::{Outcome, UiState, View};
     use crate::data::tests::sample_snapshot;
+    use crate::dock::{Focus, InputMode, Panel};
     use crate::icons::Icons;
     use crate::popup::Popup;
     use crate::theme::Theme;
@@ -427,6 +425,7 @@ mod events {
                     state,
                     theme: &Theme::DARK,
                     icons: &icons,
+                    now: Instant::now(),
                 },
             )
         })
@@ -552,61 +551,35 @@ mod events {
     }
 
     #[test]
-    fn banner_tabs_switch_views() {
+    fn status_line_buttons_and_the_input_box() {
         let t0 = Instant::now();
         let mut s = state();
-        for (word, view) in [
-            ("Money", View::Money),
-            ("History", View::History),
-            ("Drafts", View::Drafts),
-            ("Orders", View::Orders),
-        ] {
-            click_on(&mut s, 120, 36, word, 0, t0);
-            assert_eq!(s.view, view, "{word}");
-        }
-        // The tab number works as well, and a tab closes Settings.
-        s.settings = Some(settings());
-        let buf = draw(&s, 120, 36);
-        let (x, _) = find(&buf, "3 Money");
-        click_xy(&mut s, 120, 36, x, 0, t0);
+        // The view indicator is Tab.
+        click_on(&mut s, 120, 36, "\u{25b8}\u{25b8} orders", 35, t0);
+        assert_eq!(s.view, View::Drafts);
+        click_on(&mut s, 120, 36, "tab to switch", 35, t0 + MS(1000));
         assert_eq!(s.view, View::Money);
-        assert!(s.settings.is_none());
-        // Compact tabs (only the active word) still map to their views.
-        let buf = draw(&s, 60, 16);
-        let (x, _) = find(&buf, "4");
-        click_xy(&mut s, 60, 16, x, 0, t0);
-        assert_eq!(s.view, View::History);
-        // `gig` and the money cluster are not tabs.
+        // `? for shortcuts` opens the panel; a click outside closes it.
+        click_on(&mut s, 120, 36, "? for", 35, t0);
+        assert_eq!(s.focus, Focus::Panel(Panel::Shortcuts));
+        let buf = draw(&s, 120, 36);
+        assert!(find_from(&buf, "global", 2).is_some());
+        click_xy(&mut s, 120, 36, 5, 5, t0);
+        assert_eq!(s.focus, Focus::List);
+        // A click on the input box focuses it: to filter where there is a
+        // list, to type a command in Money.
+        click_on(&mut s, 120, 36, "/ commands", 30, t0);
+        assert_eq!(s.focus, Focus::Input(InputMode::Command));
+        assert_eq!(s.command, "/");
+        s.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), 120);
+        s.view = View::Orders;
+        click_on(&mut s, 120, 36, "/ commands", 30, t0);
+        assert_eq!(s.focus, Focus::Input(InputMode::Filter));
+        // The header is not a button.
+        s.focus = Focus::List;
         click_on(&mut s, 120, 36, "gig", 0, t0);
         click_on(&mut s, 120, 36, "owed", 0, t0);
-        assert_eq!(s.view, View::History);
-    }
-
-    #[test]
-    fn footer_hints_press_their_keys_with_the_same_confirmations() {
-        let t0 = Instant::now();
-        let mut s = state();
-        s.selected = Some(1); // queued: s start  $ price  n note  x cancel
-                              // `x cancel` opens the cancel form, exactly as the key does.
-        let out = click_on(&mut s, 200, 50, "x cancel", 49, t0);
-        assert_eq!(out, Outcome::Act(Effect::None));
-        assert!(matches!(&s.popup, Some(Popup::Form(f)) if f.title.contains("cancel")));
-        // A click outside the popup discards the form, as Esc does.
-        click_xy(&mut s, 200, 50, 0, 40, t0);
-        assert_eq!(s.popup, None);
-        // `? keys` opens help; a click outside closes it.
-        click_on(&mut s, 200, 50, "? keys", 49, t0);
-        assert!(s.help_open);
-        click_xy(&mut s, 200, 50, 0, 40, t0);
-        assert!(!s.help_open);
-        // `a archived` toggles closed orders; `q quit` quits.
-        click_on(&mut s, 200, 50, "a archived", 49, t0);
-        assert!(s.show_closed);
-        assert_eq!(click_on(&mut s, 200, 50, "q quit", 49, t0), Outcome::Quit);
-        // Gaps and the group dot are not buttons.
-        let buf = draw(&s, 200, 50);
-        let (x, y) = find_from(&buf, "   \u{b7}   ", 49).unwrap();
-        assert_eq!(click_xy(&mut s, 200, 50, x + 3, y, t0), Outcome::None);
+        assert_eq!((s.view, s.focus), (View::Orders, Focus::List));
     }
 
     #[test]
@@ -707,16 +680,14 @@ mod events {
         assert_eq!(s.selected, Some(3), "the list stays put");
         wheel_at(&mut s, 120, 16, pane.x + 2, pane.y + 2, false);
         assert_eq!(s.detail_scroll.offset, 0);
-        // Over the banner or footer: nothing.
+        // Over the header or the dock: nothing.
         wheel_at(&mut s, 120, 16, 5, 0, true);
         wheel_at(&mut s, 120, 16, 5, 15, true);
+        wheel_at(&mut s, 120, 16, 5, 13, true);
         assert_eq!(s.selected, Some(3));
-        // Help: its body scrolls; the list under it does not move.
-        s.help_open = true;
-        wheel_at(&mut s, 60, 16, 30, 8, true);
-        assert_eq!(s.help_scroll.offset, super::WHEEL_ROWS);
-        wheel_at(&mut s, 60, 16, 0, 8, true);
-        assert_eq!(s.help_scroll.offset, super::WHEEL_ROWS);
+        // The shortcuts panel is modal: the list under it does not move.
+        s.focus = Focus::Panel(Panel::Shortcuts);
+        wheel_at(&mut s, 120, 36, x, 3, true);
         assert_eq!(s.selected, Some(3));
     }
 
@@ -758,8 +729,7 @@ mod events {
         assert_eq!(buf[(x, y)].underline_color, Theme::DARK.accent);
         // The outstanding table is still there, below.
         assert!(find_from(&buf, "Outstanding", y4).is_some());
-        // Esc (or the footer hint) closes the month.
-        assert!(find_from(&buf, "Esc close month", 35).is_some());
+        // Esc closes the month.
         s.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), 120);
         assert_eq!(s.money_month, None);
         assert_eq!(draw(&s, 120, 36), before, "closing restores the view");
@@ -819,34 +789,53 @@ mod events {
         click_on(&mut s, 120, 36, "Aug", 2, t0);
         click_on(&mut s, 120, 36, "Aug", 2, t0 + MS(100));
         assert_eq!(s.money_month.as_deref(), Some("2026-08"), "still picked");
-        // `a archived` twice quickly: toggled once.
+        // `? for shortcuts` twice quickly: opened once, not closed again.
         let mut s = state();
-        click_on(&mut s, 200, 50, "a archived", 49, t0);
-        assert!(s.show_closed);
-        click_on(&mut s, 200, 50, "a hide archived", 49, t0 + MS(100));
-        assert!(s.show_closed);
+        click_on(&mut s, 200, 50, "? for", 49, t0);
+        assert_eq!(s.focus, Focus::Panel(Panel::Shortcuts));
+        let buf = draw(&s, 200, 50);
+        let (x, y) = find_from(&buf, "? for", 49).unwrap();
+        s.handle_mouse(event(LEFT, x, y), t0 + MS(100), 200);
+        assert_eq!(s.focus, Focus::Panel(Panel::Shortcuts));
     }
 
     #[test]
-    fn keys_hint_while_typing_opens_help_instead_of_typing() {
+    fn the_shortcuts_button_while_typing_opens_the_panel_instead_of_typing() {
         let t0 = Instant::now();
         let mut s = state();
         let mut st = settings();
         st.cursor = crate::settings::Settings::index("general.default_currency").unwrap();
         st.edit = Some("zz".into());
         s.settings = Some(st);
-        assert_eq!(click_on(&mut s, 120, 36, "? keys", 35, t0), Outcome::None);
-        assert!(s.help_open);
+        assert_eq!(click_on(&mut s, 120, 36, "? for", 35, t0), Outcome::None);
+        assert_eq!(s.focus, Focus::Panel(Panel::Shortcuts));
         assert_eq!(s.settings.as_ref().unwrap().edit.as_deref(), Some("zz"));
-        // A hint clicked while the filter is typed runs its key: `?` opens
-        // help rather than landing in the filter.
+        // With the input box focused the status line buttons still run
+        // their keys: the box is left as Enter leaves it, so a filter stays
+        // and a half-typed command goes.
         let mut s = state();
-        s.filters[0].editing = true;
-        s.filters[0].text = "o".into();
-        click_on(&mut s, 200, 50, "? keys", 49, t0);
-        assert!(s.help_open);
-        assert_eq!(s.filters[0].text, "o");
-        assert!(!s.filters[0].editing);
+        s.focus = Focus::Input(InputMode::Filter);
+        s.filters[0] = "o".into();
+        click_on(&mut s, 120, 36, "? for", 35, t0);
+        assert_eq!(s.focus, Focus::Panel(Panel::Shortcuts));
+        assert_eq!(s.filters[0], "o");
+        let mut s = state();
+        s.focus = Focus::Input(InputMode::Command);
+        s.command = "/pa".into();
+        click_on(&mut s, 120, 36, "tab to switch", 35, t0);
+        assert_eq!(s.view, View::Drafts);
+        assert_eq!(s.focus, Focus::List);
+        assert_eq!(s.command, "");
+        // A popup that opened over the box (a finished upload) takes its
+        // button's key; the box and what was typed in it stay.
+        let mut s = state();
+        s.focus = Focus::Input(InputMode::Command);
+        s.command = "/pa".into();
+        s.popup = Some(Popup::confirm("upload", vec![], Effect::Refresh));
+        click_on(&mut s, 120, 36, "Esc no", 2, t0);
+        assert_eq!(s.popup, None);
+        assert_eq!(s.focus, Focus::Input(InputMode::Command));
+        assert_eq!(s.command, "/pa");
     }
 
     #[test]
@@ -885,12 +874,12 @@ mod events {
     fn an_outstanding_row_jumps_to_the_order_in_orders() {
         let t0 = Instant::now();
         let mut s = money();
-        s.filters[0].text = "o3".into(); // would hide o6 in Orders
+        s.filters[0] = "o3".into(); // would hide o6 in Orders
         let head = find(&draw(&s, 120, 36), "Outstanding").1;
         click_on(&mut s, 120, 36, " o6  ", head, t0);
         assert_eq!(s.view, View::Orders);
         assert_eq!(s.selected_order().unwrap().order.id, 6);
-        assert_eq!(s.filters[0].text, "", "the filter that hid it is cleared");
+        assert_eq!(s.filters[0], "", "the filter that hid it is cleared");
     }
 
     #[test]
@@ -1029,10 +1018,10 @@ mod events {
         let mut s = state();
         let m = KeyEvent::new(KeyCode::Char('M'), KeyModifiers::SHIFT);
         assert_eq!(s.handle_key(m, 120), Outcome::ToggleMouse);
-        s.filters[0].editing = true;
+        s.focus = Focus::Input(InputMode::Filter);
         assert_eq!(s.handle_key(m, 120), Outcome::None);
-        assert_eq!(s.filters[0].text, "M");
-        s.filters[0].editing = false;
+        assert_eq!(s.filters[0], "M");
+        s.focus = Focus::List;
         s.settings = Some(settings());
         assert_eq!(s.handle_key(m, 120), Outcome::ToggleMouse);
         s.popup = Some(Popup::message("done", vec![]));

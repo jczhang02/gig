@@ -322,20 +322,12 @@ pub enum Popup {
         /// Spinner frame counter.
         frame: usize,
     },
-    /// Drawn once before a slow gig-core call on the UI thread (a dry run
-    /// that hashes a package, an archive preview, a scaffold); replaced by
-    /// the result when the call returns.
-    Busy {
-        title: String,
-        text: String,
-    },
-    /// Result or information; Enter/Esc/q/Space closes, scroll keys scroll.
+    /// Information to read (an archive preview, a new order's files, a
+    /// NOTES.md tail, an upload's link); Enter/Esc/q/Space closes, scroll
+    /// keys scroll. Results and refusals go to the activity line instead.
     Message {
         title: String,
         lines: Vec<String>,
-        error: bool,
-        /// A write that succeeded: the title is drawn in the ok colour.
-        ok: bool,
         scroll: Scroll,
     },
 }
@@ -358,28 +350,7 @@ impl Popup {
         Popup::Message {
             title: title.into(),
             lines,
-            error: false,
-            ok: false,
             scroll: Scroll::default(),
-        }
-    }
-
-    /// Result of a write that succeeded.
-    pub fn done(title: impl Into<String>, lines: Vec<String>) -> Self {
-        match Self::message(title, lines) {
-            Popup::Message {
-                title,
-                lines,
-                scroll,
-                ..
-            } => Popup::Message {
-                title,
-                lines,
-                error: false,
-                ok: true,
-                scroll,
-            },
-            other => other,
         }
     }
 
@@ -390,30 +361,6 @@ impl Popup {
             scroll.offset = u16::MAX;
         }
         p
-    }
-
-    /// A refusal or failure that is not a gig-core error (editor, missing
-    /// file), shown in the error colour.
-    pub fn error_text(title: impl Into<String>, text: impl Into<String>) -> Self {
-        Popup::Message {
-            title: title.into(),
-            lines: vec![text.into()],
-            error: true,
-            ok: false,
-            scroll: Scroll::default(),
-        }
-    }
-
-    /// A gig-core refusal, shown verbatim with its code (as the hint line
-    /// shows refresh errors).
-    pub fn error(e: &gig_core::Error) -> Self {
-        Popup::Message {
-            title: "refused".into(),
-            lines: vec![e.code().to_string(), e.to_string()],
-            error: true,
-            ok: false,
-            scroll: Scroll::default(),
-        }
     }
 
     /// A routine confirmation (upload, mark sent).
@@ -437,7 +384,7 @@ impl Popup {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> PopupKey {
-        if matches!(self, Popup::Progress { .. } | Popup::Busy { .. }) {
+        if matches!(self, Popup::Progress { .. }) {
             return PopupKey::None;
         }
         if key.code == KeyCode::Esc {
@@ -449,7 +396,7 @@ impl Popup {
         match self {
             Popup::Form(form) => form.key(key),
             Popup::Pick(pick) => pick.key(key),
-            Popup::Progress { .. } | Popup::Busy { .. } => PopupKey::None,
+            Popup::Progress { .. } => PopupKey::None,
             // An upload switches its uploader; it never cancels on Tab.
             Popup::Confirm {
                 then: Effect::Upload(job),
@@ -491,14 +438,12 @@ impl Popup {
 /// Frame and title colour of a popup (TUI-DESIGN.md section 12.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
-    /// Forms, help, information: `border`.
+    /// Forms, information, the theme picker: `border`.
     Plain,
     /// External actions (upload, mark sent): `warranty`.
     External,
-    /// Destructive actions and refusals: `unpaid`.
+    /// Destructive actions: `unpaid`.
     Danger,
-    /// Results of a write that succeeded: `accent`.
-    Done,
 }
 
 impl Tone {
@@ -507,7 +452,6 @@ impl Tone {
             Tone::Plain => t.border,
             Tone::External => t.warranty,
             Tone::Danger => t.unpaid,
-            Tone::Done => t.accent,
         }
     }
 }
@@ -649,9 +593,6 @@ pub fn render(frame: &mut Frame, area: Rect, popup: &Popup, theme: &Theme, hits:
         Popup::Confirm { danger: true, .. } => (NOTE_WIDTH, Tone::Danger),
         Popup::Confirm { .. } => (NOTE_WIDTH, Tone::External),
         Popup::Progress { .. } => (NOTE_WIDTH, Tone::External),
-        Popup::Busy { .. } => (NOTE_WIDTH, Tone::Plain),
-        Popup::Message { error: true, .. } => (NOTE_WIDTH, Tone::Danger),
-        Popup::Message { ok: true, .. } => (NOTE_WIDTH, Tone::Done),
         Popup::Message { .. } => (NOTE_WIDTH, Tone::Plain),
     };
     let width = width.min(area.width.saturating_sub(4)).max(12);
@@ -712,21 +653,13 @@ pub fn render(frame: &mut Frame, area: Rect, popup: &Popup, theme: &Theme, hits:
             Line::from(Span::styled("one upload at a time, keys wait", t.muted())),
             None,
         ),
-        Popup::Busy { title, text } => (
-            title.clone(),
-            message_lines(std::slice::from_ref(text), false, t, inner_w),
-            Line::from(Span::styled("please wait", t.muted())),
-            None,
-        ),
         Popup::Message {
             title,
             lines,
-            error,
             scroll,
-            ..
         } => (
             title.clone(),
-            message_lines(lines, *error, t, inner_w),
+            message_lines(lines, t, inner_w),
             hint_line(t, &[("Enter", "close")]),
             Some(scroll),
         ),
@@ -854,17 +787,9 @@ fn gap(n: u16) -> Span<'static> {
 /// Result and information lines: facts as muted label and text value,
 /// links underlined, clipboard notes muted. A refusal's first line (its
 /// code) is bold.
-fn message_lines(lines: &[String], error: bool, t: &Theme, width: usize) -> Vec<Line<'static>> {
+fn message_lines(lines: &[String], t: &Theme, width: usize) -> Vec<Line<'static>> {
     let mut out = Vec::new();
-    for (i, l) in lines.iter().enumerate() {
-        if error && i == 0 && lines.len() > 1 {
-            out.extend(rows(l, t.title().fg(t.unpaid), width));
-            continue;
-        }
-        if error {
-            out.extend(rows(l, t.text(), width));
-            continue;
-        }
+    for l in lines {
         let looks_like_link = !l.contains(' ') && (l.contains("://") || l.starts_with("go."));
         if looks_like_link {
             out.extend(rows(l, t.link(), width));
@@ -1407,16 +1332,6 @@ mod tests {
     }
 
     #[test]
-    fn busy_ignores_keys() {
-        let mut p = Popup::Busy {
-            title: "working".into(),
-            text: "checking the package...".into(),
-        };
-        assert_eq!(p.handle_key(key(KeyCode::Esc)), PopupKey::None);
-        assert!(screen(&p, 80, 24).contains("checking the package..."));
-    }
-
-    #[test]
     fn pick_moves_and_submits() {
         let mut p = Popup::Pick(Pick {
             title: "t".into(),
@@ -1496,7 +1411,7 @@ mod tests {
         let danger = Popup::confirm_danger("Title", vec!["x".into()], Effect::None);
         assert_eq!(title_fg(&routine), Theme::DARK.warranty);
         assert_eq!(title_fg(&danger), Theme::DARK.unpaid);
-        assert_eq!(title_fg(&Popup::done("Title", vec![])), Theme::DARK.accent);
+        assert_eq!(title_fg(&Popup::message("Title", vec![])), Theme::DARK.text);
         let screen_text = screen(&routine, 80, 24);
         assert!(screen_text.contains("y yes"));
         let mut p = Popup::confirm(
