@@ -1,8 +1,8 @@
-//! Money is stored as integer minor units (cents). Input and output use decimal strings.
+// Stored as integer minor units (cents) so sums never round; input and
+// output use decimal strings.
 
 use crate::{Error, Result};
 
-/// Parse "800", "800.5", "800.00" into minor units. At most two fractional digits.
 pub fn parse_amount(text: &str) -> Result<i64> {
     let t = text.trim();
     let bad = || Error::InvalidInput(format!("invalid amount {text:?}, want e.g. 800 or 800.50"));
@@ -37,7 +37,6 @@ pub fn parse_amount(text: &str) -> Result<i64> {
     Ok(if neg { -minor } else { minor })
 }
 
-/// Format minor units as "800.00".
 pub fn format_minor(minor: i64) -> String {
     let sign = if minor < 0 { "-" } else { "" };
     let abs = minor.unsigned_abs();

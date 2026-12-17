@@ -1,9 +1,3 @@
-//! The `folder:<name>` uploader (Folder Copy): copies the file into a
-//! directory on this machine, typically a VM shared folder, as
-//! `<path>/<order slug>/<file name>`. The copy is verified by sha256, an
-//! existing file is never overwritten, and the result is the copy's
-//! absolute path: no expiry, no extraction code, no short link.
-
 use crate::config::Folder;
 use crate::delivery::{UploadOpts, UploadResult, Uploader};
 use crate::{Error, Result};
@@ -12,10 +6,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-/// The prefix of an uploader name (`folder:vm`).
 pub const PREFIX: &str = "folder:";
 
-/// Bytes between progress reports.
 const REPORT_EVERY: u64 = 8 * 1024 * 1024;
 
 pub struct FolderUploader {
@@ -23,7 +15,8 @@ pub struct FolderUploader {
     root: PathBuf,
 }
 
-/// The shared folder must be there: an unmounted share is a config error.
+// Never created here: with the share unmounted, a new directory would take
+// the copy onto the host's own disk.
 pub fn check_root(name: &str, folder: &Folder) -> Result<()> {
     if folder.path.as_os_str().is_empty() {
         return Err(Error::Config(format!(
@@ -40,8 +33,6 @@ pub fn check_root(name: &str, folder: &Folder) -> Result<()> {
 }
 
 impl FolderUploader {
-    /// The uploader for `[delivery.folder.<name>]`; a path that is not an
-    /// existing directory is a config error.
     pub fn new(name: &str, folder: &Folder) -> Result<Self> {
         check_root(name, folder)?;
         Ok(Self {
@@ -50,8 +41,8 @@ impl FolderUploader {
         })
     }
 
-    /// The directory a copy goes into: `<path>/<first component of the
-    /// object key>` (the order slug); the root itself without a key.
+    // Object keys start with the order slug, and a Folder Copy lands in
+    // `<path>/<order slug>/<file>` (CONTEXT.md).
     fn target_dir(&self, opts: &UploadOpts) -> Result<PathBuf> {
         let Some(key) = opts.object_key.as_deref() else {
             return Ok(self.root.clone());
@@ -121,7 +112,8 @@ impl Uploader for FolderUploader {
     }
 }
 
-/// Copy `local` into `out`, then read the copy back and compare sha256.
+// Reads the copy back after sync_all, so the hash checks what the share
+// stored, not what was written.
 fn copy_verified(
     local: &Path,
     out: &mut File,

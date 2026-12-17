@@ -1,9 +1,8 @@
-//! Path rules for package ids, manifest entries and zip entries.
-//!
-//! Hard rules never relax: they stop traversal, hidden and internal files, secrets
-//! and anything a zip extractor could misuse. The naming convention (ASCII, no
-//! spaces) can be waived per directory prefix for files whose names come from the
-//! client; the waiver is reported as a warning so it stays visible.
+// Hard rules never relax: they stop traversal, hidden and internal files,
+// secrets and anything a zip extractor could misuse. The naming convention
+// (ASCII, no spaces) can be waived per directory prefix for files whose
+// names come from the client; the waiver is reported as a warning so it
+// stays visible.
 
 use crate::{Error, Result};
 
@@ -47,15 +46,12 @@ pub fn validate_package_id(id: &str) -> Result<()> {
     }
 }
 
-/// Outcome of the naming-convention check for one path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Convention {
     Ok,
-    /// Exempted by a `client_named` prefix; the string is the prefix.
     Exempted(String),
 }
 
-/// Apply the hard rules, then the naming convention.
 pub fn check_path(path: &str, client_named: &[String]) -> Result<Convention> {
     hard(path)?;
     if conforms(path) {
@@ -154,7 +150,8 @@ fn conforms(path: &str) -> bool {
     })
 }
 
-/// Zip directory entries are allowed only when some file lives under them.
+// A zip holds only what the manifest lists, so a directory entry must be
+// the parent of a listed file.
 pub fn is_parent_dir_of_any(name: &str, files: &[String]) -> bool {
     let prefix = format!("{name}/");
     files.iter().any(|f| f.starts_with(&prefix))

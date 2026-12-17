@@ -1,8 +1,7 @@
-//! gig-core: the store behind the `gig` CLI.
-//!
-//! gig is driven by agents, never by hand. This crate owns the SQLite schema,
-//! the package safety rules, the uploader, and every state transition. It
-//! knows nothing about terminals or JSON envelopes; the CLI crate does that.
+// Terminals and JSON envelopes stay out of this crate: gig-cli and gig-tui
+// own them and call the same services here, so the SQLite schema, the
+// package safety rules, the uploaders and every state transition have one
+// home.
 
 pub mod clock;
 pub mod config;

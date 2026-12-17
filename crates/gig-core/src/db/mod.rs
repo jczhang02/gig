@@ -1,4 +1,5 @@
-//! SQLite connection and migrations. The only module that opens a Connection.
+// The only module that opens a Connection, so every connection gets the
+// same pragmas and the migrations.
 
 use crate::{Error, Result};
 use rusqlite::{Connection, OpenFlags};
@@ -6,7 +7,6 @@ use std::path::Path;
 
 refinery::embed_migrations!("src/db/migrations");
 
-/// Open (creating if needed) the v2 database and run pending migrations.
 pub fn open(path: &Path) -> Result<Connection> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -25,7 +25,6 @@ pub fn open(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-/// In-memory database for tests.
 pub fn open_in_memory() -> Result<Connection> {
     let mut conn = Connection::open_in_memory()?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -33,7 +32,6 @@ pub fn open_in_memory() -> Result<Connection> {
     Ok(conn)
 }
 
-/// Open a v1 database read-only (for `gig migrate`).
 pub fn open_legacy_readonly(path: &Path) -> Result<Connection> {
     if !path.is_file() {
         return Err(Error::NotFound(format!(

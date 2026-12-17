@@ -1,11 +1,11 @@
-//! Project files are rendered from templates on disk (`general.templates_dir`),
-//! never from strings compiled into the binary, so the skill can edit them.
+// Project files are rendered from templates on disk (`general.templates_dir`),
+// never from strings compiled into the binary, so the skill can edit them.
 
 use crate::{Error, Result};
 use minijinja::Environment;
 use std::path::{Path, PathBuf};
 
-/// Template files the scaffold needs. `AGENTS.<type>.md.j2` is optional per type.
+// `AGENTS.<type>.md.j2` is optional per type, so it is not listed.
 pub const REQUIRED: &[&str] = &[
     "NOTES.md.j2",
     "JOB.md.j2",
@@ -23,7 +23,6 @@ pub fn missing(templates_dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Render `name` (a file in `templates_dir`) with `ctx`.
 pub fn render(templates_dir: &Path, name: &str, ctx: &serde_json::Value) -> Result<String> {
     let path = templates_dir.join(name);
     let source = std::fs::read_to_string(&path)
@@ -35,7 +34,6 @@ pub fn render(templates_dir: &Path, name: &str, ctx: &serde_json::Value) -> Resu
     Ok(tmpl.render(ctx)?)
 }
 
-/// `AGENTS.<type>.md.j2` when it exists, else `AGENTS.md.j2`.
 pub fn agents_template(templates_dir: &Path, project_type: &str) -> PathBuf {
     let typed = format!("AGENTS.{project_type}.md.j2");
     if templates_dir.join(&typed).is_file() {

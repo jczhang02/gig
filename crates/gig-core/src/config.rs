@@ -1,6 +1,5 @@
-//! Paths and config.toml. This module is the only one that reads `$XDG_*`, `$HOME`
-//! and `$GIG_*` environment variables. It never sees a secret: a config file that
-//! contains one is refused (see `secrets.rs` for where secrets live).
+// Secrets never pass through config.toml: a file that holds one is refused,
+// and secrets.rs reads them from secrets.toml or the environment.
 
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -13,7 +12,8 @@ pub mod schema;
 pub const DB_FILE_NAME: &str = "gig-v2.db";
 pub const LEGACY_DB_FILE_NAME: &str = "gig.db";
 
-/// Resolved filesystem locations. Always absolute.
+// Always absolute: from_env refuses a relative GIG_HOME or HOME and skips a
+// relative XDG_* directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
     pub data_dir: PathBuf,
@@ -65,8 +65,7 @@ impl Paths {
         }
     }
 
-    /// User theme files for the dashboard, `<config_dir>/themes/<name>.toml`.
-    /// Optional; gig never creates it.
+    // Not in ensure_dirs: the directory is optional and gig never creates it.
     pub fn themes_dir(&self) -> PathBuf {
         self.config_dir.join("themes")
     }
@@ -123,7 +122,7 @@ pub struct Config {
 pub struct General {
     pub dev_root: PathBuf,
     pub archive_root: PathBuf,
-    /// Empty means `<dev_root>/.drafts`.
+    // Empty follows dev_root (`<dev_root>/.drafts`) when dev_root moves.
     pub drafts_dir: PathBuf,
     pub templates_dir: PathBuf,
     pub default_cut_ratio: f64,
@@ -180,7 +179,6 @@ impl General {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Delivery {
-    /// "s3:<name>", "folder:<name>", "baidupcs", or "" for no uploader.
     pub uploader: String,
     pub link_ttl_seconds: u32,
     pub short_link: ShortLink,
@@ -209,14 +207,11 @@ pub struct ShortLink {
     pub endpoint: String,
 }
 
-/// `[delivery.baidupcs]`: the baidupcs-go CLI. baidupcs-go owns its own
-/// login (BDUSS + STOKEN); gig never reads or stores Baidu credentials.
+// No credential fields: baidupcs-go keeps its own login (BDUSS + STOKEN).
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Baidupcs {
-    /// The `baidupcs-go` executable, resolved on PATH when not a path.
     pub bin: String,
-    /// Absolute netdisk folder that uploads go under.
     pub remote_root: String,
 }
 
@@ -229,16 +224,13 @@ impl Default for Baidupcs {
     }
 }
 
-/// `[delivery.folder.<name>]`: a directory the Folder Copy uploader copies
-/// into, typically a VM shared folder.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Folder {
-    /// The shared folder; it must exist (be mounted) when an upload runs.
     pub path: PathBuf,
 }
 
-/// One S3-compatible target. Credentials are not here; see `secrets::resolve_s3`.
+// No credential fields: secrets::resolve_s3 supplies them.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct S3 {
@@ -250,26 +242,20 @@ pub struct S3 {
     pub allow_insecure_http: bool,
 }
 
-/// `[tui]`: settings for `gig tui`. Flags override these; `GIG_TUI_*` overrides both.
+// Precedence: `GIG_TUI_*` over the flags of `gig tui` over this table.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Tui {
-    /// `auto` follows the terminal's background: `theme_dark` on a dark one,
-    /// `theme_light` on a light one. Any other value pins one theme, a
-    /// built-in or a file in `Paths::themes_dir()`.
     pub theme: String,
     pub theme_dark: String,
     pub theme_light: String,
-    /// Removed in favour of `theme = "auto"`. Still accepted, because the
-    /// table refuses unknown keys and an old config.toml must keep loading;
-    /// nothing reads its value, the dashboard only names it in a warning.
+    // Removed in favour of `theme = "auto"`. Still accepted, because the
+    // table refuses unknown keys and an old config.toml must keep loading;
+    // nothing reads its value, the dashboard only names it in a warning.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub light: Option<bool>,
-    /// Nerd Font glyphs next to the text labels.
     pub icons: bool,
-    /// Auto-refresh period; 0 disables the timer.
     pub refresh_seconds: u64,
-    /// Mouse capture: clicks and the wheel. `M` toggles it at runtime.
     pub mouse: bool,
 }
 
@@ -290,10 +276,8 @@ impl Default for Tui {
 }
 
 impl Tui {
-    /// Apply `GIG_TUI_THEME`, `GIG_TUI_THEME_DARK`, `GIG_TUI_THEME_LIGHT`,
-    /// `GIG_TUI_ICONS`, `GIG_TUI_REFRESH_SECONDS` and `GIG_TUI_MOUSE`.
-    /// Called by `gig tui` only, after its flags, for the env > flags > file
-    /// precedence; `Config::load` leaves these variables alone.
+    // Called by `gig tui` only, after its flags, for the env > flags > file
+    // precedence; `Config::load` leaves these variables alone.
     pub fn apply_env_overrides(&mut self) -> Result<()> {
         self.apply_overrides(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
     }
@@ -336,7 +320,6 @@ fn parse_bool(var: &str, raw: &str) -> Result<bool> {
 const SECRET_KEYS: [&str; 3] = ["access_key", "secret_key", "token"];
 
 impl Config {
-    /// Load the file (defaults when absent), refuse secrets, apply `GIG_*` overrides.
     pub fn load(path: &Path) -> Result<Self> {
         let mut cfg = match std::fs::read_to_string(path) {
             Ok(text) => Self::parse(&text)?,
@@ -361,7 +344,7 @@ impl Config {
         self.apply_overrides(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
     }
 
-    /// The `GIG_*` overrides, read through `env` (tests pass a closure).
+    // `env` is a parameter so tests need not touch the process environment.
     fn apply_overrides(&mut self, env: impl Fn(&str) -> Option<String>) -> Result<()> {
         if let Some(v) = env("GIG_GENERAL_DEV_ROOT") {
             self.general.dev_root = PathBuf::from(v);
@@ -407,9 +390,9 @@ impl Config {
         Ok(())
     }
 
-    /// Write this config to `path`, editing the existing file in place: only
-    /// keys whose value differs are touched, keys this config does not hold
-    /// are removed, and comments, key order and formatting survive.
+    // Edits the file in place so JC's comments, key order and formatting
+    // survive; only keys whose value differs change, and keys this config does
+    // not hold are removed.
     pub fn save(&self, path: &Path) -> Result<()> {
         let want = toml::Table::try_from(self)?;
         let (_, mut doc) = edit::read_doc(path)?;
@@ -417,11 +400,8 @@ impl Config {
         edit::write_atomic(path, &doc.to_string())
     }
 
-    /// `gig config set` and the dashboard's Settings view: validate `raw` for
-    /// `key` (through `schema` when the key is listed there), set that one key
-    /// in the file in place, and write it atomically. Returns the file's
-    /// config after the write, without `GIG_*` overrides. Nothing is written
-    /// when anything is refused.
+    // Shared by `gig config set` and the dashboard's Settings view so both
+    // refuse the same values. Nothing is written when anything is refused.
     pub fn set_in_file(path: &Path, key: &str, raw: &str) -> Result<Self> {
         let (text, mut doc) = edit::read_doc(path)?;
         let current = Self::parse(&text)?;
@@ -438,8 +418,8 @@ impl Config {
         Ok(cfg)
     }
 
-    /// The typed value `raw` stands for at `key`: schema keys are validated,
-    /// others are coerced to the type of the current value.
+    // Keys outside the schema (the `[delivery.s3.<name>]` fields, say) have no
+    // declared type, so the current value's type stands in.
     fn value_for(&self, key: &str, raw: &str) -> Result<toml::Value> {
         if key.split('.').any(|p| SECRET_KEYS.contains(&p)) {
             return Err(Error::Secrets(format!(
@@ -459,7 +439,6 @@ impl Config {
         Ok(coerce(raw, existing.as_ref()))
     }
 
-    /// Dot-notation read used by `gig config get`.
     pub fn get(&self, key: &str) -> Result<toml::Value> {
         let root = toml::Value::try_from(self)?;
         let mut cur = &root;
@@ -471,7 +450,6 @@ impl Config {
         Ok(cur.clone())
     }
 
-    /// Dot-notation write in memory, with the same checks as `set_in_file`.
     pub fn set(&mut self, key: &str, raw: &str) -> Result<()> {
         let value = self.value_for(key, raw)?;
         let mut root = toml::Value::try_from(&*self)?;
@@ -498,7 +476,6 @@ impl Config {
         Ok(())
     }
 
-    /// The `[delivery.s3.<name>]` table; a missing one is a config error.
     pub fn s3_table(&self, name: &str) -> Result<&S3> {
         self.delivery
             .s3
@@ -506,7 +483,6 @@ impl Config {
             .ok_or_else(|| Error::Config(format!("no [delivery.s3.{name}] section in config.toml")))
     }
 
-    /// The `[delivery.folder.<name>]` table; a missing one is a config error.
     pub fn folder_table(&self, name: &str) -> Result<&Folder> {
         self.delivery.folder.get(name).ok_or_else(|| {
             Error::Config(format!(
@@ -515,7 +491,6 @@ impl Config {
         })
     }
 
-    /// The uploader name after "s3:", if any.
     pub fn s3_uploader_name(&self) -> Option<&str> {
         self.delivery
             .uploader

@@ -4,9 +4,9 @@ use rusqlite::{params, Connection};
 
 pub const CHECK_REJECTED: &str = "check_rejected";
 pub const PREVIEW_SENT: &str = "preview_sent";
-/// The warranty start was set by hand; detail is that date.
+// The warranty start was set by hand; detail is that date.
 pub const WARRANTY_START: &str = "warranty_start";
-/// The platform paid JC out; detail is the payout date.
+// The platform paid JC out; detail is the payout date.
 pub const PAYOUT_RECEIVED: &str = "payout_received";
 // `start` on a delivered order: the in-progress clock counts from here.
 pub const REVISION_STARTED: &str = "revision_started";

@@ -1,65 +1,54 @@
-//! The keys the dashboard's Settings view may edit (TUI-SPEC section 8),
-//! with their types, ranges and help. The view renders whatever `ENTRIES`
-//! holds, so adding a key is one line here. `gig config set` validates
-//! through the same `validate` when the key is listed.
-//!
-//! Paths, the uploader, endpoints and secrets are deliberately absent.
+// The keys the dashboard's Settings view may edit (TUI-SPEC section 8). The
+// view renders whatever ENTRIES holds, so adding a key is one line here, and
+// `gig config set` validates a listed key through the same `validate`.
+// Paths, the uploader, endpoints and secrets are deliberately absent.
 
 use crate::{Error, Result};
 
-/// Where a select row takes its options from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SelectSource {
-    /// Theme names: built-ins and user files. The caller (gig-tui) resolves
-    /// the list; gig-core only checks the name's shape.
+    // gig-tui owns the theme catalogue, so gig-core checks only the name's
+    // shape.
     Theme,
     ThemeOrAuto,
-    /// A fixed list of allowed strings.
     Static(&'static [&'static str]),
 }
 
-/// Value type and constraints of one entry.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
     Toggle,
-    /// Inclusive range.
     Integer {
+        // Both bounds inclusive: TUI-SPEC section 8 writes `0..60` for 0 to 60.
         min: i64,
         max: i64,
     },
-    /// Inclusive range, finite values only.
     Number {
+        // Both bounds inclusive too (TUI-SPEC `0..1`).
         min: f64,
         max: f64,
     },
     Select(SelectSource),
-    /// A single line of text.
     Text,
-    /// An ISO 4217 style currency code: three letters, stored upper case.
-    /// The dashboard uses it as a column header, so it must stay short.
+    // Three letters: the dashboard uses the code as a column header.
     Currency,
 }
 
-/// One editable key.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Entry {
-    /// Dot path in config.toml, e.g. `tui.refresh_seconds`.
     pub key: &'static str,
-    /// Group heading in the Settings view.
     pub section: &'static str,
     pub label: &'static str,
     pub kind: Kind,
-    /// One line shown under the row.
+    // Shown as one line under the row.
     pub help: &'static str,
 }
 
 pub const SECTION_DASHBOARD: &str = "Dashboard";
 pub const SECTION_GENERAL: &str = "General";
 
-/// Longest accepted text value, in characters.
 pub const TEXT_MAX_CHARS: usize = 32;
 
-/// Every editable key, in display order.
+// The Settings view shows the keys in this order.
 pub static ENTRIES: &[Entry] = &[
     Entry {
         key: "tui.theme",
@@ -126,20 +115,18 @@ pub static ENTRIES: &[Entry] = &[
     },
 ];
 
-/// The entry for `key`, if the Settings view may edit it.
 pub fn entry(key: &str) -> Option<&'static Entry> {
     ENTRIES.iter().find(|e| e.key == key)
 }
 
-/// Parse and check `raw` for `key`. The error is what the Settings view shows
-/// under the row and what `gig config set` reports (code `invalid_input`).
+// The error text appears under the Settings row and in `gig config set`'s
+// `invalid_input` error, so it names the key and the accepted values.
 pub fn validate(key: &str, raw: &str) -> Result<toml::Value> {
     let e = entry(key)
         .ok_or_else(|| Error::InvalidInput(format!("{key} is not editable in settings")))?;
     validate_entry(e, raw)
 }
 
-/// `validate` for an entry already in hand.
 pub fn validate_entry(e: &Entry, raw: &str) -> Result<toml::Value> {
     let key = e.key;
     let bad = |msg: String| Error::InvalidInput(format!("{key} {msg}"));

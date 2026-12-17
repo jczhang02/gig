@@ -1,5 +1,3 @@
-//! Orders: registration, the state machine, money, notes, scorecards.
-
 use crate::context;
 use crate::models::{
     Artifact, Event, Order, OrderStatus, Package, PriceHistory, ProjectType, RequirementChange,
@@ -35,7 +33,6 @@ pub struct NewOrderInput<'a> {
 pub struct OrderCreated {
     pub order: Order,
     pub created_files: Vec<PathBuf>,
-    /// Draft samples moved into `references/draft/` by `--from-draft`.
     pub moved_files: Vec<PathBuf>,
     pub warnings: Vec<String>,
     pub next_action: String,
@@ -191,7 +188,6 @@ pub struct Listed {
     pub next_action: String,
     pub days_in_status: Option<i64>,
     pub unpaid: bool,
-    /// Confirmed by the client, platform payout not recorded yet.
     pub awaiting_payout: bool,
 }
 
@@ -219,7 +215,6 @@ pub fn list(ctx: &Ctx, all: bool) -> Result<Vec<Listed>> {
 pub struct Shown {
     pub order: Order,
     pub next_action: String,
-    /// Confirmed by the client, platform payout not recorded yet.
     pub awaiting_payout: bool,
     pub paths: ShownPaths,
     pub packages: Vec<Package>,
@@ -367,10 +362,9 @@ pub fn note(ctx: &Ctx, key: Option<&str>, text: &str) -> Result<Order> {
     repo_orders::find_by_id(&ctx.conn, o.id)
 }
 
-/// `delivered -> paid`: the client confirmed the settlement on the platform.
-/// `warranty_start` counts the warranty from another date. `received` is the
-/// date the platform paid JC out; it may also come later, on a paid or
-/// archived order. With neither, a paid order has nothing to change.
+// The platform pays JC out after the client confirms the settlement, so
+// `received` may come later, on a paid or archived order. With neither
+// `warranty_start` nor `received`, a paid order has nothing to change.
 pub fn paid(
     ctx: &Ctx,
     key: Option<&str>,

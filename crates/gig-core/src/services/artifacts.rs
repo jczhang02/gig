@@ -1,5 +1,3 @@
-//! Single files shared outside a package.
-
 use crate::context;
 use crate::delivery::{self, UploadOpts, Uploader};
 use crate::models::Artifact;
@@ -17,11 +15,8 @@ pub struct ArtifactUpload {
     pub size: u64,
     pub url: Option<String>,
     pub short_url: Option<String>,
-    /// The uploader used, or the one a dry run would use; left out when a
-    /// dry run has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uploader: Option<String>,
-    /// The Pan Share extraction code, when the uploader returned one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pwd: Option<String>,
     pub dry_run: bool,

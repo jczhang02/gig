@@ -111,7 +111,6 @@ pub fn find_by_slug(conn: &Connection, slug: &str) -> Result<Option<Order>> {
         .optional()?)
 }
 
-/// `#12`, `12` or a slug.
 pub fn resolve(conn: &Connection, key: &str) -> Result<Order> {
     let k = key.trim();
     if let Ok(id) = k.trim_start_matches('#').parse::<i64>() {
@@ -148,7 +147,8 @@ pub fn set_status(conn: &Connection, id: i64, status: OrderStatus) -> Result<()>
     Ok(())
 }
 
-/// Set one text column. `col` is a compile-time constant at every call site.
+// `col` goes into the SQL text, so it is `&'static str`: a constant at every
+// call site, never input.
 pub fn set_text(conn: &Connection, id: i64, col: &'static str, value: Option<&str>) -> Result<()> {
     conn.execute(
         &format!("UPDATE orders SET {col} = ?2 WHERE id = ?1"),
@@ -179,7 +179,7 @@ pub fn delete(conn: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// (id, dev_path, archive_path) for every order, for cwd resolution and doctor.
+// (id, dev_path, archive_path)
 pub type OrderPaths = (i64, Option<String>, Option<String>);
 
 pub fn paths(conn: &Connection) -> Result<Vec<OrderPaths>> {

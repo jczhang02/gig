@@ -1,4 +1,5 @@
-//! Build a package: optional manifest from the directory, then a deterministic zip.
+// The zip is deterministic (sorted entries, fixed timestamps), so rebuilding
+// unchanged files gives the sha256 that `package check` recorded.
 
 use crate::models::PackageKind;
 use crate::package::manifest::Manifest;
@@ -11,8 +12,6 @@ use std::io::{Read, Write};
 use std::path::Path;
 use zip::write::FileOptions;
 
-/// `write_manifest`: derive the allowlist from the package directory (refusing on
-/// the first unsafe entry). Then write the zip and run the full check.
 pub fn build(
     dev_path: &Path,
     package_id: &str,
