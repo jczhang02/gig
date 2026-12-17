@@ -1,63 +1,35 @@
-use super::{
-    cell, cell_right, chip, days_since, days_style, gap, money, status_chip, status_of, str_of,
-    Look, DOT,
-};
+use super::{cell, days_since, gap, money, status_chip, status_of, str_of, Look, DOT};
 use gig_core::models::{OrderStatus, ProjectType};
 use gig_tui::data::Group;
-use gig_tui::text;
+use gig_tui::text::{self, right};
 use gig_tui::ui::WidthClass;
-use gig_tui::views::orders::{group_hue, next_with_payout};
-use ratatui::style::Style;
+use gig_tui::views::orders::{
+    chip_cell, chip_span, days_style, dot_heading, group_heading, group_hue, next_with_payout,
+    Columns, GAP, MARKER,
+};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
 
-const MARKER: usize = 2;
-const GAP: usize = 2;
 const MIN_TITLE: usize = 10;
 // What a widened slug column leaves the title (TUI-DESIGN 15: 18 at 80).
 const KEEP_TITLE: usize = 18;
 
-// Zero means the column is not printed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Columns {
-    icon: usize,
-    slug: usize,
-    chip: usize,
-    short: bool,
-    days: usize,
-    price: usize,
-    title: usize,
-    next: usize,
-}
-
-// TUI-DESIGN 6.2's columns, except that days stay at every width (a
-// printed row has no expansion to move them into), the price takes 7 cells
-// below 100 columns, so 80 columns still leave the title 18, and the slug
-// column widens to the longest slug while the title keeps 18: a printed
-// slug is what JC copies into the next command.
+// The dashboard's columns (TUI-DESIGN 6.2), except that days stay at every
+// width (a printed row has no expansion to move them into), the price takes
+// 7 cells below 100 columns, so 80 columns still leave the title 18, and
+// the slug column widens to the longest slug while the title keeps 18: a
+// printed slug is what JC copies into the next command.
 fn columns(width: usize, icons: bool, longest_slug: usize, widest_price: usize) -> Columns {
     let class = WidthClass::of(u16::try_from(width).unwrap_or(u16::MAX));
-    let (icon, slug, chip, days, price, next) = match class {
-        WidthClass::Wide => (2, 28, 15, 5, 9, 25),
-        WidthClass::Medium => (2, 26, 15, 5, 9, 0),
-        WidthClass::Narrow => (2, 24, 15, 4, 7, 0),
-        WidthClass::Compact => (0, 22, 10, 4, 7, 0),
-    };
-    let mut c = Columns {
-        icon: if icons { icon } else { 0 },
-        slug,
-        chip: if icons { chip } else { chip - 2 },
-        short: class == WidthClass::Compact,
-        days,
-        // A cut amount is a wrong amount: the column takes what the widest
-        // price needs, from the title.
-        price: price.max(widest_price),
-        title: 0,
-        next,
-    };
-    let next_w = if next > 0 { GAP + next } else { 0 };
-    let fixed = MARKER + c.icon + c.slug + GAP + c.chip + GAP + c.days + GAP + c.price + next_w;
-    let title = width.saturating_sub(fixed + GAP);
+    let mut c = Columns::of(width, class, icons);
+    if class < WidthClass::Medium {
+        c.days = 4;
+        c.price = 7;
+    }
+    // A cut amount is a wrong amount: the column takes what the widest
+    // price needs, from the title.
+    c.price = c.price.max(widest_price);
+    let title = width.saturating_sub(c.fixed());
     let grow = longest_slug
         .saturating_sub(c.slug)
         .min(title.saturating_sub(KEEP_TITLE));
@@ -76,17 +48,6 @@ const GROUPS: [Group; 5] = [
     Group::Queued,
     Group::Closed,
 ];
-
-fn group_heading(g: Group, summary: String, look: &Look) -> Line<'static> {
-    let t = &look.theme;
-    Line::from(vec![
-        Span::styled("\u{25cf}", Style::new().fg(group_hue(t, g))),
-        Span::raw(" "),
-        Span::styled(g.label(), t.title()),
-        Span::raw("  "),
-        Span::styled(summary, t.muted()),
-    ])
-}
 
 // Totals per currency in the order they appear: a group may mix them.
 // Closed orders are counted only, since a cancelled price was never earned.
@@ -146,7 +107,7 @@ pub fn orders(data: &Value, look: &Look) -> Vec<Line<'static>> {
         if !lines.is_empty() {
             lines.push(Line::default());
         }
-        lines.push(group_heading(g, summary(g, &members), look));
+        lines.push(group_heading(t, g, summary(g, &members)));
         lines.extend(members.into_iter().map(|o| order_row(o, &cols, look)));
     }
     lines
@@ -170,19 +131,17 @@ fn order_row(o: &Value, cols: &Columns, look: &Look) -> Line<'static> {
     }
     spans.push(cell(str_of(o, "slug").unwrap_or("?"), cols.slug, t.text()));
     spans.push(gap(GAP));
-    spans.extend(chip_cell(
-        status_chip(status, next, cols.short, look),
-        cols.chip,
-    ));
+    let short = cols.class == WidthClass::Compact;
+    spans.extend(chip_cell(status_chip(status, next, short, look), cols.chip));
     spans.push(gap(GAP));
     spans.push(match days_in_status(o) {
-        Some(d) => cell_right(&format!("{d}d"), cols.days, days_style(status, d, look)),
-        None => cell_right(DOT, cols.days, t.dim()),
+        Some(d) => right(&format!("{d}d"), cols.days, days_style(t, status, d)),
+        None => right(DOT, cols.days, t.dim()),
     });
     spans.push(gap(GAP));
     spans.push(match o.get("price_minor").and_then(Value::as_i64) {
-        Some(p) => cell_right(&money(p), cols.price, t.text()),
-        None => cell_right(DOT, cols.price, t.dim()),
+        Some(p) => right(&money(p), cols.price, t.text()),
+        None => right(DOT, cols.price, t.dim()),
     });
     let title = text::flatten(str_of(o, "title").unwrap_or(""));
     if cols.title > 0 && cols.next > 0 {
@@ -199,13 +158,6 @@ fn order_row(o: &Value, cols: &Columns, look: &Look) -> Line<'static> {
         spans.push(Span::styled(text::truncate(&next, cols.next), t.muted()));
     }
     Line::from(spans)
-}
-
-// The pad stays unstyled, so the chip's fill ends with its label.
-fn chip_cell(chip: Span<'static>, cells: usize) -> [Span<'static>; 2] {
-    let body = text::truncate(&chip.content, cells);
-    let pad = cells.saturating_sub(text::width(&body));
-    [Span::styled(body, chip.style), gap(pad)]
 }
 
 const DRAFT_GROUPS: [(&str, &str); 3] = [
@@ -228,7 +180,11 @@ pub fn drafts(data: &Value, look: &Look) -> Vec<Line<'static>> {
             "open" => "draft".to_string(),
             other => other.to_string(),
         };
-        chip(&word, look.icons.draft(), colours, look)
+        chip_span(
+            &look.icons.label(look.icons.draft(), &word),
+            colours,
+            look.color,
+        )
     };
     let icon = if look.icons.enabled { 2 } else { 0 };
     let chip_w = rows
@@ -256,13 +212,8 @@ pub fn drafts(data: &Value, look: &Look) -> Vec<Line<'static>> {
         if !lines.is_empty() {
             lines.push(Line::default());
         }
-        lines.push(Line::from(vec![
-            Span::styled("\u{25cf}", Style::new().fg(t.archived)),
-            Span::raw(" "),
-            Span::styled(label, t.title()),
-            Span::raw("  "),
-            Span::styled(members.len().to_string(), t.muted()),
-        ]));
+        let hue = group_hue(t, Group::Drafts);
+        lines.push(dot_heading(t, hue, label, members.len().to_string()));
         for d in members {
             let mut spans = vec![gap(MARKER)];
             if icon > 0 {
@@ -274,8 +225,8 @@ pub fn drafts(data: &Value, look: &Look) -> Vec<Line<'static>> {
             spans.push(gap(GAP));
             spans.push(
                 match str_of(d, "created_at").and_then(|c| days_since(c, look)) {
-                    Some(n) => cell_right(&format!("{n}d"), days_w, t.muted()),
-                    None => cell_right(DOT, days_w, t.dim()),
+                    Some(n) => right(&format!("{n}d"), days_w, t.muted()),
+                    None => right(DOT, days_w, t.dim()),
                 },
             );
             // A dropped draft says why; an open one what it is about.
@@ -367,7 +318,10 @@ mod tests {
         assert_eq!(columns(100, true, 0, 0).title, 33);
         // Compact: no type icon, short chips, the title while it gets 10.
         let compact = columns(79, true, 0, 0);
-        assert_eq!((compact.icon, compact.chip, compact.short), (0, 10, true));
+        assert_eq!(
+            (compact.icon, compact.chip, compact.class),
+            (0, 10, WidthClass::Compact)
+        );
         assert_eq!(columns(60, true, 0, 0).title, 0);
         // Without icons the chip column narrows and the title gets the cells.
         assert_eq!(columns(80, false, 0, 0).title, 22);

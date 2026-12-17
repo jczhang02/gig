@@ -7,10 +7,10 @@ use super::orders::{self, Columns as RowColumns, Kind, GAP, MARKER};
 use super::{banded, gap, DOT};
 use crate::data::{short_day, Entry, OrderRow};
 use crate::mouse::Target;
-use crate::text;
+use crate::text::{self, right};
 use crate::ui::{RenderCx, WidthClass};
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
@@ -127,7 +127,11 @@ pub fn row(cx: &RenderCx, c: &Columns, r: &OrderRow, selected: bool) -> Line<'st
     spans.push(gap(GAP));
     if cols.days > 0 {
         spans.push(match r.days_in_status {
-            Some(d) => right(&format!("{d}d"), cols.days, orders::days_style(t, &e)),
+            Some(d) => right(
+                &format!("{d}d"),
+                cols.days,
+                orders::days_style(t, o.status, d),
+            ),
             None => right(DOT, cols.days, t.dim()),
         });
         spans.push(gap(GAP));
@@ -158,12 +162,6 @@ pub fn row(cx: &RenderCx, c: &Columns, r: &OrderRow, selected: bool) -> Line<'st
         ));
     }
     Line::from(spans)
-}
-
-fn right(s: &str, cells: usize, style: Style) -> Span<'static> {
-    let s = text::truncate(s, cells);
-    let pad = cells.saturating_sub(text::width(&s));
-    Span::styled(format!("{}{s}", " ".repeat(pad)), style)
 }
 
 #[cfg(test)]

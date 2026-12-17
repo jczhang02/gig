@@ -15,7 +15,8 @@ use gig_core::clock::Zone;
 use gig_core::models::OrderStatus;
 use gig_tui::icons::Icons;
 use gig_tui::text;
-use gig_tui::theme::{Theme, OVERDUE_DAYS};
+use gig_tui::theme::Theme;
+use gig_tui::views::orders::{chip_colours, chip_span, chip_word};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
@@ -182,23 +183,12 @@ pub(crate) fn cell(s: &str, cells: usize, style: Style) -> Span<'static> {
     Span::styled(text::fit(s, cells), style)
 }
 
-/// A cell padded to `cells`, right aligned.
-pub(crate) fn cell_right(s: &str, cells: usize, style: Style) -> Span<'static> {
-    let s = text::truncate(s, cells);
-    let pad = cells.saturating_sub(text::width(&s));
-    Span::styled(format!("{}{s}", " ".repeat(pad)), style)
-}
-
-pub(crate) fn spans_width(spans: &[Span]) -> usize {
-    spans.iter().map(|s| text::width(&s.content)).sum()
-}
-
 pub(crate) fn result(hue: Color, message: Vec<Span<'static>>, look: &Look) -> Vec<Line<'static>> {
     let bullet = vec![
         Span::styled(BULLET, look.theme.text().fg(hue)),
         Span::raw(" "),
     ];
-    let hang = spans_width(&bullet);
+    let hang = text::spans_width(&bullet);
     let room = look.width.saturating_sub(hang).max(1);
     // Rows break at spaces only; a path, link or package id wider than the
     // row stays whole. Other overlong words (CJK runs) are cut.
@@ -262,16 +252,6 @@ fn cut(word: &str, room: usize) -> Vec<String> {
     out
 }
 
-// Under NO_COLOR a fill shows nothing, so brackets mark the chip.
-pub(crate) fn chip(word: &str, icon: &str, colours: (Color, Color), look: &Look) -> Span<'static> {
-    let label = look.icons.label(icon, word);
-    if !look.color {
-        return Span::raw(format!("[{label}]"));
-    }
-    let (fg, fill) = colours;
-    Span::styled(format!(" {label} "), Style::new().fg(fg).bg(fill))
-}
-
 /// Status chip. A paid order past its warranty (next action `archive`) is
 /// `archived` grey, since amber means "in warranty".
 pub(crate) fn status_chip(
@@ -280,25 +260,11 @@ pub(crate) fn status_chip(
     short: bool,
     look: &Look,
 ) -> Span<'static> {
-    let word = match (status, short) {
-        (OrderStatus::Delivered, true) => "owed",
-        (OrderStatus::InProgress, true) => "doing",
-        (OrderStatus::Archived | OrderStatus::Cancelled, true) => "closed",
-        _ => gig_tui::views::status_word(status),
-    };
-    let ended = status == OrderStatus::Paid && next_action == Some("archive");
-    let colours = look
-        .theme
-        .chip(if ended { OrderStatus::Archived } else { status });
-    chip(word, look.icons.status(status), colours, look)
-}
-
-/// Days in status: `muted`, bold `unpaid` once a delivered order is overdue.
-pub(crate) fn days_style(status: OrderStatus, days: i64, look: &Look) -> Style {
-    if status == OrderStatus::Delivered && days >= OVERDUE_DAYS {
-        return look.theme.title().fg(look.theme.unpaid);
-    }
-    look.theme.muted()
+    let label = look
+        .icons
+        .label(look.icons.status(status), chip_word(status, short));
+    let colours = chip_colours(&look.theme, status, next_action.unwrap_or(""));
+    chip_span(&label, colours, look.color)
 }
 
 /// A section heading: bold, sentence case, one blank row before it unless

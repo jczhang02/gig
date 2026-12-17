@@ -1,11 +1,11 @@
 use super::{
-    day, gap, heading, link, money, pairs, prose, sep, spans_width, status_chip, status_of, str_of,
-    tree, words, wrapped, Look, DOT, TREE,
+    day, gap, heading, link, money, pairs, prose, sep, status_chip, status_of, str_of, tree, words,
+    wrapped, Look, DOT, TREE,
 };
 use gig_core::delivery::is_folder_uploader;
 use gig_core::models::{Channel, OrderStatus};
 use gig_tui::data::money::take_home;
-use gig_tui::text;
+use gig_tui::text::{self, spans_width};
 use gig_tui::views::detail::pack;
 use ratatui::text::{Line, Span};
 use serde_json::Value;

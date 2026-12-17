@@ -8,14 +8,14 @@
 //! the body scrolls (`Page`), counting what it hides as `↑ n more` and
 //! `↓ n more`.
 
-use super::orders::{self, clip, hinted, spans_width, split_dated, TreeLine};
+use super::orders::{self, clip, hinted, split_dated, TreeLine};
 use super::DOT;
 use crate::actions::{self, Created};
 use crate::commands::{self, Subject};
 use crate::data::money::take_home;
 use crate::data::{date_prefix, day_part, Entry, Group, OrderRow};
 use crate::mouse::{span_x, Target};
-use crate::text;
+use crate::text::{self, spans_width};
 use crate::ui::RenderCx;
 use crossterm::event::KeyCode;
 use gig_core::models::{Artifact, Draft, OrderStatus, Package, PackageStatus};
@@ -574,7 +574,7 @@ fn order_rows(cx: &RenderCx, r: &OrderRow, width: usize) -> Vec<Row> {
     let e = Entry::Order(r);
     let mut b = Builder::new(cx, width);
     b.title(&o.title);
-    b.meta(orders::chip_span(cx, &e, false), order_meta(cx, r));
+    b.meta(orders::entry_chip(cx, &e, false), order_meta(cx, r));
 
     b.heading("Next", None);
     let closed = r.group == Group::Closed;
@@ -589,7 +589,10 @@ fn order_rows(cx: &RenderCx, r: &OrderRow, width: usize) -> Vec<Row> {
     )];
     if let Some(d) = r.days_in_status.filter(|_| !closed) {
         value.push(Span::styled(format!(" {DOT} "), t.dim()));
-        value.push(Span::styled(format!("{d}d"), orders::days_style(t, &e)));
+        value.push(Span::styled(
+            format!("{d}d"),
+            orders::days_style(t, r.order.status, d),
+        ));
     }
     let hints = if closed {
         Vec::new()
@@ -920,7 +923,7 @@ fn draft_rows(cx: &RenderCx, d: &Draft, width: usize) -> Vec<Row> {
         Some(p) => format!("material {}", text::flatten(p)),
         None => "no material".into(),
     }));
-    b.meta(orders::chip_span(cx, &e, false), meta);
+    b.meta(orders::entry_chip(cx, &e, false), meta);
 
     b.heading("Next", None);
     let hints = commands::hint("promote", Subject::Draft(d))

@@ -1,6 +1,8 @@
 //! Display-width helpers. Titles may be Chinese, so columns are measured in
 //! terminal cells (unicode-width), never in bytes or chars (spec section 3).
 
+use ratatui::style::Style;
+use ratatui::text::Span;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -76,6 +78,18 @@ pub fn fit(s: &str, cells: usize) -> String {
     let w = width(&out);
     out.extend(std::iter::repeat_n(' ', cells.saturating_sub(w)));
     out
+}
+
+// Numbers and days line up on their last digit, in the dashboard's
+// columns and in `gig ls` alike.
+pub fn right(s: &str, cells: usize, style: Style) -> Span<'static> {
+    let s = truncate(s, cells);
+    let pad = cells.saturating_sub(width(&s));
+    Span::styled(format!("{}{s}", " ".repeat(pad)), style)
+}
+
+pub fn spans_width(spans: &[Span]) -> usize {
+    spans.iter().map(|s| width(&s.content)).sum()
 }
 
 /// `s` split into rows of at most `width` cells. Rows break after the last
@@ -406,6 +420,17 @@ mod tests {
         assert_eq!(width(&cut), 38);
         assert!(cut.ends_with("2026-08-26"));
         assert_eq!(truncate_middle("short", 38, 10), "short");
+    }
+
+    #[test]
+    fn a_right_cell_pads_on_the_left_and_cuts_with_an_ellipsis() {
+        let muted = Style::new().fg(ratatui::style::Color::DarkGray);
+        let cell = right("26d", 5, muted);
+        assert_eq!((cell.content.as_ref(), cell.style), ("  26d", muted));
+        assert_eq!(right("12,850", 4, muted).content, "12,\u{2026}");
+        assert_eq!(right("图像", 5, muted).content, " 图像");
+        let spans = [Span::raw("图像"), right("1d", 4, muted), Span::raw("")];
+        assert_eq!(spans_width(&spans), 8);
     }
 
     #[test]
