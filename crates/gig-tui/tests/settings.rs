@@ -7,7 +7,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use gig_core::config::{Config, Paths, Tui};
 use gig_core::db;
 use gig_core::services::Ctx;
-use gig_tui::app::{App, Outcome};
+use gig_tui::app::{App, Needs};
+use gig_tui::data::Calendar;
 use gig_tui::theme::{Appearance, ColorMode, Theme};
 use gig_tui::themes::{self, Catalog};
 use std::path::Path;
@@ -38,14 +39,15 @@ fn app_on(dir: &Path, settings: &Tui, appearance: Appearance) -> App {
         catalog,
         ColorMode::TrueColor,
         appearance,
+        Calendar::Local,
     );
     app.refresh();
     app
 }
 
-/// One key through the app's routing, then the outcomes that need no
-/// terminal. Returns what is left (quit, editor, actions).
-fn press(app: &mut App, code: KeyCode) -> Option<Outcome> {
+// One key through the app's routing, then the outcomes that need no
+// terminal. Returns what is left (quit, editor, clipboard, uploads).
+fn press(app: &mut App, code: KeyCode) -> Option<Needs> {
     let outcome = app.ui.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
     app.settle(outcome)
 }
@@ -530,12 +532,10 @@ fn c_copies_a_builtin_in_the_documented_format() {
     for _ in 0..6 {
         press(&mut app, KeyCode::Down);
     }
-    assert_eq!(
-        press(&mut app, KeyCode::Char('c')),
-        Some(Outcome::CopyTheme("nord".into()))
-    );
-    let path = app.copy_theme("nord").unwrap();
-    assert_eq!(path, paths.themes_dir().join("nord-copy.toml"));
+    // The copy is written; `$EDITOR` on it is left to the loop.
+    let path = paths.themes_dir().join("nord-copy.toml");
+    let edit = Some(Needs::EditTheme(path.clone()));
+    assert_eq!(press(&mut app, KeyCode::Char('c')), edit);
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.starts_with("# gig theme, copied from the built-in nord."));
     assert!(text.contains("\nbg       = \"#2e3440\"\n"), "{text}");
@@ -546,7 +546,7 @@ fn c_copies_a_builtin_in_the_documented_format() {
 
     // An existing copy is never overwritten.
     std::fs::write(&path, theme_file("#123456")).unwrap();
-    app.copy_theme("nord").unwrap();
+    assert_eq!(press(&mut app, KeyCode::Char('c')), edit);
     assert!(std::fs::read_to_string(&path).unwrap().contains("#123456"));
 
     // After the editor: the picker lists the copy and previews it.

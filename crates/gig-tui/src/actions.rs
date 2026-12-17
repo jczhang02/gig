@@ -1011,7 +1011,9 @@ fn label_of(kind: &FormKind, field: CoreField) -> Option<&'static str> {
 /// or the refusal verbatim as a red result line with the refused form
 /// back, as typed, the message under the field it refused. The caller
 /// refreshes the snapshot afterwards either way.
-pub fn perform(ctx: &Ctx, ui: &mut UiState, action: &Action) {
+// Crate-only so a test cannot run a call without the refresh after it;
+// tests go through `App::settle`.
+pub(crate) fn perform(ctx: &Ctx, ui: &mut UiState, action: &Action) {
     // Dialogs opened before the upload started can still offer these.
     let lifecycle = match action {
         Action::Start { slug }

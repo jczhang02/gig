@@ -11,8 +11,9 @@ use gig_core::delivery::{uploader_by_name, UploadOpts, UploadResult, Uploader};
 use gig_core::models::{Channel, OrderStatus, PackageKind, PackageStatus, ProjectType};
 use gig_core::repo::{orders as repo_orders, packages as repo_packages};
 use gig_core::services::{orders, packages, Ctx};
-use gig_tui::actions::{self, Effect};
-use gig_tui::app::{App, Outcome};
+use gig_tui::actions;
+use gig_tui::app::{App, Needs};
+use gig_tui::data::Calendar;
 use gig_tui::dock::ResultKind;
 use gig_tui::theme::{Appearance, ColorMode, Theme};
 use gig_tui::themes::Catalog;
@@ -56,6 +57,7 @@ fn app_in(root: &Path) -> App {
         catalog,
         ColorMode::TrueColor,
         Appearance::Dark,
+        Calendar::Local,
     );
     app.refresh();
     app
@@ -96,26 +98,18 @@ fn checked_package(app: &mut App, slug: &str) -> (i64, String) {
 
 // As the event loop routes a key, minus the terminal: an upload comes back
 // to the caller, which hands in an uploader it can hold back.
-fn key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> Option<Outcome> {
+fn key(app: &mut App, code: KeyCode, mods: KeyModifiers) -> Option<Needs> {
     let outcome = app.ui.handle_key(KeyEvent::new(code, mods));
-    match app.settle(outcome)? {
-        Outcome::Act(Effect::Call(action)) => {
-            actions::perform(&app.ctx, &mut app.ui, &action);
-            app.refresh();
-            None
-        }
-        Outcome::Act(Effect::None) => None,
-        other => Some(other),
-    }
+    app.settle(outcome)
 }
 
-fn press(app: &mut App, c: char) -> Option<Outcome> {
+fn press(app: &mut App, c: char) -> Option<Needs> {
     key(app, KeyCode::Char(c), KeyModifiers::NONE)
 }
 
-fn upload_job(out: Option<Outcome>) -> UploadJob {
+fn upload_job(out: Option<Needs>) -> UploadJob {
     match out {
-        Some(Outcome::Act(Effect::Upload(job))) => job,
+        Some(Needs::Upload(job)) => job,
         other => panic!("an upload, got {other:?}"),
     }
 }
@@ -165,12 +159,13 @@ impl Uploader for Gated {
     }
 }
 
-// As the event loop does at each spinner frame.
+// As the event loop does at each spinner frame. A Folder Copy has no
+// link, so nothing ever comes back for the clipboard.
 fn poll_until(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !done(app) {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        app.poll_upload();
+        assert_eq!(app.poll_upload(), None, "{what}");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -308,8 +303,7 @@ fn y_and_copy_say_a_folder_copy_has_no_link() {
     press(&mut app, 'u');
     press(&mut app, '1');
     let job = upload_job(press(&mut app, '1'));
-    let uploader = uploader_by_name(&app.ctx.config, &app.ctx.paths, &job.uploader).unwrap();
-    app.start_upload(job, uploader);
+    app.upload(job);
     poll_until(&mut app, "the copy", |a| a.ui.upload.is_none());
     assert_eq!(package_status(&app, id, &pkg), PackageStatus::Sent);
     app.ui.result = None;
@@ -370,8 +364,7 @@ fn a_package_in_detail_uploads_like_u_and_a_folder_copy_offers_no_link() {
     let d = app.ui.dialog.clone().expect("the uploader dialog");
     assert_eq!(d.title, "Upload a package");
     let job = upload_job(press(&mut app, '1'));
-    let uploader = uploader_by_name(&app.ctx.config, &app.ctx.paths, &job.uploader).unwrap();
-    app.start_upload(job, uploader);
+    app.upload(job);
     poll_until(&mut app, "the copy", |a| a.ui.upload.is_none());
     assert_eq!(package_status(&app, id, &pkg), PackageStatus::Sent);
     assert!(app.ui.detail_open, "Detail stays open through the upload");
@@ -402,8 +395,7 @@ fn a_refused_copy_comes_back_over_the_channel_in_red() {
     press(&mut app, 'u');
     press(&mut app, '1');
     let job = upload_job(press(&mut app, '1'));
-    let uploader = uploader_by_name(&app.ctx.config, &app.ctx.paths, &job.uploader).unwrap();
-    app.start_upload(job, uploader);
+    app.upload(job);
     poll_until(&mut app, "the refusal", |a| a.ui.upload.is_none());
     let r = app.ui.result.clone().expect("a result line");
     assert_eq!(r.kind, ResultKind::Refused);
@@ -442,7 +434,7 @@ fn quitting_anyway_leaves_the_package_unsent() {
     );
     let ctrl_c = key(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL);
     assert_eq!(ctrl_c, None, "asks instead of quitting");
-    assert_eq!(press(&mut app, '2'), Some(Outcome::QuitAnyway));
+    assert_eq!(press(&mut app, '2'), Some(Needs::Quit));
     assert_eq!(package_status(&app, id, &pkg), PackageStatus::Checked);
     // The worker outlives the dashboard only until the process ends; let
     // it finish here so the temp home can go.

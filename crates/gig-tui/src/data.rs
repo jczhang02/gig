@@ -192,10 +192,26 @@ impl JobCache {
     }
 }
 
+// The day a refresh counts days and money from: this machine's calendar,
+// or one pinned day, so the snapshot artifact draws the same picture
+// whichever day it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Calendar {
+    Local,
+    Pinned { zone: Zone, today: String },
+}
+
 impl Snapshot {
-    pub fn load(ctx: &Ctx) -> Result<Self> {
-        let zone = Zone::local();
-        Self::load_cached(ctx, &zone, &zone.today(), &mut JobCache::default())
+    pub fn load(ctx: &Ctx, calendar: &Calendar, cache: &mut JobCache) -> Result<Self> {
+        let (zone, today) = match calendar {
+            Calendar::Local => {
+                let zone = Zone::local();
+                let today = zone.today();
+                (zone, today)
+            }
+            Calendar::Pinned { zone, today } => (zone.clone(), today.clone()),
+        };
+        Self::load_cached(ctx, &zone, &today, cache)
     }
 
     /// Read everything, computing day counts and money against `today`.
