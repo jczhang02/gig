@@ -116,7 +116,7 @@ impl ResultLine {
 
     // The code first, as the refresh error shows it, so a cut line keeps it.
     pub fn refusal(e: &gig_core::Error) -> Self {
-        Self::refused(format!("{}: {e}", e.code()))
+        Self::refused(e.to_string())
     }
 
     pub fn with_link(mut self, link: impl Into<String>) -> Self {

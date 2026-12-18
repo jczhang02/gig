@@ -1572,7 +1572,7 @@ impl App {
                 self.ui.error = None;
                 self.ui.refreshed_at = Some(Instant::now());
             }
-            Err(e) => self.ui.error = Some(format!("{}: {e}", e.code())),
+            Err(e) => self.ui.error = Some(e.to_string()),
         }
     }
 

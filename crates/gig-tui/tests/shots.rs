@@ -979,7 +979,7 @@ fn states(base: &UiState) -> Vec<(&'static str, &'static str, UiState)> {
     out.push(("orders", "done", done));
     let mut refused = base.clone();
     refused.result = Some(ResultLine::refused(
-        "invalid_state: invalid state: paid needs delivered, order is queued",
+        "invalid state: paid needs delivered, order is queued",
     ));
     out.push(("orders", "refused", refused));
     let mut warning = base.clone();

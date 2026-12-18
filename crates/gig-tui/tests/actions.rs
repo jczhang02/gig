@@ -341,7 +341,7 @@ fn refusals_are_shown_verbatim_and_change_nothing() {
     let text = h.result(ResultKind::Refused);
     assert_eq!(
         text,
-        "invalid_state: invalid state: order is already paid; pass --received or --warranty-start"
+        "invalid state: order is already paid; pass --received or --warranty-start"
     );
     assert_eq!(h.app.ui.dialog, None);
     // A command that does not apply says why in amber and opens nothing.
@@ -1353,7 +1353,7 @@ fn upload_refusals_are_shown_before_the_uploader_dialog() {
     h.key(KeyCode::Char('u'));
     h.key(KeyCode::Char('1'));
     let text = h.result(ResultKind::Refused);
-    assert!(text.starts_with("needs_check: "), "{text}");
+    assert!(text.starts_with("package must be checked first: "), "{text}");
     assert!(text.contains("changed since it was checked"), "{text}");
     assert_eq!(h.app.ui.dialog, None);
     assert_eq!(h.order("tk-stale").status, OrderStatus::InProgress);
@@ -1374,10 +1374,10 @@ fn no_uploader_configured_is_an_error_not_a_panic() {
         Ok(_) => panic!("a fresh home has no uploader"),
         Err(e) => e,
     };
-    // A red line: the code, then gig-core's message verbatim.
+    // A red line: gig-core's message verbatim.
     h.app.upload(job);
     assert_eq!(h.app.ui.upload, None);
-    assert_eq!(h.result(ResultKind::Refused), format!("{}: {e}", e.code()));
+    assert_eq!(h.result(ResultKind::Refused), e.to_string());
 }
 
 // ---- /sent: package, then 1 Phone, 2 Other, 3 No, then the note ----
@@ -1577,7 +1577,7 @@ fn a_refused_form_keeps_what_was_typed() {
     h.chars("12x");
     h.key(KeyCode::Enter);
     let text = h.result(ResultKind::Refused);
-    assert!(text.starts_with("invalid_input: "), "{text}");
+    assert!(text.starts_with("invalid input: "), "{text}");
     assert!(text.contains("12x"), "{text}");
     assert_eq!(h.order("tk-typo").status, OrderStatus::Delivered);
     assert_eq!(h.form().get("date"), "2026-09-02");
@@ -2060,7 +2060,7 @@ fn the_artifact_form_refuses_a_path_under_it() {
     orders::cancel(&h.app.ctx, Some("tk-dir"), "gone", true).unwrap();
     h.key(KeyCode::Enter);
     let r = h.result(ResultKind::Refused);
-    assert!(r.starts_with("invalid_state: "), "{r}");
+    assert!(r.starts_with("invalid state: "), "{r}");
     assert!(h.form().fields.iter().all(|f| f.error.is_none()));
 }
 
