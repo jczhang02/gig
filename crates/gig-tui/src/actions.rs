@@ -11,14 +11,14 @@ use crate::dock::ResultLine;
 use crate::form::{Field, Form, FormKey};
 use crate::upload::{self, UploadJob, UploadKind};
 use crate::views::status_word;
-use gig_core::clock::{self, Zone};
+use gig_core::clock::Zone;
 use gig_core::config::Delivery;
 use gig_core::delivery::{is_folder_uploader, DryRunUploader, UploaderName};
 use gig_core::models::{Channel, Draft, OrderStatus, PackageKind, ProjectType};
 use gig_core::money::{format_minor, parse_amount};
 use gig_core::repo::orders as repo_orders;
-use gig_core::services::{archive, artifacts, drafts, orders, packages, validate_slug, Ctx};
-use gig_core::{Error, Field as CoreField, Result};
+use gig_core::services::{archive, artifacts, drafts, orders, packages, Ctx};
+use gig_core::{input, Error, Field as CoreField, Result};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -674,80 +674,67 @@ fn check_left(ui: &mut UiState, from: usize) {
     }
 }
 
-// gig-core's messages name the counts by these, not by the form's labels.
-const COUNTS: [(&str, &str); 4] = [
-    ("decisions", "decisions"),
-    ("repeat qs", "repeat_questions"),
-    ("cleanups", "cleanups"),
-    ("report reworks", "report_reworks"),
-];
-
-fn core_name(label: &str) -> Option<&'static str> {
-    COUNTS.iter().find(|(l, _)| *l == label).map(|(_, n)| *n)
-}
-
-// gig-core's own parsers (and the snapshot's slugs), so a value gig-core
-// would refuse is caught before anything is written.
+// gig-core's own rules (`gig_core::input`) on the input the field holds,
+// so a value gig-core would refuse is caught before anything is written,
+// in gig-core's words. What stays here only a form has: text that is not
+// a number yet, and a path not typed yet.
 fn check(ui: &UiState, kind: &FormKind, field: &Field) -> Result<()> {
     if field.locked {
         return Ok(());
     }
+    let Some(named) = input_of(kind, &field.label) else {
+        return Ok(());
+    };
     let value = field.value();
     let v = value.trim();
-    match (kind, field.label.as_str()) {
-        (FormKind::NewOrder | FormKind::NewDraft, "slug") => {
-            validate_slug(v)?;
-            if slug_taken(ui, kind, v) {
-                return Err(Error::InvalidInput("slug already exists".into()));
-            }
-        }
-        (FormKind::Price { .. }, "amount") => {
-            not_negative("price", parse_amount(v)?)?;
-        }
-        (_, "amount") if !v.is_empty() => {
-            not_negative("amount", parse_amount(v)?)?;
-        }
-        (_, "price") if !v.is_empty() => {
-            not_negative("price", parse_amount(v)?)?;
-        }
-        (_, "price delta") if !v.is_empty() => {
-            parse_amount(v)?;
-        }
-        (FormKind::NewOrder, "title") if v.is_empty() => {
-            return Err(Error::InvalidInput("title is empty".into()));
-        }
-        (FormKind::Cancel { .. } | FormKind::Price { .. }, "reason") if v.is_empty() => {
-            return Err(Error::InvalidInput("reason is empty".into()));
-        }
-        (FormKind::Paid { .. }, "date") if !v.is_empty() => {
-            clock::parse_date(v)?;
-        }
-        (FormKind::Scorecard { .. }, label) => {
-            if let Some(name) = core_name(label) {
-                count(name, v)?;
-            }
-        }
-        (FormKind::Artifact { .. }, "path") if v.is_empty() => {
-            return Err(Error::InvalidInput("path is empty".into()));
-        }
-        _ => {}
+    if v.is_empty() && optional(kind, named) {
+        return Ok(());
     }
-    Ok(())
+    use CoreField as F;
+    match named {
+        F::Slug => free_slug(ui, kind, v),
+        F::Title => input::title(v),
+        F::Price => input::price(parse_amount(v)?),
+        F::Amount => input::amount(parse_amount(v)?),
+        F::PriceDelta => parse_amount(v).map(drop),
+        F::Date => input::date(v),
+        F::Reason => input::reason(v),
+        F::Description => input::description(v),
+        F::Note => input::note(v),
+        F::Decisions | F::RepeatQuestions | F::Cleanups | F::ReportReworks => {
+            input::count(named, whole(named, v)?)
+        }
+        F::Score => input::score(whole(named, v)?),
+        // gig-core would refuse nothing typed only as a file it cannot read.
+        F::Path if v.is_empty() => Err(Error::InvalidInput("path is empty".into()).at(F::Path)),
+        F::Path | F::ProjectType => Ok(()),
+    }
 }
 
-// gig-core's own words, so the field shows what the CLI would say.
-fn not_negative(what: &str, minor: i64) -> Result<()> {
-    if minor < 0 {
-        return Err(Error::InvalidInput(format!("{what} must not be negative")));
-    }
-    Ok(())
+// The inputs `run` passes as absent when empty: today's date, the price on
+// record, no change of price, no price yet.
+fn optional(kind: &FormKind, named: CoreField) -> bool {
+    use CoreField as F;
+    matches!(
+        (kind, named),
+        (FormKind::Paid { .. }, F::Date | F::Amount)
+            | (FormKind::Change { .. }, F::PriceDelta)
+            | (FormKind::NewOrder, F::Price)
+    )
 }
 
-fn slug_taken(ui: &UiState, kind: &FormKind, slug: &str) -> bool {
+// The snapshot stands in for the database gig-core looks the slug up in.
+fn free_slug(ui: &UiState, kind: &FormKind, slug: &str) -> Result<()> {
+    input::slug(slug)?;
+    let order_held = ui.data.orders.iter().any(|r| r.order.slug == slug);
     match kind {
-        FormKind::NewOrder => ui.data.orders.iter().any(|r| r.order.slug == slug),
-        FormKind::NewDraft => ui.data.drafts.iter().any(|d| d.slug == slug),
-        _ => false,
+        FormKind::NewOrder => input::order_slug_free(slug, order_held),
+        FormKind::NewDraft => {
+            input::draft_slug_clear_of_orders(slug, order_held)?;
+            let draft_held = ui.data.drafts.iter().any(|d| d.slug == slug);
+            input::draft_slug_free(slug, draft_held)
+        }
+        _ => Ok(()),
     }
 }
 
@@ -778,7 +765,7 @@ fn validate(ui: &UiState, form: &mut Form) -> Option<Error> {
 }
 
 // Cancel goes to the dialog that confirms it, not straight to a call. A
-// value gig-core's parsers refuse stops here, under its field.
+// value gig-core's rules refuse stops here, under its field.
 fn submit(ui: &mut UiState, mut form: Form) -> Effect {
     if let Some(e) = validate(ui, &mut form) {
         ui.result = Some(ResultLine::refusal(&e));
@@ -965,30 +952,50 @@ fn at(field: CoreField) -> impl Fn(Error) -> Error {
 }
 
 // gig-core names the input a refusal is about; this is where each form
-// shows that input. A field no form edits stays on the result line.
-fn label_of(kind: &FormKind, field: CoreField) -> Option<&'static str> {
+// shows that input, and which rule checks each field. A field no form
+// edits stays on the result line.
+fn inputs(kind: &FormKind) -> &'static [(CoreField, &'static str)] {
     use CoreField as F;
-    let label = match (kind, field) {
-        (FormKind::Paid { .. }, F::Date) => "date",
-        (FormKind::Paid { .. }, F::Amount) => "amount",
-        (FormKind::Price { .. }, F::Price) => "amount",
-        (FormKind::Price { .. } | FormKind::Cancel { .. }, F::Reason) => "reason",
-        (FormKind::Change { .. }, F::Description) => "description",
-        (FormKind::Change { .. }, F::PriceDelta) => "price delta",
-        (FormKind::Note { .. }, F::Note) => "text",
-        (FormKind::Scorecard { .. }, F::Decisions) => "decisions",
-        (FormKind::Scorecard { .. }, F::RepeatQuestions) => "repeat qs",
-        (FormKind::Scorecard { .. }, F::Cleanups) => "cleanups",
-        (FormKind::Scorecard { .. }, F::ReportReworks) => "report reworks",
-        (FormKind::Scorecard { .. }, F::Score) => "score",
-        (FormKind::Artifact { .. }, F::Path) => "path",
-        (FormKind::NewOrder | FormKind::NewDraft, F::Slug) => "slug",
-        (FormKind::NewOrder | FormKind::NewDraft, F::ProjectType) => "type",
-        (FormKind::NewOrder, F::Title) => "title",
-        (FormKind::NewOrder, F::Price) => "price",
-        _ => return None,
-    };
-    Some(label)
+    match kind {
+        FormKind::Paid { .. } => &[(F::Date, "date"), (F::Amount, "amount")],
+        FormKind::Price { .. } => &[(F::Price, "amount"), (F::Reason, "reason")],
+        FormKind::Change { .. } => &[
+            (F::Description, "description"),
+            (F::PriceDelta, "price delta"),
+        ],
+        FormKind::Note { .. } => &[(F::Note, "text")],
+        FormKind::Scorecard { .. } => &[
+            (F::Decisions, "decisions"),
+            (F::RepeatQuestions, "repeat qs"),
+            (F::Cleanups, "cleanups"),
+            (F::ReportReworks, "report reworks"),
+            (F::Score, "score"),
+        ],
+        FormKind::Cancel { .. } => &[(F::Reason, "reason")],
+        FormKind::SentNote { .. } => &[],
+        FormKind::Artifact { .. } => &[(F::Path, "path")],
+        FormKind::NewOrder => &[
+            (F::Slug, "slug"),
+            (F::Title, "title"),
+            (F::Price, "price"),
+            (F::ProjectType, "type"),
+        ],
+        FormKind::NewDraft => &[(F::Slug, "slug"), (F::ProjectType, "type")],
+    }
+}
+
+fn label_of(kind: &FormKind, field: CoreField) -> Option<&'static str> {
+    inputs(kind)
+        .iter()
+        .find(|(f, _)| *f == field)
+        .map(|(_, label)| *label)
+}
+
+fn input_of(kind: &FormKind, label: &str) -> Option<CoreField> {
+    inputs(kind)
+        .iter()
+        .find(|(_, l)| *l == label)
+        .map(|(f, _)| *f)
 }
 
 // A refusal shows verbatim as a red result line and brings the refused
@@ -1099,17 +1106,15 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Reply> {
             score,
             note,
         } => {
-            let input = orders::ScorecardInput {
-                decisions: count("decisions", decisions).map_err(at(CoreField::Decisions))?,
-                repeat_questions: count("repeat_questions", repeat_questions)
-                    .map_err(at(CoreField::RepeatQuestions))?,
-                cleanups: count("cleanups", cleanups).map_err(at(CoreField::Cleanups))?,
-                report_reworks: count("report_reworks", report_reworks)
-                    .map_err(at(CoreField::ReportReworks))?,
-                score: count("score", score).map_err(at(CoreField::Score))?,
+            let card = orders::ScorecardInput {
+                decisions: whole(CoreField::Decisions, decisions)?,
+                repeat_questions: whole(CoreField::RepeatQuestions, repeat_questions)?,
+                cleanups: whole(CoreField::Cleanups, cleanups)?,
+                report_reworks: whole(CoreField::ReportReworks, report_reworks)?,
+                score: whole(CoreField::Score, score)?,
                 note: non_empty(note).map(str::to_string),
             };
-            orders::scorecard(ctx, Some(slug), &input)?;
+            orders::scorecard(ctx, Some(slug), &card)?;
             Ok(Reply::Done(format!("saved the scorecard of {slug}")))
         }
         Action::Cancel { slug, reason } => {
@@ -1180,9 +1185,6 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Reply> {
             )))
         }
         Action::ArtifactPreview { slug, path } => {
-            if path.trim().is_empty() {
-                return Err(Error::InvalidInput("path is empty".into()).at(CoreField::Path));
-            }
             let file = upload::expand_home(path);
             let dry = artifacts::upload(ctx, Some(slug), &file, false, &DryRunUploader::default())?;
             let uploaders = offered(&ctx.config.delivery)?;
@@ -1273,10 +1275,16 @@ fn opt_amount(s: &str) -> Result<Option<i64>> {
     non_empty(s).map(parse_amount).transpose()
 }
 
-fn count(name: &str, s: &str) -> Result<i64> {
-    s.trim()
-        .parse()
-        .map_err(|_| Error::InvalidInput(format!("{name} must be a whole number, got {s:?}")))
+// gig-core takes the counts as integers, so only the form has text that
+// is not one yet; the CLI's own parser refuses it there.
+fn whole(field: CoreField, text: &str) -> Result<i64> {
+    text.trim().parse().map_err(|_| {
+        Error::InvalidInput(format!(
+            "{} must be a whole number, got {text:?}",
+            field.name()
+        ))
+        .at(field)
+    })
 }
 
 // A Folder Copy has no link (CONTEXT.md): its record holds the copy's path,

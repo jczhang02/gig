@@ -595,8 +595,9 @@ fn dialogs(app: &mut App, base: &UiState) -> Vec<(&'static str, &'static str, Ui
 }
 
 // The docked forms, opened by their keys and typed into: the new order
-// form with a slug gig-core's snapshot already holds, a note of three
-// lines, and every other form as it opens.
+// and draft forms with a slug the snapshot already holds, a price and a
+// scorecard gig-core's rules refuse, a note of three lines, and every
+// other form as it opens.
 fn forms(app: &mut App, base: &UiState) -> Vec<(&'static str, &'static str, UiState)> {
     let queued = select(base, "kb-png-compress");
     let bllc = select(base, "pump-full-hydraulics");
@@ -605,6 +606,19 @@ fn forms(app: &mut App, base: &UiState) -> Vec<(&'static str, &'static str, UiSt
     new_error.extend(text("lake-sediment-paper-opt"));
     new_error.push(KeyCode::Tab);
     new_error.extend(text("底泥金属模型二期"));
+    let mut draft_error = vec![KeyCode::Char('D')];
+    draft_error.extend(text("kb-png-compress"));
+    draft_error.push(KeyCode::Tab);
+    // A price below zero, then Enter past an empty reason submits.
+    let mut price_error = vec![KeyCode::Char('$')];
+    price_error.extend([KeyCode::Backspace; 12]);
+    price_error.extend(text("-50"));
+    price_error.extend([KeyCode::Enter, KeyCode::Enter]);
+    let mut score_error = text("k");
+    score_error.extend([KeyCode::Backspace, KeyCode::Char('-'), KeyCode::Char('2')]);
+    score_error.extend([KeyCode::Tab, KeyCode::Backspace]);
+    score_error.extend(text("some"));
+    score_error.push(KeyCode::Tab);
     let mut note = vec![KeyCode::Char('n')];
     for (i, line) in [
         "客户确认矢量图已收到, 下周一回复期刊意见",
@@ -635,6 +649,21 @@ fn forms(app: &mut App, base: &UiState) -> Vec<(&'static str, &'static str, UiSt
             "form-new-error",
             drive(app, base.clone(), &new_error),
         ),
+        (
+            "orders",
+            "form-draft-error",
+            drive(app, base.clone(), &draft_error),
+        ),
+        (
+            "orders",
+            "form-price-error",
+            drive(app, base.clone(), &price_error),
+        ),
+        (
+            "orders",
+            "form-score-error",
+            drive(app, paid.clone(), &score_error),
+        ),
         ("orders", "form-note", drive(app, base.clone(), &note)),
         ("orders", "form-paid", drive(app, base.clone(), &text("p2"))),
         ("orders", "form-price", drive(app, base.clone(), &text("$"))),
@@ -658,10 +687,33 @@ fn forms(app: &mut App, base: &UiState) -> Vec<(&'static str, &'static str, UiSt
             ui.dialog
         );
     }
-    let error = out[0].2.form.as_ref().unwrap().field("slug").unwrap();
-    assert_eq!(error.error.as_deref(), Some("slug already exists"));
+    let error = |i: usize, label: &str| {
+        let form: &gig_tui::form::Form = out[i].2.form.as_ref().unwrap();
+        form.field(label).unwrap().error.clone()
+    };
     assert_eq!(
-        out[1].2.form.as_ref().unwrap().get("text").lines().count(),
+        error(0, "slug").as_deref(),
+        Some("order slug lake-sediment-paper-opt already exists")
+    );
+    assert_eq!(
+        error(1, "slug").as_deref(),
+        Some("an order named kb-png-compress already exists")
+    );
+    assert_eq!(
+        error(2, "amount").as_deref(),
+        Some("price must not be negative")
+    );
+    assert_eq!(error(2, "reason").as_deref(), Some("reason is empty"));
+    assert_eq!(
+        error(3, "decisions").as_deref(),
+        Some("decisions must not be negative")
+    );
+    assert_eq!(
+        error(3, "repeat qs").as_deref(),
+        Some("repeat_questions must be a whole number, got \"some\"")
+    );
+    assert_eq!(
+        out[4].2.form.as_ref().unwrap().get("text").lines().count(),
         3
     );
     out

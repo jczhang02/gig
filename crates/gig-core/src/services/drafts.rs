@@ -3,8 +3,8 @@
 
 use crate::models::{Draft, DraftStatus, ProjectType};
 use crate::repo::drafts as repo;
-use crate::services::{require_yes, validate_slug, Ctx};
-use crate::{clock, templates, Error, Field, Result};
+use crate::services::{require_yes, Ctx};
+use crate::{clock, input, templates, Error, Field, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -21,12 +21,9 @@ pub fn new(
     material_path: Option<&str>,
     project_type: Option<ProjectType>,
 ) -> Result<DraftCreated> {
-    validate_slug(slug)?;
-    if crate::repo::orders::find_by_slug(&ctx.conn, slug)?.is_some() {
-        return Err(
-            Error::InvalidInput(format!("an order named {slug} already exists")).at(Field::Slug),
-        );
-    }
+    input::slug(slug)?;
+    let held = crate::repo::orders::find_by_slug(&ctx.conn, slug)?.is_some();
+    input::draft_slug_clear_of_orders(slug, held)?;
     let dir = ctx.config.general.drafts_dir().join(slug);
     if dir.exists() {
         return Err(

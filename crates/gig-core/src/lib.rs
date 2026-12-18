@@ -9,6 +9,7 @@ pub mod context;
 pub mod db;
 pub mod delivery;
 pub mod error;
+pub mod input;
 pub mod models;
 pub mod money;
 pub mod package;

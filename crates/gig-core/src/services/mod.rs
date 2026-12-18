@@ -12,7 +12,7 @@ pub mod scaffold;
 pub mod split_secrets;
 
 use crate::config::{Config, Paths};
-use crate::{db, Error, Field, Result};
+use crate::{db, Error, Result};
 use rusqlite::Connection;
 
 pub struct Ctx {
@@ -64,28 +64,6 @@ impl Ctx {
     }
 }
 
-// Slugs name directories and object keys, so they stay plain lowercase ASCII.
-pub fn validate_slug(slug: &str) -> Result<()> {
-    let ok = !slug.is_empty()
-        && slug.len() <= 64
-        && slug
-            .as_bytes()
-            .first()
-            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && slug.bytes().all(|b| {
-            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.')
-        })
-        && !slug.contains("..");
-    if ok {
-        Ok(())
-    } else {
-        Err(Error::InvalidInput(format!(
-            "invalid slug {slug:?}: 1-64 lowercase ASCII letters, digits, '-', '_' or '.', starting with a letter or digit"
-        ))
-        .at(Field::Slug))
-    }
-}
-
 // Commands that change the world outside the database need `--yes`.
 pub fn require_yes(yes: bool, what: &str) -> Result<()> {
     if yes {
@@ -113,18 +91,4 @@ fn git() -> std::process::Command {
         cmd.env_remove(var);
     }
     cmd
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn slugs() {
-        validate_slug("tk-dtf-compact").unwrap();
-        validate_slug("a1.b_c").unwrap();
-        for bad in ["", "Abc", "-a", "a b", "a/b", "中文", "a..b"] {
-            assert!(validate_slug(bad).is_err(), "{bad}");
-        }
-    }
 }

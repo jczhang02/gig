@@ -7,8 +7,8 @@ use crate::money::format_minor;
 use crate::repo::{
     self, artifacts, drafts as draft_repo, events, orders as repo_orders, packages, scorecards,
 };
-use crate::services::{drafts, require_yes, scaffold, validate_slug, Ctx};
-use crate::{clock, Error, Field, Result};
+use crate::services::{drafts, require_yes, scaffold, Ctx};
+use crate::{clock, input, Error, Field, Result};
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -41,10 +41,8 @@ pub struct OrderCreated {
 }
 
 pub fn new(ctx: &Ctx, input: &NewOrderInput<'_>) -> Result<OrderCreated> {
-    validate_slug(input.slug)?;
-    if input.title.trim().is_empty() {
-        return Err(Error::InvalidInput("title is empty".into()).at(Field::Title));
-    }
+    input::slug(input.slug)?;
+    input::title(input.title)?;
     if let Some(r) = input.cut_ratio {
         if !(0.0..=1.0).contains(&r) {
             return Err(Error::InvalidInput(
@@ -52,17 +50,10 @@ pub fn new(ctx: &Ctx, input: &NewOrderInput<'_>) -> Result<OrderCreated> {
             ));
         }
     }
-    if input.price_minor.is_some_and(|p| p < 0) {
-        return Err(Error::InvalidInput("price must not be negative".into()).at(Field::Price));
+    if let Some(p) = input.price_minor {
+        input::price(p)?;
     }
-    let Some(&project_type) = input.project_types.first() else {
-        return Err(Error::InvalidInput("no project type given".into()).at(Field::ProjectType));
-    };
-    if let Some(t) = repeated(input.project_types) {
-        return Err(
-            Error::InvalidInput(format!("project type {t} is given twice")).at(Field::ProjectType),
-        );
-    }
+    let (&project_type, _) = input::project_types(input.project_types)?;
     let dev_path = ctx.config.general.dev_root.join(input.slug);
     let exists = dev_path.exists();
     if exists && !input.adopt {
@@ -209,14 +200,6 @@ pub fn new(ctx: &Ctx, input: &NewOrderInput<'_>) -> Result<OrderCreated> {
     })
 }
 
-fn repeated(types: &[ProjectType]) -> Option<ProjectType> {
-    types
-        .iter()
-        .enumerate()
-        .find(|(i, t)| types[..*i].contains(t))
-        .map(|(_, t)| *t)
-}
-
 #[derive(Debug, Serialize)]
 pub struct Listed {
     #[serde(flatten)]
@@ -333,9 +316,7 @@ pub fn change(
     if !o.status.is_active() {
         return Err(Error::InvalidState(format!("order is {}", o.status)));
     }
-    if description.trim().is_empty() {
-        return Err(Error::InvalidInput("description is empty".into()).at(Field::Description));
-    }
+    input::description(description)?;
     let new = match (o.price_minor, price_delta_minor) {
         (_, 0) => o.price_minor,
         // A delta on no price would make the delta itself the price.
@@ -349,8 +330,8 @@ pub fn change(
         (Some(p), d) => Some(p + d),
     };
     // The delta is the input that took the price below zero.
-    if new.is_some_and(|p| p < 0) {
-        return Err(Error::InvalidInput("price must not be negative".into()).at(Field::PriceDelta));
+    if let Some(p) = new {
+        input::price(p).map_err(|e| e.at(Field::PriceDelta))?;
     }
     let now = clock::now();
     repo::insert_requirement_change(&ctx.conn, o.id, description.trim(), price_delta_minor, &now)?;
@@ -370,12 +351,8 @@ pub fn change(
 
 pub fn price(ctx: &Ctx, key: Option<&str>, new_minor: i64, reason: &str) -> Result<Order> {
     let o = context::resolve_key_or_cwd(&ctx.conn, key)?;
-    if new_minor < 0 {
-        return Err(Error::InvalidInput("price must not be negative".into()).at(Field::Price));
-    }
-    if reason.trim().is_empty() {
-        return Err(Error::InvalidInput("reason is empty".into()).at(Field::Reason));
-    }
+    input::price(new_minor)?;
+    input::reason(reason)?;
     let now = clock::now();
     repo::insert_price_history(
         &ctx.conn,
@@ -391,9 +368,7 @@ pub fn price(ctx: &Ctx, key: Option<&str>, new_minor: i64, reason: &str) -> Resu
 
 pub fn note(ctx: &Ctx, key: Option<&str>, text: &str) -> Result<Order> {
     let o = context::resolve_key_or_cwd(&ctx.conn, key)?;
-    if text.trim().is_empty() {
-        return Err(Error::InvalidInput("note is empty".into()).at(Field::Note));
-    }
+    input::note(text)?;
     repo_orders::append_note(&ctx.conn, o.id, &clock::now(), text)?;
     repo_orders::find_by_id(&ctx.conn, o.id)
 }
@@ -413,8 +388,8 @@ pub fn paid(
     for d in [warranty_start, received].into_iter().flatten() {
         clock::parse_date(d)?;
     }
-    if amount_minor.is_some_and(|a| a < 0) {
-        return Err(Error::InvalidInput("amount must not be negative".into()).at(Field::Amount));
+    if let Some(a) = amount_minor {
+        input::amount(a)?;
     }
     let days = ctx.config.general.warranty_days;
     let now = clock::now();
@@ -422,7 +397,7 @@ pub fn paid(
         OrderStatus::Delivered => {
             let date = match date {
                 Some(d) => {
-                    clock::parse_date(d).map_err(|e| e.at(Field::Date))?;
+                    input::date(d)?;
                     d.to_string()
                 }
                 None => clock::today(),
@@ -516,9 +491,7 @@ pub fn cancel(ctx: &Ctx, key: Option<&str>, reason: &str, yes: bool) -> Result<C
             o.status
         )));
     }
-    if reason.trim().is_empty() {
-        return Err(Error::InvalidInput("reason is empty".into()).at(Field::Reason));
-    }
+    input::reason(reason)?;
     if !yes {
         return Ok(CancelResult {
             order: o,
@@ -547,22 +520,14 @@ pub struct ScorecardInput {
 
 pub fn scorecard(ctx: &Ctx, key: Option<&str>, input: &ScorecardInput) -> Result<Scorecard> {
     let o = context::resolve_key_or_cwd(&ctx.conn, key)?;
-    if !(1..=5).contains(&input.score) {
-        return Err(Error::InvalidInput("score must be 1..5".into()).at(Field::Score));
-    }
-    for (name, v, field) in [
-        ("decisions", input.decisions, Field::Decisions),
-        (
-            "repeat_questions",
-            input.repeat_questions,
-            Field::RepeatQuestions,
-        ),
-        ("cleanups", input.cleanups, Field::Cleanups),
-        ("report_reworks", input.report_reworks, Field::ReportReworks),
+    input::score(input.score)?;
+    for (field, n) in [
+        (Field::Decisions, input.decisions),
+        (Field::RepeatQuestions, input.repeat_questions),
+        (Field::Cleanups, input.cleanups),
+        (Field::ReportReworks, input.report_reworks),
     ] {
-        if v < 0 {
-            return Err(Error::InvalidInput(format!("{name} must not be negative")).at(field));
-        }
+        input::count(field, n)?;
     }
     let days_to_preview = match (
         &o.started_at,

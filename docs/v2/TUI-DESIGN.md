@@ -246,7 +246,7 @@ Replaces the input box. Rounded frame in `accent` (`unpaid` for `/cancel`), fill
 
 ### 13.4 Form
 
-Replaces the input box. Rounded frame in `border` with the form title in the top edge (bold `text`), fill `bg`. One row per field: label right-aligned in 14 cells (`muted`), 2 cells, value (`text`). Focused field: `sel` band across the inner width, label `text`, `▌` `accent` at the left inner edge, the real cursor in the value. Placeholders `dim`. Select `‹ cv_ml ›`, toggle `[x] yes` / `[ ] no`. A multi-line field shows up to 4 lines in place (ratatui-textarea) and grows the form; `Ctrl+E` opens `$EDITOR`. Validation under the field from the value column: `! slug already exists` in `unpaid`. Footer row: `tab next · ctrl+s submit · ctrl+e editor · esc cancel`, keys `key`, words `dim`.
+Replaces the input box. Rounded frame in `border` with the form title in the top edge (bold `text`), fill `bg`. One row per field: label right-aligned in 14 cells (`muted`), 2 cells, value (`text`). Focused field: `sel` band across the inner width, label `text`, `▌` `accent` at the left inner edge, the real cursor in the value. Placeholders `dim`. Select `‹ cv_ml ›`, toggle `[x] yes` / `[ ] no`. A multi-line field shows up to 4 lines in place (ratatui-textarea) and grows the form; `Ctrl+E` opens `$EDITOR`. Validation under the field from the value column: `! reason is empty` in `unpaid`. Footer row: `tab next · ctrl+s submit · ctrl+e editor · esc cancel`, keys `key`, words `dim`.
 
 Cases decided in issue 05:
 
