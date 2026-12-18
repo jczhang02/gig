@@ -399,7 +399,7 @@ fn a_refused_copy_comes_back_over_the_channel_in_red() {
     poll_until(&mut app, "the refusal", |a| a.ui.upload.is_none());
     let r = app.ui.result.clone().expect("a result line");
     assert_eq!(r.kind, ResultKind::Refused);
-    assert!(r.text.starts_with("upload: "), "{}", r.text);
+    assert!(r.text.starts_with("upload failed: "), "{}", r.text);
     assert!(
         r.text.contains("already exists; not overwritten"),
         "{}",
@@ -468,7 +468,7 @@ fn a_panicking_uploader_is_a_failed_upload_and_the_dashboard_runs_on() {
     assert_eq!(r.kind, ResultKind::Refused);
     assert_eq!(
         r.text,
-        "upload: upload failed: upload worker panicked: uploader bug"
+        "upload failed: upload worker panicked: uploader bug"
     );
     assert_eq!(package_status(&app, id, &pkg), PackageStatus::Checked);
     press(&mut app, 'u');

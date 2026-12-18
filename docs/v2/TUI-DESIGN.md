@@ -274,7 +274,7 @@ Cases decided in issue 07:
 Above the input box, 0 to 2 rows:
 
 - spinner row while an upload runs: spinner, `Uploading lake-sediment-paper-opt-v1.0.0…` in `accent`, then `(12s · 34.2 / 80.0 MB)` in `dim`; the same row (spinner, text in `accent`) while a slow call blocks the UI thread (a package dry run, an archive preview, a scaffold);
-- result row: `●` in `active` (done), `unpaid` (refused) or `warranty` (warning), then the message in `text` (a link after it underlined `accent`; a click copies it); refusals quote the gig-core code and message verbatim, `invalid_state: invalid state: paid needs delivered, order is queued`. A refresh error shows here in `unpaid` until the next refresh succeeds, under any newer result.
+- result row: `●` in `active` (done), `unpaid` (refused) or `warranty` (warning), then the message in `text` (a link after it underlined `accent`; a click copies it); refusals quote gig-core's message verbatim, which already names the kind of refusal, `invalid state: paid needs delivered, order is queued`; the code (`invalid_state`) is for agents and stays in the JSON. A refresh error shows here in `unpaid` until the next refresh succeeds, under any newer result.
 
 The bullet sits at column 3, under the input box's `❯`; the message starts at column 5. Messages are cut with `…`, never wrapped.
 

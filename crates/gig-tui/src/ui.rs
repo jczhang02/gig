@@ -620,7 +620,7 @@ mod tests {
                 Theme::DARK.warranty,
             ),
             (
-                ResultLine::refused("invalid_state: invalid state: x"),
+                ResultLine::refused("invalid state: x"),
                 Theme::DARK.unpaid,
             ),
         ] {
@@ -2481,7 +2481,7 @@ mod tests {
                 let state = UiState {
                     form: Some(form.clone()),
                     busy: activity.then(|| busy.clone()),
-                    result: activity.then(|| ResultLine::refused("invalid_input: x")),
+                    result: activity.then(|| ResultLine::refused("invalid input: x")),
                     ..sample()
                 };
                 let (buf, cursor) = draw_with_cursor(&state, w, h);
