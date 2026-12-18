@@ -562,6 +562,31 @@ fn the_menu_runs_the_highlighted_command() {
 
 // ---- forms ----
 
+// The order a second `register` would refuse, in gig-core's own words.
+fn taken_by_gig_core(h: &Harness, slug: &str) -> String {
+    let e = orders::new(
+        &h.app.ctx,
+        &orders::NewOrderInput {
+            slug,
+            title: "Title",
+            price_minor: None,
+            currency: None,
+            cut_ratio: None,
+            project_types: &[ProjectType::Tool],
+            material_path: None,
+            platform: None,
+            external_id: None,
+            client_words: None,
+            from_draft: false,
+            adopt: false,
+            adopt_status: None,
+            no_scaffold: true,
+        },
+    )
+    .unwrap_err();
+    actions::field_message(&e)
+}
+
 #[test]
 fn a_taken_slug_is_refused_in_the_form() {
     let mut h = Harness::new();
@@ -571,16 +596,13 @@ fn a_taken_slug_is_refused_in_the_form() {
     h.key(KeyCode::Tab);
     h.chars("Title");
     h.ctrl('s');
-    // No call: the form stays, the field says why, the activity line too,
-    // and the focus is back on the slug.
-    assert_eq!(
-        h.error_under("slug").as_deref(),
-        Some("slug already exists")
-    );
+    // No call: the form stays, the field says why in gig-core's words, the
+    // activity line too, and the focus is back on the slug.
+    let says = taken_by_gig_core(&h, "tk-taken");
+    assert_eq!(says, "order slug tk-taken already exists");
+    assert_eq!(h.error_under("slug"), Some(says.clone()));
     assert_eq!(h.form().focus, 0);
-    assert!(h
-        .result(ResultKind::Refused)
-        .contains("slug already exists"));
+    assert!(h.result(ResultKind::Refused).contains(&says));
     // Typing clears the error; a bad slug is caught with gig-core's words.
     h.key(KeyCode::Backspace);
     assert_eq!(h.error_under("slug"), None);
@@ -613,11 +635,92 @@ fn leaving_the_slug_field_checks_it() {
     h.backspaces(8);
     h.chars("tk-taken");
     h.key(KeyCode::Down);
-    assert_eq!(slug_error(&h).as_deref(), Some("slug already exists"));
+    assert_eq!(
+        slug_error(&h).as_deref(),
+        Some("order slug tk-taken already exists")
+    );
     h.key(KeyCode::Up);
     h.chars("-2");
     h.key(KeyCode::Tab);
     assert_eq!(slug_error(&h), None);
+}
+
+// A quote draft's slug is checked on leaving it as gig-core's drafts::new
+// checks it: not an order's, not another draft's. The snapshot stands in
+// for the database.
+#[test]
+fn leaving_the_draft_slug_checks_it_against_orders_and_drafts() {
+    let mut h = Harness::new();
+    h.register("tk-order", None);
+    drafts_new(&h.app.ctx, "tk-old");
+    gig_core::services::drafts::drop(&h.app.ctx, "tk-old", "no budget", true).unwrap();
+    h.app.refresh();
+    let core = |h: &Harness, slug: &str| {
+        let e = gig_core::services::drafts::new(&h.app.ctx, slug, None, None, None).unwrap_err();
+        actions::field_message(&e)
+    };
+    h.key(KeyCode::Char('D'));
+    h.chars("tk-order");
+    h.key(KeyCode::Tab);
+    let says = core(&h, "tk-order");
+    assert_eq!(says, "an order named tk-order already exists");
+    assert_eq!(h.error_under("slug"), Some(says));
+    h.key(KeyCode::BackTab);
+    h.backspaces(8);
+    h.chars("tk-old");
+    h.key(KeyCode::Tab);
+    let says = core(&h, "tk-old");
+    assert_eq!(says, "draft slug tk-old already exists");
+    assert_eq!(h.error_under("slug"), Some(says));
+    assert_eq!(h.app.ui.data.drafts.len(), 1, "nothing written");
+}
+
+// Leaving a field runs gig-core's own rule on it, so the form says what
+// the call would say, before any call.
+#[test]
+fn leaving_a_field_refuses_it_in_gig_cores_words() {
+    let mut h = Harness::new();
+    let id = h.register("tk-rules", Some(1000));
+    h.deliver(id);
+    h.paid("tk-rules");
+    h.key(KeyCode::Char('k'));
+    h.backspaces(1);
+    h.chars("-1");
+    h.key(KeyCode::Tab);
+    let core = orders::scorecard(
+        &h.app.ctx,
+        Some("tk-rules"),
+        &orders::ScorecardInput {
+            decisions: -1,
+            repeat_questions: 0,
+            cleanups: 0,
+            report_reworks: 0,
+            score: 3,
+            note: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        h.error_under("decisions"),
+        Some(actions::field_message(&core))
+    );
+    assert_eq!(h.app.ui.data.order(id).unwrap().scorecard, None);
+    h.key(KeyCode::Esc);
+    h.key(KeyCode::Char('1'));
+    // The price form: a price below zero, and the reason it needs.
+    h.key(KeyCode::Char('$'));
+    h.backspaces(10);
+    h.chars("-5");
+    h.key(KeyCode::Tab);
+    let core = orders::price(&h.app.ctx, Some("tk-rules"), -500, "x").unwrap_err();
+    assert_eq!(h.error_under("amount"), Some(actions::field_message(&core)));
+    h.key(KeyCode::BackTab);
+    h.backspaces(2);
+    h.chars("5");
+    h.ctrl('s');
+    let core = orders::price(&h.app.ctx, Some("tk-rules"), 500, " ").unwrap_err();
+    assert_eq!(h.error_under("reason"), Some(actions::field_message(&core)));
+    assert_eq!(h.order("tk-rules").price_minor, Some(1000));
 }
 
 #[test]

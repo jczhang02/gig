@@ -1,5 +1,5 @@
 use crate::models::{Draft, DraftStatus, ProjectType};
-use crate::{Error, Field, Result};
+use crate::{input, Error, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 const COLS: &str = "id, slug, title, material_path, project_type, notes_dir, status, drop_reason, notes_snapshot, promoted_order_id, created_at, closed_at";
@@ -44,7 +44,7 @@ pub struct NewDraft<'a> {
 }
 
 pub fn insert(conn: &Connection, n: &NewDraft<'_>) -> Result<Draft> {
-    conn.execute(
+    let inserted = conn.execute(
         "INSERT INTO drafts (slug, title, material_path, project_type, notes_dir, status, drop_reason, notes_snapshot, promoted_order_id, created_at, closed_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
@@ -52,13 +52,13 @@ pub fn insert(conn: &Connection, n: &NewDraft<'_>) -> Result<Draft> {
             n.status.as_str(), n.drop_reason, n.notes_snapshot, n.promoted_order_id, n.created_at,
             n.closed_at
         ],
-    )
-    .map_err(|e| match e {
-        rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation => {
-            Error::InvalidInput(format!("draft slug {} already exists", n.slug)).at(Field::Slug)
-        }
-        other => Error::Db(other),
-    })?;
+    );
+    // The slug's unique index is the lookup gig-core's rule needs.
+    if let Err(rusqlite::Error::SqliteFailure(f, _)) = &inserted {
+        let held = f.code == rusqlite::ErrorCode::ConstraintViolation;
+        input::draft_slug_free(n.slug, held)?;
+    }
+    inserted?;
     find_by_id(conn, conn.last_insert_rowid())
 }
 

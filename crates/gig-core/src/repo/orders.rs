@@ -1,5 +1,5 @@
 use crate::models::{Order, OrderStatus, ProjectType};
-use crate::{Error, Field, Result};
+use crate::{input, Error, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 const COLS: &str = "id, slug, title, material_path, platform, external_id, project_type, status, currency, price_minor, cut_ratio, dev_path, archive_path, client_words, notes, created_at, started_at, delivered_at, paid_at, received_at, warranty_until, archived_at, cancelled_at, cancel_reason, legacy_id";
@@ -71,7 +71,7 @@ pub struct NewOrder<'a> {
 }
 
 pub fn insert(conn: &Connection, n: &NewOrder<'_>) -> Result<Order> {
-    conn.execute(
+    let inserted = conn.execute(
         "INSERT INTO orders (id, slug, title, material_path, platform, external_id, project_type, status, currency, price_minor, cut_ratio, dev_path, archive_path, client_words, notes, created_at, started_at, delivered_at, paid_at, received_at, warranty_until, archived_at, cancelled_at, cancel_reason, legacy_id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
         params![
@@ -81,13 +81,13 @@ pub fn insert(conn: &Connection, n: &NewOrder<'_>) -> Result<Order> {
             n.delivered_at, n.paid_at, n.received_at, n.warranty_until, n.archived_at, n.cancelled_at,
             n.cancel_reason, n.legacy_id
         ],
-    )
-    .map_err(|e| match e {
-        rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation => {
-            Error::InvalidInput(format!("order slug {} already exists", n.slug)).at(Field::Slug)
-        }
-        other => Error::Db(other),
-    })?;
+    );
+    // The slug's unique index is the lookup gig-core's rule needs.
+    if let Err(rusqlite::Error::SqliteFailure(f, _)) = &inserted {
+        let held = f.code == rusqlite::ErrorCode::ConstraintViolation;
+        input::order_slug_free(n.slug, held)?;
+    }
+    inserted?;
     find_by_id(conn, conn.last_insert_rowid())
 }
 

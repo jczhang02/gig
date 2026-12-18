@@ -83,6 +83,30 @@ pub enum Field {
     Path,
 }
 
+impl Field {
+    // The service parameter's name, as gig-core's messages word it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Field::Slug => "slug",
+            Field::Title => "title",
+            Field::ProjectType => "project_type",
+            Field::Price => "price",
+            Field::Amount => "amount",
+            Field::Date => "date",
+            Field::Reason => "reason",
+            Field::Description => "description",
+            Field::PriceDelta => "price_delta",
+            Field::Note => "note",
+            Field::Decisions => "decisions",
+            Field::RepeatQuestions => "repeat_questions",
+            Field::Cleanups => "cleanups",
+            Field::ReportReworks => "report_reworks",
+            Field::Score => "score",
+            Field::Path => "path",
+        }
+    }
+}
+
 // toml's Display quotes the offending line of the file, and in
 // secrets.toml (or a v1 config.toml) that line is a credential. The place
 // and toml's own one-line message are kept, on one line.

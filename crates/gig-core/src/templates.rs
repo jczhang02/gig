@@ -1,7 +1,7 @@
 // Project files are rendered from templates on disk (`general.templates_dir`),
 // never from strings compiled into the binary, so the skill can edit them.
 
-use crate::{Error, Field, Result};
+use crate::{input, Error, Result};
 use minijinja::Environment;
 use std::path::{Path, PathBuf};
 
@@ -58,9 +58,7 @@ pub fn render_agents(
     project_types: &[&str],
     ctx: &serde_json::Value,
 ) -> Result<Agents> {
-    let Some((first, rest)) = project_types.split_first() else {
-        return Err(Error::InvalidInput("no project type given".into()).at(Field::ProjectType));
-    };
+    let (first, rest) = input::project_types(project_types)?;
     let template = agents_template(templates_dir, first);
     let mut text = render(templates_dir, &template.to_string_lossy(), ctx)?;
     let mut warnings = Vec::new();
