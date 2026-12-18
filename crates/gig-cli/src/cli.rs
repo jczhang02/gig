@@ -241,8 +241,15 @@ pub struct NewArgs {
     pub currency: Option<String>,
     #[arg(long)]
     pub cut_ratio: Option<f64>,
-    #[arg(long = "type", value_enum, default_value = "custom")]
-    pub project_type: ProjectTypeArg,
+    #[arg(
+        long = "type",
+        value_name = "PROJECT_TYPE",
+        value_enum,
+        value_delimiter = ',',
+        default_value = "custom",
+        help = "Main type first; each further type adds its AGENTS.md section (tool,cv_ml)"
+    )]
+    pub project_types: Vec<ProjectTypeArg>,
     #[arg(
         long,
         help = "Original materials (usually /mnt/virtiofs/<id>/); read-only"

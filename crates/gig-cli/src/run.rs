@@ -155,6 +155,11 @@ fn run_with_db(ctx: &Ctx, cmd: Command) -> Result<Output> {
         Command::New(a) => {
             let price_minor = a.price.as_deref().map(parse_amount).transpose()?;
             let client_words = text_arg(a.client_words)?;
+            let project_types: Vec<_> = a
+                .project_types
+                .into_iter()
+                .map(ProjectTypeArg::to_model)
+                .collect();
             let created = orders::new(
                 ctx,
                 &orders::NewOrderInput {
@@ -163,7 +168,7 @@ fn run_with_db(ctx: &Ctx, cmd: Command) -> Result<Output> {
                     price_minor,
                     currency: a.currency.as_deref(),
                     cut_ratio: a.cut_ratio,
-                    project_type: a.project_type.to_model(),
+                    project_types: &project_types,
                     material_path: a.material.as_deref(),
                     platform: a.platform.as_deref(),
                     external_id: a.external_id.as_deref(),

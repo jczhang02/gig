@@ -134,6 +134,10 @@ gig archive --order pdf-tool --yes
 
 Inside the project directory (`cd "$(gig cd --order pdf-tool --json | jq -r .data.path)"`) `--order` can be left out.
 
+Mixed work takes several types, the main type first: `gig new <slug> ... --type tool,cv_ml`
+records `tool` as the order's type and writes each type's section into AGENTS.md
+in that order.
+
 Commands that send, delete, move or cancel need `--yes`; without it they print
 what they would do and change nothing.
 

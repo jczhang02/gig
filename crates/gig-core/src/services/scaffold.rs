@@ -1,6 +1,6 @@
 use super::git;
 use crate::config::Config;
-use crate::models::Order;
+use crate::models::{Order, ProjectType};
 use crate::templates;
 use crate::{clock, Error, Field, Result};
 use std::path::{Path, PathBuf};
@@ -59,6 +59,7 @@ pub fn template_context(
 pub fn create(
     config: &Config,
     order: &Order,
+    project_types: &[ProjectType],
     draft_notes: Option<&str>,
     cut_ratio_stated: bool,
 ) -> Result<Scaffolded> {
@@ -90,23 +91,31 @@ pub fn create(
         config.general.warranty_days,
         cut_ratio_stated,
     );
-    let agents = templates::agents_template(tdir, order.project_type.as_str());
+    let types: Vec<&str> = project_types.iter().map(|t| t.as_str()).collect();
+    let agents = templates::render_agents(tdir, &types, &ctx)?;
+    // Everything is rendered before the directory exists, so a broken
+    // template leaves no half-made project to block the retry.
     let mut files = vec![
-        (".gig/JOB.md", PathBuf::from("JOB.md.j2")),
-        (".gig/QUOTE.md", PathBuf::from("QUOTE.md.j2")),
-        ("AGENTS.md", agents),
-        ("README.md", PathBuf::from("README.md.j2")),
-        (".gitignore", PathBuf::from("gitignore")),
+        (".gig/JOB.md", templates::render(tdir, "JOB.md.j2", &ctx)?),
+        (
+            ".gig/QUOTE.md",
+            templates::render(tdir, "QUOTE.md.j2", &ctx)?,
+        ),
+        ("AGENTS.md", agents.text),
+        ("README.md", templates::render(tdir, "README.md.j2", &ctx)?),
+        (".gitignore", templates::render(tdir, "gitignore", &ctx)?),
     ];
     // Optional, like the typed AGENTS template.
     if tdir.join("gitattributes").is_file() {
-        files.push((".gitattributes", PathBuf::from("gitattributes")));
+        files.push((
+            ".gitattributes",
+            templates::render(tdir, "gitattributes", &ctx)?,
+        ));
     }
     let mut created = Vec::new();
     std::fs::create_dir_all(dev_path.join(".gig"))
         .map_err(|e| Error::PathUnavailable(dev_path.join(".gig"), e))?;
-    for (target, template) in files {
-        let text = templates::render(tdir, &template.to_string_lossy(), &ctx)?;
+    for (target, text) in files {
         let p = dev_path.join(target);
         std::fs::write(&p, text).map_err(|e| Error::PathUnavailable(p.clone(), e))?;
         created.push(p);
@@ -116,7 +125,7 @@ pub fn create(
         std::fs::create_dir_all(&p).map_err(|e| Error::PathUnavailable(p.clone(), e))?;
         created.push(p);
     }
-    let mut warnings = Vec::new();
+    let mut warnings = agents.warnings;
     match git().arg("init").arg("-q").current_dir(&dev_path).output() {
         Ok(out) if out.status.success() => {
             let _ = git()
@@ -191,5 +200,88 @@ mod tests {
             demote_notes(notes),
             "- a\n\n### 客户原话\n\nx\n\n#### deeper"
         );
+    }
+
+    fn skill_templates() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skill/partjob/templates")
+    }
+
+    // Before several types, AGENTS.md was the one template
+    // `agents_template` picks, rendered whole; one type still is.
+    #[test]
+    fn one_type_renders_agents_md_as_before_with_the_skill_templates() {
+        use crate::services::{orders, Ctx};
+        let root = tempfile::tempdir().unwrap();
+        let mut ctx = Ctx::for_test(root.path());
+        let tdir = skill_templates();
+        ctx.config.general.templates_dir = tdir.clone();
+        for t in ProjectType::ALL {
+            let slug = format!("one-{}", t.as_str().replace('_', "-"));
+            let created = orders::new(
+                &ctx,
+                &orders::NewOrderInput {
+                    slug: &slug,
+                    title: "One",
+                    price_minor: Some(80000),
+                    currency: None,
+                    cut_ratio: Some(0.6),
+                    project_types: &[*t],
+                    material_path: Some("/mnt/virtiofs/000001"),
+                    platform: None,
+                    external_id: None,
+                    client_words: Some("ok"),
+                    from_draft: false,
+                    adopt: false,
+                    adopt_status: None,
+                    no_scaffold: false,
+                },
+            )
+            .unwrap();
+            let before = templates::render(
+                &tdir,
+                &templates::agents_template(&tdir, t.as_str()).to_string_lossy(),
+                &template_context(&created.order, None, ctx.config.general.warranty_days, true),
+            )
+            .unwrap();
+            let agents = root.path().join("dev").join(&slug).join("AGENTS.md");
+            assert_eq!(std::fs::read_to_string(agents).unwrap(), before, "{t}");
+        }
+    }
+
+    #[test]
+    fn tool_and_cv_ml_render_both_sections_from_the_skill_templates() {
+        use crate::services::{orders, Ctx};
+        let root = tempfile::tempdir().unwrap();
+        let mut ctx = Ctx::for_test(root.path());
+        ctx.config.general.templates_dir = skill_templates();
+        orders::new(
+            &ctx,
+            &orders::NewOrderInput {
+                slug: "mixed",
+                title: "Mixed",
+                price_minor: None,
+                currency: None,
+                cut_ratio: None,
+                project_types: &[ProjectType::Tool, ProjectType::CvMl],
+                material_path: None,
+                platform: None,
+                external_id: None,
+                client_words: None,
+                from_draft: false,
+                adopt: false,
+                adopt_status: None,
+                no_scaffold: false,
+            },
+        )
+        .unwrap();
+        let agents = std::fs::read_to_string(root.path().join("dev/mixed/AGENTS.md")).unwrap();
+        let at = |h: &str| {
+            let found: Vec<_> = agents.match_indices(h).collect();
+            assert_eq!(found.len(), 1, "{h} in\n{agents}");
+            found[0].0
+        };
+        assert!(at("\n## Tool projects\n") < at("\n## CV / ML projects\n"));
+        assert!(at("\n## CV / ML projects\n") < at("\n## Project-specific\n"));
+        assert_eq!(at("# Project instructions\n"), 0);
     }
 }

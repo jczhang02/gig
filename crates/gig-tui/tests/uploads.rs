@@ -72,7 +72,7 @@ fn checked_package(app: &mut App, slug: &str) -> (i64, String) {
             price_minor: Some(50_000),
             currency: None,
             cut_ratio: None,
-            project_type: ProjectType::Tool,
+            project_types: &[ProjectType::Tool],
             material_path: None,
             platform: None,
             external_id: None,

@@ -18,7 +18,9 @@ pub struct NewOrderInput<'a> {
     pub price_minor: Option<i64>,
     pub currency: Option<&'a str>,
     pub cut_ratio: Option<f64>,
-    pub project_type: ProjectType,
+    // The first is the order's type; AGENTS.md also carries each further
+    // type's own section (`templates::render_agents`).
+    pub project_types: &'a [ProjectType],
     pub material_path: Option<&'a str>,
     pub platform: Option<&'a str>,
     pub external_id: Option<&'a str>,
@@ -52,6 +54,14 @@ pub fn new(ctx: &Ctx, input: &NewOrderInput<'_>) -> Result<OrderCreated> {
     }
     if input.price_minor.is_some_and(|p| p < 0) {
         return Err(Error::InvalidInput("price must not be negative".into()).at(Field::Price));
+    }
+    let Some(&project_type) = input.project_types.first() else {
+        return Err(Error::InvalidInput("no project type given".into()).at(Field::ProjectType));
+    };
+    if let Some(t) = repeated(input.project_types) {
+        return Err(
+            Error::InvalidInput(format!("project type {t} is given twice")).at(Field::ProjectType),
+        );
     }
     let dev_path = ctx.config.general.dev_root.join(input.slug);
     let exists = dev_path.exists();
@@ -104,7 +114,7 @@ pub fn new(ctx: &Ctx, input: &NewOrderInput<'_>) -> Result<OrderCreated> {
             material_path: material.as_deref(),
             platform: input.platform,
             external_id: input.external_id,
-            project_type: input.project_type,
+            project_type,
             status,
             currency: input
                 .currency
@@ -138,6 +148,23 @@ pub fn new(ctx: &Ctx, input: &NewOrderInput<'_>) -> Result<OrderCreated> {
             order.cut_ratio
         ));
     }
+    // The database keeps one type, so a further type no AGENTS.md carries
+    // would otherwise vanish without a word.
+    let further: Vec<&str> = input.project_types[1..]
+        .iter()
+        .map(|t| t.as_str())
+        .collect();
+    let unscaffolded = if input.adopt {
+        Some("--adopt")
+    } else {
+        input.no_scaffold.then_some("--no-scaffold")
+    };
+    if let Some(flag) = unscaffolded.filter(|_| !further.is_empty()) {
+        warnings.push(format!(
+            "{flag} writes no AGENTS.md: the order records {project_type}; {} is written nowhere",
+            further.join(", ")
+        ));
+    }
     if input.adopt {
         warnings.extend(scaffold::adoption_warnings(&dev_path));
         repo_orders::append_note(&ctx.conn, order.id, &now, "adopted existing directory")?;
@@ -145,6 +172,7 @@ pub fn new(ctx: &Ctx, input: &NewOrderInput<'_>) -> Result<OrderCreated> {
         match scaffold::create(
             &ctx.config,
             &order,
+            input.project_types,
             draft_notes.as_deref(),
             input.cut_ratio.is_some(),
         ) {
@@ -179,6 +207,14 @@ pub fn new(ctx: &Ctx, input: &NewOrderInput<'_>) -> Result<OrderCreated> {
         warnings,
         next_action,
     })
+}
+
+fn repeated(types: &[ProjectType]) -> Option<ProjectType> {
+    types
+        .iter()
+        .enumerate()
+        .find(|(i, t)| types[..*i].contains(t))
+        .map(|(_, t)| *t)
 }
 
 #[derive(Debug, Serialize)]
@@ -620,7 +656,7 @@ pub(crate) mod tests {
                 price_minor: Some(80000),
                 currency: None,
                 cut_ratio: None,
-                project_type: ProjectType::Tool,
+                project_types: &[ProjectType::Tool],
                 material_path: Some("/mnt/x"),
                 platform: None,
                 external_id: None,
@@ -647,7 +683,7 @@ pub(crate) mod tests {
                 price_minor: Some(80000),
                 currency: None,
                 cut_ratio: None,
-                project_type: ProjectType::Tool,
+                project_types: &[ProjectType::Tool],
                 material_path: Some("/mnt/092902"),
                 platform: Some("platform-a"),
                 external_id: None,
@@ -710,7 +746,7 @@ pub(crate) mod tests {
                 price_minor: None,
                 currency: None,
                 cut_ratio: None,
-                project_type: ProjectType::Custom,
+                project_types: &[ProjectType::Custom],
                 material_path: None,
                 platform: None,
                 external_id: None,
@@ -738,7 +774,7 @@ pub(crate) mod tests {
                 price_minor: Some(80000),
                 currency: None,
                 cut_ratio: None,
-                project_type: ProjectType::Tool,
+                project_types: &[ProjectType::Tool],
                 material_path: None,
                 platform: None,
                 external_id: None,
@@ -774,7 +810,7 @@ pub(crate) mod tests {
                 price_minor: Some(80000),
                 currency: None,
                 cut_ratio: None,
-                project_type: ProjectType::Tool,
+                project_types: &[ProjectType::Tool],
                 material_path: None,
                 platform: None,
                 external_id: None,
@@ -794,6 +830,153 @@ pub(crate) mod tests {
         assert_eq!(drafts[0].promoted_order_id, Some(created.order.id));
     }
 
+    fn typed_templates(ctx: &Ctx) {
+        let t = &ctx.config.general.templates_dir;
+        std::fs::write(
+            t.join("AGENTS.tool.md.j2"),
+            "# A\n\n## Tool projects\n\n- t\n\n## Project-specific\n\n- p\n",
+        )
+        .unwrap();
+        std::fs::write(
+            t.join("AGENTS.cv_ml.md.j2"),
+            "# A\n\n## CV / ML projects\n\n- c\n\n## Project-specific\n\n- q\n",
+        )
+        .unwrap();
+    }
+
+    fn plain_input(slug: &str) -> NewOrderInput<'_> {
+        NewOrderInput {
+            from_draft: false,
+            ..from_draft_input(slug)
+        }
+    }
+
+    #[test]
+    fn several_types_record_the_first_and_render_each_section() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(root.path());
+        typed_templates(&ctx);
+        let created = new(
+            &ctx,
+            &NewOrderInput {
+                project_types: &[ProjectType::Tool, ProjectType::CvMl],
+                ..plain_input("mixed")
+            },
+        )
+        .unwrap();
+        assert_eq!(created.order.project_type, ProjectType::Tool);
+        assert_eq!(
+            repo_orders::find_by_id(&ctx.conn, created.order.id)
+                .unwrap()
+                .project_type,
+            ProjectType::Tool
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("dev/mixed/AGENTS.md")).unwrap(),
+            "# A\n\n## Tool projects\n\n- t\n\n## CV / ML projects\n\n- c\n\n## Project-specific\n\n- p\n"
+        );
+        assert!(!created.warnings.iter().any(|w| w.contains("AGENTS")));
+
+        let generic = new(
+            &ctx,
+            &NewOrderInput {
+                project_types: &[ProjectType::Tool, ProjectType::Custom],
+                ..plain_input("generic")
+            },
+        )
+        .unwrap();
+        assert!(
+            generic
+                .warnings
+                .iter()
+                .any(|w| w.starts_with("custom added nothing to AGENTS.md")),
+            "{:?}",
+            generic.warnings
+        );
+    }
+
+    #[test]
+    fn a_repeated_or_missing_type_is_refused_before_anything_is_written() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(root.path());
+        let twice = new(
+            &ctx,
+            &NewOrderInput {
+                project_types: &[ProjectType::Tool, ProjectType::CvMl, ProjectType::Tool],
+                ..plain_input("twice")
+            },
+        )
+        .unwrap_err();
+        assert_eq!(twice.code(), "invalid_input");
+        assert_eq!(twice.field(), Some(Field::ProjectType));
+        assert_eq!(
+            twice.to_string(),
+            "invalid input: project type tool is given twice"
+        );
+        let none = new(
+            &ctx,
+            &NewOrderInput {
+                project_types: &[],
+                ..plain_input("none")
+            },
+        );
+        assert_eq!(field_of(none), Some(Field::ProjectType));
+        assert!(!root.path().join("dev/twice").exists());
+        assert!(!root.path().join("dev/none").exists());
+        assert!(repo_orders::list(&ctx.conn, true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn several_types_without_a_scaffold_say_the_rest_is_written_nowhere() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(root.path());
+        let types = [ProjectType::Tool, ProjectType::CvMl];
+        let bare = new(
+            &ctx,
+            &NewOrderInput {
+                project_types: &types,
+                no_scaffold: true,
+                ..plain_input("bare")
+            },
+        )
+        .unwrap();
+        assert!(
+            bare.warnings.contains(
+                &"--no-scaffold writes no AGENTS.md: the order records tool; cv_ml is written nowhere"
+                    .to_string()
+            ),
+            "{:?}",
+            bare.warnings
+        );
+        std::fs::create_dir_all(root.path().join("dev/old")).unwrap();
+        let adopted = new(
+            &ctx,
+            &NewOrderInput {
+                project_types: &types,
+                adopt: true,
+                ..plain_input("old")
+            },
+        )
+        .unwrap();
+        assert!(
+            adopted
+                .warnings
+                .iter()
+                .any(|w| w.starts_with("--adopt writes no AGENTS.md")),
+            "{:?}",
+            adopted.warnings
+        );
+        let one = new(
+            &ctx,
+            &NewOrderInput {
+                no_scaffold: true,
+                ..plain_input("one")
+            },
+        )
+        .unwrap();
+        assert!(!one.warnings.iter().any(|w| w.contains("AGENTS")));
+    }
+
     fn from_draft_input(slug: &str) -> NewOrderInput<'_> {
         NewOrderInput {
             slug,
@@ -801,7 +984,7 @@ pub(crate) mod tests {
             price_minor: None,
             currency: None,
             cut_ratio: None,
-            project_type: ProjectType::Tool,
+            project_types: &[ProjectType::Tool],
             material_path: None,
             platform: None,
             external_id: None,

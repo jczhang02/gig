@@ -19,8 +19,10 @@ gig draft new <slug> [--title T] [--material PATH] [--type tool|cv_ml|data_proce
 gig draft ls [--all]
 gig draft drop <slug> --reason TEXT [--yes]
 
-gig new <slug> --title T [--price 800] [--currency CNY] [--cut-ratio 0.6] [--type ...] [--material PATH] [--platform P] [--external-id X]
+gig new <slug> --title T [--price 800] [--currency CNY] [--cut-ratio 0.6] [--type TYPE[,TYPE...]] [--material PATH] [--platform P] [--external-id X]
         [--client-words TEXT|@FILE|-] [--from-draft] [--adopt [--status queued|in_progress|delivered|paid]] [--no-scaffold]
+        --type tool,cv_ml: the main type first, recorded as the order's type; AGENTS.md is the main type's template plus each further
+        type's own section (for example "CV / ML projects") in that order, before "Project-specific"; a type listed twice is invalid_input
 gig ls [--all]
 gig show [--order <slug>]
 gig start [--order <slug>]
