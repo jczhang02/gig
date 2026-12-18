@@ -116,17 +116,23 @@ fn undelivered(ctx: &Ctx, order: &Order) -> Result<Option<String>> {
     }
     let mut steps = Vec::new();
     if order.status == OrderStatus::Queued {
-        steps.push("gig start".to_string());
+        steps.push(format!("gig start --order {}", order.slug));
     }
     match full
         .iter()
         .rev()
         .find(|p| p.status == PackageStatus::Checked)
     {
-        Some(p) => steps.push(format!("gig package upload {}", p.package_id)),
+        Some(p) => steps.push(format!(
+            "gig package upload {} --order {}",
+            p.package_id, order.slug
+        )),
         None => steps.extend([
-            "gig package build <package-id> --kind full --write-manifest".to_string(),
-            "gig package upload <package-id>".to_string(),
+            format!(
+                "gig package build <package-id> --order {} --kind full --write-manifest",
+                order.slug
+            ),
+            format!("gig package upload <package-id> --order {}", order.slug),
         ]),
     }
     Ok(Some(format!(
@@ -222,11 +228,11 @@ mod tests {
                 .unwrap()
                 .warnings
         };
-        let build = "gig package build <package-id> --kind full --write-manifest, then gig package upload <package-id>";
+        let build = "gig package build <package-id> --order a --kind full --write-manifest, then gig package upload <package-id> --order a";
         assert_eq!(
             warned(),
             [format!(
-                "order stays queued: a delivery artifact does not deliver it; send a full client package (gig start, then {build})"
+                "order stays queued: a delivery artifact does not deliver it; send a full client package (gig start --order a, then {build})"
             )]
         );
         orders::start(&ctx, Some("a")).unwrap();
@@ -244,7 +250,7 @@ mod tests {
         package(&ctx, &o, "a-v1", PackageKind::Full);
         assert_eq!(
             warned(),
-            ["order stays in_progress: a delivery artifact does not deliver it; send a full client package (gig package upload a-v1)"]
+            ["order stays in_progress: a delivery artifact does not deliver it; send a full client package (gig package upload a-v1 --order a)"]
         );
         // The upload itself says the same.
         let share = root.path().join("vm");

@@ -1279,12 +1279,12 @@ fn an_artifact_upload_says_it_does_not_deliver_the_order() {
     let (_, w) = upload("bare", &demo, false);
     assert_eq!(
         w,
-        ["order stays in_progress: a delivery artifact does not deliver it; send a full client package (gig package build <package-id> --kind full --write-manifest, then gig package upload <package-id>)"]
+        ["order stays in_progress: a delivery artifact does not deliver it; send a full client package (gig package build <package-id> --order bare --kind full --write-manifest, then gig package upload <package-id> --order bare)"]
     );
 
     // A checked full package is named; the upload itself warns too, and
     // the order stays in progress.
-    let checked = "order stays in_progress: a delivery artifact does not deliver it; send a full client package (gig package upload fo-v1)";
+    let checked = "order stays in_progress: a delivery artifact does not deliver it; send a full client package (gig package upload fo-v1 --order fo)";
     assert_eq!(upload("fo", &demo, false).1, [checked]);
     let (data, w) = upload("fo", &demo, true);
     assert_eq!(w, [checked]);

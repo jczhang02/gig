@@ -1477,7 +1477,7 @@ fn upload_artifact_from_a_typed_path() {
     );
     // CONTEXT.md: an artifact never replaces the package gate, and
     // gig-core's warning says what delivers the order instead.
-    let undelivered = "order stays in_progress: a delivery artifact does not deliver it; send a full client package (gig package build <package-id> --kind full --write-manifest, then gig package upload <package-id>)";
+    let undelivered = "order stays in_progress: a delivery artifact does not deliver it; send a full client package (gig package build <package-id> --order tk-art --kind full --write-manifest, then gig package upload <package-id> --order tk-art)";
     assert!(text.contains(&format!("warning: {undelivered}")), "{text}");
     h.key(KeyCode::Char('1'));
     let job = upload_job(&mut h);
