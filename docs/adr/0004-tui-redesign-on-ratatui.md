@@ -36,7 +36,7 @@ A spike in /tmp/nsh-spike embedded nsh-platform-tui 0.10.0 in a ratatui
   rounded input box, a `/` command menu with descriptions, numbered-option
   dialogs, a status line, result lines with `●` and `└`, a braille spinner.
   Everything transient docks at the bottom; nothing floats.
-- Layout "hybrid D" from the prototype (branch `prototype/tui-redesign`):
+- Layout "hybrid D" from a throwaway prototype of four layouts (local only):
   money tiles, one grouped Orders list whose selected row expands in place,
   and a Recent activity section in the remaining rows.
 - Colour: one accent for focus and "current"; status hues as tinted chips;

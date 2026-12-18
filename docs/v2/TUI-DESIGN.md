@@ -2,7 +2,7 @@
 
 Status: agreed design, 2026-12-16. Implementation follows this file. It replaces the 2026-09-29 "editorial" design ([ADR 0004](../adr/0004-tui-redesign-on-ratatui.md)); sections marked "unchanged" point at that version, readable with `git show cf67484:docs/v2/TUI-DESIGN.md`. [TUI-SPEC.md](TUI-SPEC.md) governs behaviour; this file governs appearance.
 
-Reference: Claude Code's terminal UI. Prototype: branch `prototype/tui-redesign`, `crates/gig-tui/examples/prototype_redesign.rs` (variant D is this design), screenshots in `crates/gig-tui/examples/prototype_redesign_shots/`. Every rule is meant to be applied without taste: if a case is not covered, pick the nearest rule and add the case here.
+Reference: Claude Code's terminal UI. A throwaway prototype of four layouts settled the look (variant D is this design); it ran on JC's own orders, so it stayed local and was deleted once this file and the code replaced it. Every rule is meant to be applied without taste: if a case is not covered, pick the nearest rule and add the case here.
 
 Contents: 1 principles, 2 colour roles, 3 typography, 4 spacing, 5 glyphs, 6 frame and width classes, 7 header, 8 tiles, 9 Orders list, 10 Recent, 11 Detail, 12 Money and History, 13 bottom dock, 14 themes, 15 tests and artifacts, 16 printed output.
 
@@ -333,7 +333,7 @@ Unchanged from the 2026-09-29 design sections 14.5 and 14.6, plus: under NO_COLO
 
 - `TestBackend` renders: every view and dock state at 60x16, 80x24, 120x36 and 200x50, for every built-in theme: no cell outside the frame, no panic; at 80x24 every Orders row shows at least 18 cells of title; the expansion never exceeds 5 lines; Recent is absent with fewer than 4 free rows; tiles collapse when `H < 24` and at Compact.
 - Glyph test: every glyph the renderer emits is in the table of section 5 or is text content.
-- Snapshot artifact: `cargo test -p gig-tui --test shots` writes SVGs of the fixture database to `target/tui-shots/<view>-<state>-<theme>-<W>x<H>.svg`, using the cell-to-SVG writer from the prototype (JetBrainsMono Nerd Font Mono, LXGW WenKai Mono). `rsvg-convert` turns them into PNG for PR descriptions.
+- Snapshot artifact: `cargo test -p gig-tui --test shots` writes SVGs of the fixture database to `target/tui-shots/<view>-<state>-<theme>-<W>x<H>.svg`, using a cell-to-SVG writer (JetBrainsMono Nerd Font Mono, LXGW WenKai Mono). `rsvg-convert` turns them into PNG for PR descriptions.
 
 ## 16. Printed output
 
