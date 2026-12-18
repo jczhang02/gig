@@ -1146,7 +1146,7 @@ fn the_uploader_dialog_offers_the_default_then_every_other_uploader() {
     assert_eq!(h.dialog().title, "Upload a package");
     assert_eq!(
         h.options(),
-        [format!("{pkg} \u{b7} full \u{b7} 1 files"), "No".into()]
+        [format!("{pkg} \u{b7} full \u{b7} 1 file"), "No".into()]
     );
     h.key(KeyCode::Char('1'));
     assert_eq!(
