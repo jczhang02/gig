@@ -289,9 +289,9 @@ pub fn package_pick(r: &OrderRow, step: SendStep) -> Dialog {
     };
     let mut d = Dialog::new(title, "Which package?").target(&o.slug, &o.title);
     for p in upload::checked_packages(r) {
-        let files = p
+        let count = p
             .file_count
-            .map_or(String::new(), |n| format!(" \u{b7} {n} files"));
+            .map_or(String::new(), |n| format!(" \u{b7} {}", files(n)));
         let then = match step {
             SendStep::Upload => Action::UploadPreview {
                 slug: o.slug.clone(),
@@ -303,11 +303,15 @@ pub fn package_pick(r: &OrderRow, step: SendStep) -> Dialog {
             },
         };
         d = d.choice(
-            format!("{} \u{b7} {}{files}", p.package_id, p.kind),
+            format!("{} \u{b7} {}{count}", p.package_id, p.kind),
             Then::Call(then),
         );
     }
     d.choice("No", Then::Nothing)
+}
+
+fn files(n: i64) -> String {
+    format!("{n} {}", if n == 1 { "file" } else { "files" })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -503,7 +507,7 @@ pub fn detail_package_dialog(
         });
     }
     if let Some(n) = p.file_count {
-        facts.push(format!("{n} {}", if n == 1 { "file" } else { "files" }));
+        facts.push(files(n));
     }
     let mut d = Dialog::new("Client package", question)
         .target(&o.slug, &o.title)
@@ -1511,6 +1515,13 @@ pub fn new_draft_form() -> Form {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_file_is_singular() {
+        assert_eq!(files(1), "1 file");
+        assert_eq!(files(0), "0 files");
+        assert_eq!(files(86), "86 files");
+    }
 
     #[test]
     fn no_uploader_on_offer_is_refused_with_gig_cores_message() {
