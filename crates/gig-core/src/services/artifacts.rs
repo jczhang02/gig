@@ -1,8 +1,8 @@
 use crate::context;
 use crate::delivery::{self, UploadOpts, Uploader};
-use crate::models::Artifact;
+use crate::models::{Artifact, Order, OrderStatus, PackageKind, PackageStatus};
 use crate::package::rules;
-use crate::repo::artifacts as repo;
+use crate::repo::{artifacts as repo, orders as repo_orders, packages as repo_packages};
 use crate::services::{require_yes, Ctx};
 use crate::{clock, Error, Field, Result};
 use serde::Serialize;
@@ -20,6 +20,9 @@ pub struct ArtifactUpload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pwd: Option<String>,
     pub dry_run: bool,
+    // SPEC 5 gives the data its shape; the envelope's `warnings` carries these.
+    #[serde(skip)]
+    pub warnings: Vec<String>,
 }
 
 pub fn upload(
@@ -44,6 +47,7 @@ pub fn upload(
             uploader: delivery::output_name(uploader),
             pwd: None,
             dry_run: true,
+            warnings: undelivered(ctx, &order)?.into_iter().collect(),
         });
     }
     require_yes(yes, "upload artifact")?;
@@ -80,6 +84,9 @@ pub fn upload(
             uploaded_at: &now,
         },
     )?;
+    // The upload can take minutes, and a full package may have gone out
+    // meanwhile; the warning follows the order as it is now.
+    let order = repo_orders::find_by_id(&ctx.conn, order.id)?;
     Ok(ArtifactUpload {
         artifact: Some(artifact),
         local_path,
@@ -89,7 +96,44 @@ pub fn upload(
         uploader: delivery::output_name(uploader),
         pwd: result.pwd,
         dry_run: false,
+        warnings: undelivered(ctx, &order)?.into_iter().collect(),
     })
+}
+
+// CONTEXT.md: a Delivery Artifact never replaces the package gate, so an
+// order no full Client Package has reached keeps its status, and the
+// warning names the commands that do deliver it.
+fn undelivered(ctx: &Ctx, order: &Order) -> Result<Option<String>> {
+    if !matches!(order.status, OrderStatus::Queued | OrderStatus::InProgress) {
+        return Ok(None);
+    }
+    let full: Vec<_> = repo_packages::list_for_order(&ctx.conn, order.id)?
+        .into_iter()
+        .filter(|p| p.kind == PackageKind::Full)
+        .collect();
+    if full.iter().any(|p| p.status == PackageStatus::Sent) {
+        return Ok(None);
+    }
+    let mut steps = Vec::new();
+    if order.status == OrderStatus::Queued {
+        steps.push("gig start".to_string());
+    }
+    match full
+        .iter()
+        .rev()
+        .find(|p| p.status == PackageStatus::Checked)
+    {
+        Some(p) => steps.push(format!("gig package upload {}", p.package_id)),
+        None => steps.extend([
+            "gig package build <package-id> --kind full --write-manifest".to_string(),
+            "gig package upload <package-id>".to_string(),
+        ]),
+    }
+    Ok(Some(format!(
+        "order stays {}: a delivery artifact does not deliver it; send a full client package ({})",
+        order.status,
+        steps.join(", then ")
+    )))
 }
 
 // The file the caller named: its metadata, its name, its absolute path.
@@ -120,8 +164,10 @@ pub fn list(ctx: &Ctx, key: Option<&str>) -> Result<Vec<Artifact>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::delivery::DryRunUploader;
-    use crate::services::orders;
+    use crate::config::Folder;
+    use crate::delivery::{DryRunUploader, FolderUploader};
+    use crate::models::{Channel, Order, OrderStatus, PackageKind};
+    use crate::services::{orders, packages};
 
     // The dashboard shows these under the path field; a closed order is
     // no fault of the path.
@@ -151,5 +197,74 @@ mod tests {
         orders::cancel(&ctx, Some("a"), "gone", true).unwrap();
         let closed = refused("a", &fine);
         assert_eq!((closed.code(), closed.field()), ("invalid_state", None));
+    }
+
+    fn package(ctx: &Ctx, order: &Order, id: &str, kind: PackageKind) {
+        let dir = Path::new(order.dev_path.as_deref().unwrap())
+            .join("delivery")
+            .join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("manual.pdf"), id).unwrap();
+        packages::build_package(ctx, Some(&order.slug), id, kind, true, &[]).unwrap();
+    }
+
+    // CONTEXT.md: a Delivery Artifact never replaces the package gate.
+    #[test]
+    fn an_artifact_says_that_it_does_not_deliver_the_order() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Ctx::for_test(root.path());
+        let o = orders::tests::make(&ctx, "a");
+        let file = root.path().join("demo.mp4");
+        std::fs::write(&file, "video").unwrap();
+        let dry = DryRunUploader::default();
+        let warned = || {
+            upload(&ctx, Some("a"), &file, false, &dry)
+                .unwrap()
+                .warnings
+        };
+        let build = "gig package build <package-id> --kind full --write-manifest, then gig package upload <package-id>";
+        assert_eq!(
+            warned(),
+            [format!(
+                "order stays queued: a delivery artifact does not deliver it; send a full client package (gig start, then {build})"
+            )]
+        );
+        orders::start(&ctx, Some("a")).unwrap();
+        assert_eq!(
+            warned(),
+            [format!(
+                "order stays in_progress: a delivery artifact does not deliver it; send a full client package ({build})"
+            )]
+        );
+        // A preview delivers nothing either, sent or not.
+        package(&ctx, &o, "a-preview", PackageKind::Preview);
+        packages::sent(&ctx, Some("a"), "a-preview", Channel::Phone, None, true).unwrap();
+        assert_eq!(warned().len(), 1);
+        // A checked full package is the one to send.
+        package(&ctx, &o, "a-v1", PackageKind::Full);
+        assert_eq!(
+            warned(),
+            ["order stays in_progress: a delivery artifact does not deliver it; send a full client package (gig package upload a-v1)"]
+        );
+        // The upload itself says the same.
+        let share = root.path().join("vm");
+        std::fs::create_dir(&share).unwrap();
+        let vm = FolderUploader::new("vm", &Folder { path: share }).unwrap();
+        let done = upload(&ctx, Some("a"), &file, true, &vm).unwrap();
+        assert!(done.artifact.is_some());
+        assert_eq!(done.warnings, warned());
+        // Sent, the full package delivered the order; a revision started
+        // after it has its delivery already.
+        packages::sent(&ctx, Some("a"), "a-v1", Channel::Phone, None, true).unwrap();
+        assert!(warned().is_empty());
+        assert_eq!(
+            orders::start(&ctx, Some("a")).unwrap().status,
+            OrderStatus::InProgress
+        );
+        assert!(warned().is_empty());
+        // The warning stays out of the data: the envelope carries it.
+        let json =
+            serde_json::to_value(upload(&ctx, Some("a"), &file, false, &dry).unwrap()).unwrap();
+        assert!(json.get("warnings").is_none(), "{json}");
     }
 }

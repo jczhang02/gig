@@ -310,18 +310,22 @@ fn run_with_db(ctx: &Ctx, cmd: Command) -> Result<Output> {
                 let file = PathBuf::from(&a.file);
                 let name = uploader_name(ctx, a.uploader.as_deref());
                 if !a.yes {
-                    return out(artifacts::upload(
+                    let r = artifacts::upload(
                         ctx,
                         a.order.as_deref(),
                         &file,
                         false,
                         &DryRunUploader::new(&ctx.config, name)?,
-                    )?);
+                    )?;
+                    let w = r.warnings.clone();
+                    return out_with(r, w);
                 }
                 let uploader = delivery::uploader_by_name(&ctx.config, &ctx.paths, name)?;
-                out(progress::to_stderr(uploader.as_ref(), |uploader| {
+                let r = progress::to_stderr(uploader.as_ref(), |uploader| {
                     artifacts::upload(ctx, a.order.as_deref(), &file, true, uploader)
-                })?)
+                })?;
+                let w = r.warnings.clone();
+                out_with(r, w)
             }
             ArtifactCmd::Ls(a) => out(artifacts::list(ctx, a.get())?),
         },

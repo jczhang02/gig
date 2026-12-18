@@ -41,6 +41,7 @@ gig package drop <package-id> [--order <slug>] [--yes]  removes an unsent packag
 gig package ls [--order <slug>]              data is an array of packages (gig show has them under data.packages)
 
 gig artifact upload <FILE> [--order <slug>] [--uploader baidupcs|s3:<name>|folder:<name>] [--yes]
+        an extra file that never delivers the order: until a full package is sent, warnings say it stays queued or in_progress
 gig artifact ls [--order <slug>]
 
 gig delete <slug> [--yes]                    removes the row only, never files; for registration mistakes

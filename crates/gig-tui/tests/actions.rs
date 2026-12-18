@@ -969,7 +969,7 @@ fn copied(h: &mut Harness, clip: Option<Clip>) -> Uploaded {
         panic!("an upload's link, got {clip:?}")
     };
     h.app.copied(clip, Ok(Copied::Clipboard));
-    done
+    *done
 }
 
 // A confirmed upload through the app, with a fake uploader that waits
@@ -1372,6 +1372,10 @@ fn upload_artifact_from_a_typed_path() {
         text.contains("6 B \u{b7} the order status does not change"),
         "{text}"
     );
+    // CONTEXT.md: an artifact never replaces the package gate, and
+    // gig-core's warning says what delivers the order instead.
+    let undelivered = "order stays in_progress: a delivery artifact does not deliver it; send a full client package (gig package build <package-id> --kind full --write-manifest, then gig package upload <package-id>)";
+    assert!(text.contains(&format!("warning: {undelivered}")), "{text}");
     h.key(KeyCode::Char('1'));
     let job = upload_job(&mut h);
     assert_eq!(job.label(), "Uploading report.pdf");
@@ -1379,6 +1383,14 @@ fn upload_artifact_from_a_typed_path() {
     assert!(!shown.is_empty());
     assert_eq!(done.order_status, None);
     assert_eq!(done.link.as_deref(), Some("https://go.test/abc"));
+    // The warning takes the place a package's new status has, in amber.
+    let r = h.app.ui.result.clone().expect("the result line");
+    assert_eq!(r.kind, ResultKind::Warning, "{}", r.text);
+    assert_eq!(
+        r.text,
+        format!("uploaded report.pdf \u{b7} copied \u{b7} {undelivered}")
+    );
+    assert_eq!(r.link.as_deref(), Some("https://go.test/abc"));
     let row = h.app.ui.data.order(id).unwrap();
     assert_eq!(row.artifacts.len(), 1);
     assert_eq!(
@@ -1411,6 +1423,41 @@ fn upload_artifact_from_a_typed_path() {
     let want = std::fs::canonicalize(Path::new(&dev).join("summary.txt")).unwrap();
     assert!(text.contains(&want.display().to_string()), "{text}");
     assert!(text.contains("5 B"), "{text}");
+}
+
+// A delivered order has its full package: the artifact is an extra and
+// the line is green, as is the dialog, which has no warning.
+#[test]
+fn an_artifact_for_a_delivered_order_is_a_plain_result() {
+    let mut h = Harness::new();
+    let bin = h._dir.path().join("no-baidupcs-go-here");
+    with_uploaders(&mut h, &bin);
+    let (_, pkg) = with_checked_package(&mut h, "tk-extra", PackageKind::Full);
+    packages::sent(
+        &h.app.ctx,
+        Some("tk-extra"),
+        &pkg,
+        Channel::Phone,
+        None,
+        true,
+    )
+    .unwrap();
+    h.app.refresh();
+    let file = h._dir.path().join("demo.mp4");
+    std::fs::write(&file, "video").unwrap();
+
+    h.key(KeyCode::Char('U'));
+    h.chars(&file.display().to_string());
+    h.key(KeyCode::Enter);
+    let text = h.dialog_text();
+    assert!(!text.contains("warning"), "{text}");
+    h.key(KeyCode::Char('1'));
+    let job = upload_job(&mut h);
+    run_upload(&mut h, job);
+    let r = h.app.ui.result.clone().expect("the result line");
+    assert_eq!(r.kind, ResultKind::Done, "{}", r.text);
+    assert_eq!(r.text, "uploaded demo.mp4 \u{b7} copied");
+    assert_eq!(h.order("tk-extra").status, OrderStatus::Delivered);
 }
 
 #[test]

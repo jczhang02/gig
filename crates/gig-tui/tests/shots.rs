@@ -756,15 +756,53 @@ fn uploads(
         pwd: Some("x7k2".into()),
         copied_to: None,
         not_recorded: None,
+        warnings: vec![],
     };
     // The finished upload's link, taken by the clipboard.
     app.ui = base.clone();
-    app.copied(Clip::Upload(job, pan), Ok(Copied::Clipboard));
+    app.copied(Clip::Upload(job, Box::new(pan)), Ok(Copied::Clipboard));
     let uploaded = std::mem::take(&mut app.ui);
+    // An artifact for an order no full package has delivered yet: the
+    // line is amber with gig-core's own warning.
+    let slug = "pump-full-hydraulics";
+    let dev = repo_orders::resolve(&app.ctx.conn, slug)
+        .unwrap()
+        .dev_path
+        .unwrap();
+    let report = Path::new(&dev).join("segment-report.pdf");
+    let dry = gig_core::services::artifacts::upload(
+        &app.ctx,
+        Some(slug),
+        &report,
+        false,
+        &gig_core::delivery::DryRunUploader::default(),
+    )
+    .unwrap();
+    assert_eq!(dry.warnings.len(), 1, "{:?}", dry.warnings);
+    let art_job = UploadJob::new(
+        UploadKind::Artifact {
+            slug: slug.into(),
+            path: report,
+        },
+        "s3:r2",
+    );
+    let art = Uploaded {
+        what: "segment-report.pdf".into(),
+        order_status: None,
+        link: Some("https://go.jczhang.cc/0a1b2c3d".into()),
+        pwd: None,
+        copied_to: None,
+        not_recorded: None,
+        warnings: dry.warnings,
+    };
+    app.ui = select(base, slug);
+    app.copied(Clip::Upload(art_job, Box::new(art)), Ok(Copied::Clipboard));
+    let artifact = std::mem::take(&mut app.ui);
     vec![
         ("orders", "uploading", uploading),
         ("orders", "dialog-quit", quit),
         ("orders", "uploaded", uploaded),
+        ("orders", "uploaded-artifact", artifact),
     ]
 }
 

@@ -93,6 +93,9 @@ pub struct Uploaded {
     pub copied_to: Option<String>,
     // gig-core kept a send recorded while the upload ran (TUI-SPEC 6).
     pub not_recorded: Option<String>,
+    // gig-core's word on the order an artifact left as it was (no full
+    // package has delivered it); it stands where a package's status does.
+    pub warnings: Vec<String>,
 }
 
 impl Uploaded {
@@ -116,14 +119,16 @@ impl Uploaded {
             pwd,
             copied_to,
             not_recorded: None,
+            warnings: Vec::new(),
         }
     }
 }
 
 // The parts come in the order a short row keeps them: what went out,
-// where the link went, a Pan Share's code, the order's new status; the
-// link follows, drawn as a link. `copied` is `None` when there was no link
-// to copy (a Folder Copy, whose place in the share comes last instead).
+// where the link went, a Pan Share's code, the order's new status (for an
+// artifact, gig-core's warning that the order stays as it was); the link
+// follows, drawn as a link. `copied` is `None` when there was no link to
+// copy (a Folder Copy, whose place in the share comes last instead).
 pub fn result_line(
     job: &UploadJob,
     done: &Uploaded,
@@ -146,6 +151,7 @@ pub fn result_line(
     if let Some(s) = done.order_status {
         parts.push(format!("order {}", crate::views::status_word(s)));
     }
+    parts.extend(done.warnings.iter().cloned());
     if done.link.is_none() && done.copied_to.is_none() {
         parts.push("no link returned".into());
     }
@@ -156,7 +162,7 @@ pub fn result_line(
         parts = vec![why.clone()];
     }
     let text = parts.join(" \u{b7} ");
-    let line = if not_copied || done.not_recorded.is_some() {
+    let line = if not_copied || done.not_recorded.is_some() || !done.warnings.is_empty() {
         ResultLine::warning(text)
     } else {
         ResultLine::done(text)
@@ -416,14 +422,10 @@ fn run_job(
         }
         UploadKind::Artifact { slug, path } => {
             let r = artifacts::upload(ctx, Some(slug), path, true, uploader)?;
-            Ok(Uploaded::new(
-                job.what(),
-                None,
-                folder,
-                r.url,
-                r.short_url,
-                r.pwd,
-            ))
+            Ok(Uploaded {
+                warnings: r.warnings,
+                ..Uploaded::new(job.what(), None, folder, r.url, r.short_url, r.pwd)
+            })
         }
     }
 }
@@ -521,7 +523,42 @@ mod tests {
             pwd: pwd.map(Into::into),
             copied_to: copy.map(Into::into),
             not_recorded: None,
+            warnings: vec![],
         }
+    }
+
+    fn artifact(link: Option<&str>, pwd: Option<&str>, copy: Option<&str>) -> Uploaded {
+        Uploaded {
+            what: "demo.mp4".into(),
+            order_status: None,
+            warnings: vec![
+                "order stays in_progress: a delivery artifact does not deliver it".into(),
+            ],
+            ..uploaded(link, pwd, copy)
+        }
+    }
+
+    // An artifact names no status; gig-core's warning about the order it
+    // left as it was takes that place, before a Folder Copy's path.
+    #[test]
+    fn an_undelivered_order_turns_an_artifacts_line_amber() {
+        let warn = "order stays in_progress: a delivery artifact does not deliver it";
+        let link = "https://pan.baidu.com/s/1abc?pwd=x7k2";
+        let done = artifact(Some(link), Some("x7k2"), None);
+        let r = result_line(&package("baidupcs"), &done, Some(Ok(Copied::Clipboard)));
+        assert_eq!(r.kind, ResultKind::Warning);
+        assert_eq!(
+            r.text,
+            format!("uploaded demo.mp4 \u{b7} copied \u{b7} code x7k2 \u{b7} {warn}")
+        );
+        assert_eq!(r.link.as_deref(), Some(link));
+        let done = artifact(None, None, Some("/mnt/vm/soil/demo.mp4"));
+        let r = result_line(&package("folder:vm"), &done, None);
+        assert_eq!(r.kind, ResultKind::Warning);
+        assert_eq!(
+            r.text,
+            format!("copied demo.mp4 into folder:vm \u{b7} {warn} \u{b7} soil/demo.mp4")
+        );
     }
 
     #[test]
