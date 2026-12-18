@@ -1246,6 +1246,90 @@ fn folder_copy_uploads_a_package_or_an_artifact_into_the_shared_folder() {
     );
 }
 
+// CONTEXT.md: a Delivery Artifact never replaces the package gate. Until
+// a full package is sent, the order stays as it is and the envelope's
+// warnings name the command that delivers it; the data is unchanged.
+#[cfg(unix)]
+#[test]
+fn an_artifact_upload_says_it_does_not_deliver_the_order() {
+    let env = Env::new();
+    let share = order_with_folder(&env);
+    let file = |name: &str| {
+        let f = env.root.path().join(name);
+        fs::write(&f, name).unwrap();
+        f.to_string_lossy().into_owned()
+    };
+    let demo = file("demo.mp4");
+    let upload = |order: &str, file: &str, yes: bool| -> (Value, Vec<String>) {
+        let mut args = vec!["artifact", "upload", "--order", order, file];
+        if yes {
+            args.push("--yes");
+        }
+        let (ok, v) = env.run(&args);
+        assert!(ok, "{args:?}: {v}");
+        assert!(v["data"].get("warnings").is_none(), "{v}");
+        let w = v["warnings"].as_array().unwrap();
+        let w = w.iter().map(|w| w.as_str().unwrap().to_string()).collect();
+        (v["data"].clone(), w)
+    };
+
+    // An order in progress with no full package: build one, then send it.
+    env.ok(&["new", "bare", "--title", "Bare"]);
+    env.ok(&["start", "bare"]);
+    let (_, w) = upload("bare", &demo, false);
+    assert_eq!(
+        w,
+        ["order stays in_progress: a delivery artifact does not deliver it; send a full client package (gig package build <package-id> --kind full --write-manifest, then gig package upload <package-id>)"]
+    );
+
+    // A checked full package is named; the upload itself warns too, and
+    // the order stays in progress.
+    let checked = "order stays in_progress: a delivery artifact does not deliver it; send a full client package (gig package upload fo-v1)";
+    assert_eq!(upload("fo", &demo, false).1, [checked]);
+    let (data, w) = upload("fo", &demo, true);
+    assert_eq!(w, [checked]);
+    assert_eq!(data["artifact"]["uploader"], "folder:vm");
+    assert!(share.join("fo/demo.mp4").is_file());
+    assert_eq!(env.ok(&["show", "fo"])["order"]["status"], "in_progress");
+    let shown = strip_sgr(&printed(
+        &env,
+        &["artifact", "upload", "--order", "fo", &demo],
+        120,
+        &[("NO_COLOR", "1")],
+    ));
+    assert!(
+        shown.contains("\u{25cf} warning: order stays in_progress: a delivery artifact"),
+        "{shown}"
+    );
+
+    // A sent preview delivers nothing; a sent full package delivers it.
+    env.ok(&[
+        "package",
+        "upload",
+        "fo-preview-1",
+        "--order",
+        "fo",
+        "--yes",
+    ]);
+    assert_eq!(upload("fo", &demo, false).1, [checked]);
+    env.ok(&["package", "upload", "fo-v1", "--order", "fo", "--yes"]);
+    let (_, w) = upload("fo", &file("notes.pdf"), true);
+    assert!(w.is_empty(), "{w:?}");
+
+    // A revision is in progress again, with its full package already sent.
+    assert_eq!(env.ok(&["start", "fo"])["status"], "in_progress");
+    assert!(upload("fo", &demo, false).1.is_empty());
+    let (_, w) = upload("fo", &file("fix.pdf"), true);
+    assert!(w.is_empty(), "{w:?}");
+    let shown = strip_sgr(&printed(
+        &env,
+        &["artifact", "upload", "--order", "fo", &demo],
+        120,
+        &[("NO_COLOR", "1")],
+    ));
+    assert!(!shown.contains("warning"), "{shown}");
+}
+
 fn json_and_stderr(env: &Env, args: &[&str]) -> (Value, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_gig"))
         .args(args)

@@ -383,23 +383,28 @@ pub fn sent_dialog(s: &Sending) -> Dialog {
     .choice("No", Then::Nothing)
 }
 
+// The dry run's warnings come before the choice: an order no full package
+// has delivered stays as it is (CONTEXT.md), whichever uploader sends it.
 pub fn artifact_dialog(
     slug: &str,
     title: &str,
-    path: &str,
-    size: u64,
+    dry: &artifacts::ArtifactUpload,
     uploaders: &[String],
 ) -> Dialog {
     let mut d = Dialog::new("Upload an artifact", "Send it with which uploader?")
         .target(slug, title)
-        .fact(Fact::new(path, Tone::Text))
+        .fact(Fact::new(dry.local_path.clone(), Tone::Text))
         .fact(Fact::new(
             format!(
                 "{} \u{b7} the order status does not change",
-                upload::human_size(size)
+                upload::human_size(dry.size)
             ),
             Tone::Muted,
         ));
+    for w in &dry.warnings {
+        d = d.fact(Fact::labelled("warning", w.clone(), Tone::Warning));
+    }
+    let path = dry.local_path.as_str();
     for u in uploaders {
         let job = UploadJob::new(
             UploadKind::Artifact {
@@ -1184,8 +1189,7 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Reply> {
             Ok(Reply::Dialog(Box::new(artifact_dialog(
                 slug,
                 &order_title(ctx, slug)?,
-                &dry.local_path,
-                dry.size,
+                &dry,
                 &uploaders,
             ))))
         }

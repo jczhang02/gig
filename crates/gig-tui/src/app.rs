@@ -233,7 +233,8 @@ pub enum Needs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Clip {
     Link(String),
-    Upload(UploadJob, upload::Uploaded),
+    // Boxed: an upload's result is several times the size of a link.
+    Upload(UploadJob, Box<upload::Uploaded>),
 }
 
 impl Clip {
@@ -1879,7 +1880,7 @@ impl App {
         self.ui.end_upload();
         let clip = match result {
             // Its line says whether the link reached the clipboard.
-            Ok(done) if done.link.is_some() => Some(Clip::Upload(job.clone(), done)),
+            Ok(done) if done.link.is_some() => Some(Clip::Upload(job.clone(), Box::new(done))),
             Ok(done) => {
                 self.ui.result = Some(upload::result_line(job, &done, None));
                 None
