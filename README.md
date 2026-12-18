@@ -14,7 +14,7 @@ is driven by the `partjob` skill (`skill/partjob/`); JC reads it with `gig ls`,
 
 ## Install
 
-Builds with whatever Rust the system provides (tested on 1.98); no toolchain pin, no rustup needed.
+Builds with whatever Rust the system provides (tested on 1.94.1); no toolchain pin, no rustup needed.
 
 ```bash
 git clone https://github.com/jczhang02/gig.git
