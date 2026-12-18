@@ -1906,7 +1906,7 @@ fn printed_fixture(env: &Env) {
                 price_minor: Some(*price),
                 currency: None,
                 cut_ratio: None,
-                project_type: *kind,
+                project_types: std::slice::from_ref(kind),
                 material_path: None,
                 platform: Some("xianyu"),
                 external_id: None,
@@ -2315,6 +2315,115 @@ fn printed_views_fit_the_terminal_in_the_dashboard_look() {
         failed,
         "● gig show: not found: order \"nope\"  (not_found)\n"
     );
+}
+
+fn skill_templates() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skill/partjob/templates")
+}
+
+// A mixed order (thermal-video-curve: a tool whose core is image
+// recognition) used to get the second type's rules copied by hand.
+#[test]
+fn new_with_several_types_renders_each_agents_section_in_order() {
+    let env = Env::new();
+    let tpl = skill_templates();
+    let vars = [("GIG_GENERAL_TEMPLATES_DIR", tpl.to_str().unwrap())];
+    let new = |slug: &str, types: &[&str]| {
+        let mut args = vec![
+            "new",
+            slug,
+            "--title",
+            "Thermal video curve",
+            "--price",
+            "800",
+            "--material",
+            "/mnt/virtiofs/000001",
+        ];
+        args.extend(types);
+        let (ok, v) = env.run_with(env.root.path(), &vars, &args);
+        assert!(ok, "{args:?}: {v}");
+        v["data"].clone()
+    };
+    let agents = |slug: &str| fs::read_to_string(env.dev().join(slug).join("AGENTS.md")).unwrap();
+
+    let mixed = new("mixed", &["--type", "tool,cv_ml"]);
+    assert_eq!(mixed["order"]["project_type"], "tool", "{mixed}");
+    let mut keys: Vec<&str> = mixed
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "created_files",
+            "moved_files",
+            "next_action",
+            "order",
+            "warnings"
+        ]
+    );
+    let text = agents("mixed");
+    let at = |h: &str| {
+        let found: Vec<_> = text.match_indices(h).collect();
+        assert_eq!(found.len(), 1, "{h} in\n{text}");
+        found[0].0
+    };
+    assert!(at("\n## Tool projects\n") < at("\n## CV / ML projects\n"));
+    assert!(at("\n## CV / ML projects\n") < at("\n## Project-specific\n"));
+    assert!(text.contains("PyInstaller onefile"), "{text}");
+    assert!(text.contains("remote GPU server"), "{text}");
+    assert!(text.contains("`/mnt/virtiofs/000001`"), "{text}");
+
+    // The flag repeated means the same list.
+    new("repeated", &["--type", "tool", "--type", "cv_ml"]);
+    assert_eq!(agents("repeated"), text);
+
+    // One type: the typed template rendered whole, as before.
+    let solo = new("solo", &["--type", "tool"]);
+    let before = gig_core::templates::render(&tpl, "AGENTS.tool.md.j2", &solo["order"]).unwrap();
+    assert_eq!(agents("solo"), before);
+}
+
+#[test]
+fn new_refuses_a_repeated_or_unknown_type() {
+    let env = Env::new();
+    for types in [
+        &["--type", "tool,cv_ml,tool"][..],
+        &["--type", "tool", "--type", "tool"][..],
+    ] {
+        let mut args = vec!["new", "twice", "--title", "Twice"];
+        args.extend(types);
+        let (ok, v) = env.run(&args);
+        assert!(!ok);
+        assert_eq!(v["error"]["code"], "invalid_input", "{v}");
+        assert_eq!(
+            v["error"]["message"],
+            "invalid input: project type tool is given twice"
+        );
+    }
+    assert!(!env.dev().join("twice").exists());
+
+    // Unknown types stay clap's usage error, the list's as one type's.
+    let usage = |types: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_gig"))
+            .args(["new", "odd", "--title", "Odd", "--type", types])
+            .env("GIG_HOME", env.root.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{types}");
+        assert!(out.stdout.is_empty());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let one = usage("robotics");
+    assert!(
+        one.starts_with("error: invalid value 'robotics' for '--type <PROJECT_TYPE>'"),
+        "{one}"
+    );
+    assert_eq!(usage("tool,robotics"), one);
+    assert_eq!(env.ok(&["ls", "--all"])["orders"], serde_json::json!([]));
 }
 
 #[cfg(unix)]

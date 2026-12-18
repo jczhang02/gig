@@ -120,7 +120,7 @@ impl Harness {
                 price_minor: price,
                 currency: None,
                 cut_ratio: None,
-                project_type: ProjectType::Tool,
+                project_types: &[ProjectType::Tool],
                 material_path: None,
                 platform: None,
                 external_id: None,

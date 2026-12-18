@@ -279,6 +279,19 @@ class TemplatesRenderThroughGig(unittest.TestCase):
             self.assertIn("## Writing projects", agents)
             self.assertIn("partjob/SKILL.md", agents)
 
+    def test_mixed_order_gets_each_type_section_in_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, dev = self.fresh_home(tmp)
+            created = self.run_gig(home, "new", "thermal", "--title", "Thermal", "--type", "tool,cv_ml")
+            self.assertEqual(created["order"]["project_type"], "tool")
+            agents = (dev / "thermal" / "AGENTS.md").read_text(encoding="utf-8")
+            at = [agents.index(h) for h in ("\n## Tool projects\n", "\n## CV / ML projects\n", "\n## Project-specific\n")]
+            self.assertEqual(at, sorted(at))
+        start = (COMMANDS_DIR / "start.md").read_text(encoding="utf-8")
+        mixed = start.split("Mixed work", 1)[1].split("\n", 1)[0]
+        self.assertIn("`--type tool,cv_ml`", mixed)
+        self.assertNotIn("by hand", mixed)
+
     def fresh_home(self, tmp):
         home = Path(tmp) / "home"
         dev = Path(tmp) / "dev"

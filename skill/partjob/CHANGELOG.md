@@ -2,6 +2,7 @@
 
 One line per change made through `/partjob rule`: date (source), one sentence.
 
+- 2026-12-17 (gig): start passes a mixed order's types to `gig new --type tool,cv_ml`, main type first; gig writes each type's AGENTS section, replacing the hand copy of 2026-10-08 (TODO-gig entry closed).
 - 2026-12-08 (bllc-full-hydraulics): `bd init --skip-agents --skip-hooks` still makes its own unconventional commit; start now undoes it and keeps the files staged for the skeleton commit.
 - 2026-11-30 (ich-vte-revision): deleted the rule that other agents run outside ~/dev/partjobs with their own HOME; agents working through Orca reuse the current workspace.
 - 2026-11-23 (chat): deleted `~/dev/partjobs/AGENTS.md` and `CLAUDE.md` again; JC starts order sessions with `/partjob` by hand.

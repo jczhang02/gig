@@ -253,7 +253,7 @@ fn fixture(root: &Path) -> Ctx {
                 price_minor: Some(o.price),
                 currency: None,
                 cut_ratio: None,
-                project_type: o.kind,
+                project_types: std::slice::from_ref(&o.kind),
                 material_path: None,
                 platform: Some(o.platform),
                 external_id: None,

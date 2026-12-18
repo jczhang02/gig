@@ -269,7 +269,7 @@ fn register(app: &mut App, slug: &str, title: &str) -> i64 {
             price_minor: Some(80_000),
             currency: None,
             cut_ratio: None,
-            project_type: gig_core::models::ProjectType::Tool,
+            project_types: &[gig_core::models::ProjectType::Tool],
             material_path: None,
             platform: None,
             external_id: None,

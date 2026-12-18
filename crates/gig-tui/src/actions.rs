@@ -1205,7 +1205,7 @@ pub fn run(ctx: &Ctx, action: &Action) -> Result<Reply> {
                     price_minor,
                     currency: None,
                     cut_ratio: None,
-                    project_type,
+                    project_types: &[project_type],
                     material_path: non_empty(&n.material),
                     platform: non_empty(&n.platform),
                     external_id: None,
